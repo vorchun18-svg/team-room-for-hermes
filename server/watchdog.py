@@ -163,18 +163,31 @@ def release(cfg, room_id, card_id) -> None:
 
 
 # ---------------------------------------------------------------- правило ---
-def classify(*, status, last_at, started_at, now, conf, tool_alive=False) -> dict:
+def classify(*, status, last_at, started_at, now, conf, tool_alive=False, taken=True) -> dict:
     """Чистое правило сторожа: что делать с карточкой в этот момент.
 
     Возвращает ``{state, idle_min, text, action}``: ``state`` — ``working`` (всё
     в порядке), ``warn`` (пора предупредить) или ``hung`` (пора останавливать).
     Время приходит аргументом — тесты подменяют его, ничего не ждут.
+
+    ``taken=False`` (W32-A2 §6) — карточку ещё НЕ брал воркер: «не отвечает N мин»
+    было бы враньём и звало бы человека ни за чем. Тогда состояние ``queued``
+    («ждёт запуска»), и сторож ничего не останавливает.
     """
     conf = conf if isinstance(conf, dict) else normalize(None)
     now = _int(now)
     if str(status or "") not in RUNNING:
         return {"state": "idle", "idle_min": 0, "text": "", "action": "none"}
-    base = _int(last_at) or _int(started_at)
+    if not taken:
+        base = max(_int(last_at), _int(started_at))
+        minutes = int(max(0, now - base) / 60) if base and now else 0
+        return {"state": "queued", "idle_min": minutes,
+                "text": "ждёт запуска", "action": "none"}
+    # Отсчёт — от самого свежего: последнего вывода или старта ТЕКУЩЕГО запуска. Раньше
+    # брался только `last_at`, а при его нулевом значении — `started_at` карточки (время
+    # ПЕРВОГО запуска): повторный запуск через двое суток убивался через 3 секунды
+    # («не отвечает 2826 мин», 29.11.2026).
+    base = max(_int(last_at), _int(started_at))
     if not base or not now:
         return {"state": "working", "idle_min": 0, "text": "", "action": "none"}
     idle = max(0, now - base)
@@ -197,6 +210,11 @@ def text_for(item: dict) -> str:
     who = str(item.get("label") or item.get("profile") or "участник")
     title = str(item.get("card_title") or "").strip()
     tail = (" «%s»" % title) if title else ""
+    if item.get("state") == "queued":
+        # W32-A2 §6: карточку воркер ещё не брал — «не отвечает» было бы неправдой
+        idle = _int(item.get("idle_min"))
+        return "Карточка %s%s ждёт запуска%s" % (who, tail,
+                                                 (" %d мин" % idle) if idle else "")
     if item.get("state") == "hung":
         if item.get("hard_stop") is False:
             return "Карточка %s%s не отвечает %d мин — остановка выключена в настройках комнаты" % (
@@ -336,9 +354,13 @@ def tick(cfg, room, *, now=None, limit: int = 60) -> dict:
             tool_alive = bool(act.get("pending_tool")) and worker_open   # E5: живой вывод
             if tool_alive:
                 out["alive_tools"] += 1
+            # W32-A2 §6: карточку брал ли воркер. Нет запуска и нет времени старта —
+            # она «ждёт запуска», а не «не отвечает N мин».
+            taken = bool(run) or bool(_int(card.get("started_at")))
             verdict = classify(status=status, last_at=act.get("last_at") or 0,
-                               started_at=_int(card.get("started_at")) or _int(card.get("created_at")),
-                               now=stamp, conf=conf, tool_alive=tool_alive)
+                               started_at=max(_int(card.get("started_at")) or _int(card.get("created_at")),
+                                              _int((run or {}).get("started_at"))),
+                               now=stamp, conf=conf, tool_alive=tool_alive, taken=taken)
             if verdict["state"] == "working":
                 continue
             root_id = _root_of(con, cid) or cid
@@ -347,6 +369,11 @@ def tick(cfg, room, *, now=None, limit: int = 60) -> dict:
                     "card_title": str(card.get("title") or ""), "root_id": root_id,
                     "idle_min": verdict["idle_min"], "state": verdict["state"],
                     "at": stamp, "hard_stop": conf["hard_stop"], "tool": act.get("tool") or ""}
+            if verdict["state"] == "queued":
+                # «ждёт запуска»: показываем в «Сегодня», но не пугаем и не останавливаем
+                item["text"] = text_for(item)
+                _remember(cfg, room_id, cid, dict(item, state="queued"))
+                continue
             item["text"] = text_for(item)
             if verdict["state"] == "warn" or verdict["action"] == "warn":
                 if _should_warn(cfg, room_id, cid, stamp, verdict["state"]):
@@ -393,7 +420,7 @@ def stalled(cfg, room, *, now=None, ttl: int = 7200) -> list[dict]:
     stamp = _int(now if now is not None else time.time())
     out: list[dict] = []
     for card_id, item in (read_state(cfg, room_id).get("cards") or {}).items():
-        if str(item.get("state") or "") not in ("warn", "hung"):
+        if str(item.get("state") or "") not in ("warn", "hung", "queued"):
             continue
         if stamp - _int(item.get("at")) > ttl:
             continue

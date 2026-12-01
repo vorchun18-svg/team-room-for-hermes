@@ -98,6 +98,7 @@ class App(GuardRoutes, ReadRoutes, WriteRoutes, RoomOrderRoutes, SttRoutes):
         self.started_at = int(time.time())
         self.log = http_util.AppLog(cfg.log_dir / "app.log")
         self.watcher = Watcher(self)
+        self.peer = threading.local()   # адрес соединения текущего потока (журнал клиента)
         self._mods: dict = {}
 
     # --- подключение модулей ---
@@ -604,7 +605,24 @@ class App(GuardRoutes, ReadRoutes, WriteRoutes, RoomOrderRoutes, SttRoutes):
         # ожидания следующего прохода плана. Данные на диске не меняются.
         if self._has_mod("answers"):
             try:
-                view = self.mod("answers").backlog_overlay(view, self._records(room_id, quiet=True))
+                # W32-A1 §4 (Д58): один источник правды — состояние задачи. Принятые и
+                # архивные задачи не спрашивают человека: их хвосты уходят в
+                # `closed_leftovers`, а не в «От вас нужно» и не в счётчики.
+                states = {}
+                roots = sorted({str(item.get("source_request"))
+                                for item in view.get("items") or []
+                                if isinstance(item, dict) and item.get("source_request")})
+                if roots:
+                    try:
+                        room = self._room(room_id)
+                    except ApiError:
+                        room = {}
+                    with self.engine():
+                        states = self.call("engine_read", "request_states",
+                                           ((self.cfg, room.get("board") or self.board, roots),
+                                            {})) or {}
+                view = self.mod("answers").backlog_overlay(
+                    view, self._records(room_id, quiet=True), states)
             except Exception as exc:  # noqa: BLE001 - бэклог важнее меток
                 self.log.warning("бэклог: наложение ответов %s: %s" % (room_id, exc))
         return view
@@ -766,6 +784,12 @@ from server.routes_stt import install_stt_routes                          # noqa
 
 install_stt_routes(App, ROUTES)
 
+# --- журнал открытий страницы (волна 32, пакет E, дефекты 51/55) ------------
+# ``POST /api/client/log`` — одна строка «страница открыта: адрес, причина» в app.log.
+from server.routes_client_log import install_client_log_routes              # noqa: E402
+
+install_client_log_routes(App, ROUTES)
+
 # --- состав комнаты: закрепление участника (волна 19, B-28) ----------------
 # ``PATCH /api/rooms/{id}/members/{profile} {pinned}`` — флаг реестра комнаты.
 from server.routes_members import install_member_routes                   # noqa: E402
@@ -922,6 +946,17 @@ from server.routes_agent_results import install_agent_results_routes            
 install_agent_results_routes(App, ROUTES)
 
 
+# --- карта задачи (W32-D, дефект 39): узлы и связи из данных, без моделей -----
+# ``GET /api/requests/{id}/map`` → ``{nodes, edges, counts, total, empty}`` —
+# server/task_map.py, server/routes_map.py. Граф собирается из уже прочитанной
+# детали задачи (этапы, вопросы, решения, файлы, карточки-дети) и, если пакет
+# плана готов, из его пунктов и веток. Это НЕ «Карта проекта» комнаты
+# (server/plan.py, вкладка «Карта проекта») — она не меняется.
+from server.routes_map import install_map_routes                                    # noqa: E402
+
+install_map_routes(App, ROUTES)
+
+
 # --- рецепты комнаты (W29B-Q1): повторяющийся процесс одной кнопкой ----------
 # ``GET/POST /api/rooms/{id}/recipes``, ``POST …/recipes/from-request``,
 # ``PATCH/DELETE /api/rooms/{id}/recipes/{rid}``, ``POST …/{rid}/launch|restore``
@@ -976,6 +1011,28 @@ install_memory_search_routes(App, ROUTES)
 from server.routes_projects import install_project_routes                          # noqa: E402
 
 install_project_routes(App, ROUTES)
+
+
+# --- «План задачи» — пункты, обсуждение по пункту (W32-B1, дефекты 36/42/45) ---
+# ``GET /api/requests/{id}/plan`` + поле ``plan`` в деталях задачи; действия
+# ``plan_item`` / ``plan_approve`` / ``plan_reopen`` / ``branch_decide`` приходят
+# общим маршрутом ``POST /api/requests/{id}/actions`` — server/task_plan.py,
+# server/routes_task_plan.py. ``server/plan.py`` — это КАРТА ПРОЕКТА, не план задачи.
+from server.routes_task_plan import install_task_plan_routes                       # noqa: E402
+
+install_task_plan_routes(App, ROUTES)
+
+
+# --- «Пакет задачи» — утверждённый пакет и передача (W32-B2, дефекты 37/38/40/43) ---
+# ``GET /api/requests/{id}/package`` + действия ``package_build`` / ``package_handover
+# {room_id}`` общим маршрутом ``POST /api/requests/{id}/actions`` —
+# server/package_export.py, server/routes_package.py. Пакет — два файла в каталоге
+# данных приложения: «Утверждённый пакет» (только согласованное) и «Журнал
+# обсуждения» (вся история). Передача создаёт задачу-корень в целевой комнате в
+# `triage` без исполнителя: работа там НЕ запускается, решает человек.
+from server.routes_package import install_package_routes                            # noqa: E402
+
+install_package_routes(App, ROUTES)
 
 
 # --- сервер ----------------------------------------------------------------

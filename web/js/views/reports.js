@@ -429,8 +429,49 @@ async function mountDetail(el, ctx, roomId, key) {
     } catch (err) {
       if (stopped) return;
       actions.replaceChildren();
-      head.replaceChildren(h('h2', { class: 'rep-detail__title' }, (meta && meta.title) || key));
+      const title = (meta && meta.title) || key;
+      head.replaceChildren(h('h2', { class: 'rep-detail__title' }, String(title)));
+      // W32-D (дефект 39): пустой отчёт (0 блоков) — не «задача не найдена».
+      // Объясняем причину и предлагаем построить отчёт из данных задачи.
+      if (err && err.code === 'report_empty') {
+        const reason = (err.details && err.details.reason) || err.message || 'в отчёте ноль блоков';
+        body.replaceChildren();
+        body.appendChild(h('div', { class: 'banner banner--warn rep-empty__reason' },
+          icon('warning', { size: 14 }),
+          h('div', { class: 'banner__text' }, String(reason))));
+        const rid = meta && meta.request_id ? String(meta.request_id) : '';
+        body.appendChild(emptyState({
+          icon: 'report',
+          title: 'Отчёт пуст — 0 блоков',
+          text: 'Отчёт собран, но в нём нет ни одного блока: заголовок есть, данных нет. '
+            + (rid
+              ? 'Можно построить отчёт из данных задачи — этапы, вопросы, решения, файлы. Команда и модели при этом не запускаются.'
+              : 'У этого отчёта нет задачи-источника, поэтому построить его из данных не из чего.'),
+          action: rid
+            ? [
+              { label: 'Построить из данных задачи', variant: 'primary', onclick: () => buildFromTask(rid) },
+              { label: 'Обновить', onclick: () => load() },
+              { label: 'К отчётам', onclick: () => { location.hash = reportsHash(roomId); } },
+            ]
+            : [
+              { label: 'Обновить', onclick: () => load() },
+              { label: 'К отчётам', onclick: () => { location.hash = reportsHash(roomId); } },
+            ],
+        }));
+        return;
+      }
       body.replaceChildren(errorBanner(err, load));
+      // Точная причина: «Отчёт не найден» вместо общего «задача не найдена».
+      const notFound = err && (err.code === 'not_found' || (err.status === 404));
+      if (notFound) {
+        body.appendChild(emptyState({
+          icon: 'report',
+          title: 'Отчёт не найден',
+          text: `Отчёта «${key}» нет в комнате${meta && meta.path ? ` по пути ${meta.path}` : ''}. `
+            + 'Возможно, его переименовали или удалили — вернитесь к списку отчётов комнаты.',
+          action: { label: 'К отчётам', onclick: () => { location.hash = reportsHash(roomId); } },
+        }));
+      }
       const issues = validationIssues(err);
       if (issues.length) {
         const list = h('ul', { class: 'rep-issues' });
@@ -442,12 +483,9 @@ async function mountDetail(el, ctx, roomId, key) {
             list),
         ));
       }
-      if (err && err.code === 'not_found') {
-        body.appendChild(emptyState({
-          icon: 'report',
-          title: 'Отчёт не найден',
-          text: 'Возможно, его переименовали или удалили. Вернитесь к списку отчётов комнаты.',
-        }));
+      const exact = (err && err.details && err.details.path) ? String(err.details.path) : '';
+      if (exact && !notFound) {
+        body.appendChild(h('p', { class: 'rep-issues__path small muted' }, `Файл отчёта: ${exact}`));
       }
       return;
     }
@@ -537,6 +575,37 @@ async function mountDetail(el, ctx, roomId, key) {
       mod.renderReport(doc, report, { fileUrl });
     } catch (err) {
       doc.replaceChildren(errorBanner(err, load));
+    }
+  }
+
+  /**
+   * Собрать отчёт из данных задачи (W32-D, дефект 39) и показать его тем же
+   * рендерером reportkit. Команда и модели не запускаются: это снимок задачи.
+   */
+  async function buildFromTask(rid) {
+    body.replaceChildren(skeleton(4));
+    try {
+      const detail = await api.get('/api/requests/' + encodeURIComponent(rid));
+      const mod = await import('./report-build.js');
+      if (typeof mod.buildReportFromTask !== 'function') throw new Error('Сборщик отчёта не загрузился');
+      const spec = mod.buildReportFromTask(detail);
+      await Promise.all(REPORT_CSS.map((href) => ensureCss(href)));
+      const renderer = await import('../report/index.js');
+      if (typeof renderer.renderReport !== 'function') throw new Error('Рендерер отчётов не загрузился');
+      head.replaceChildren();
+      body.replaceChildren();
+      body.classList.remove('rep-detail__body--frame');
+      const doc = h('div', { class: 'rep-doc rep-doc--spec', 'data-report-source': 'task' });
+      body.appendChild(doc);
+      renderer.renderReport(doc, spec, { fileUrl });
+      const back = h('a', {
+        class: 'btn btn--ghost btn--sm',
+        href: '#/room/' + encodeURIComponent(roomId) + '/request/' + encodeURIComponent(rid),
+      }, icon('arrow-right', { size: 12 }), 'К задаче');
+      actions.replaceChildren(back);
+      if (ctx.toast) ctx.toast('Отчёт построен из данных задачи', 'ok');
+    } catch (err) {
+      body.replaceChildren(errorBanner(err, () => buildFromTask(rid)));
     }
   }
 

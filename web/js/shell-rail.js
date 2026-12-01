@@ -48,8 +48,8 @@ export const TWO_COL_MIN = 1100;
 /** Минимальная ширина основного блока: две колонки / любая раскладка. */
 export const MIN_MAIN_TWO_COL = 640;
 export const MIN_MAIN_ANY = 320;
-/** Минимальная ширина правой колонки в двухколоночном режиме. */
-export const MIN_ASIDE_TWO_COL = 280;
+/** Минимальная ширина правой колонки в двухколоночном режиме (Д41/Д25). */
+export const MIN_ASIDE_TWO_COL = 360;
 
 /** Прочитать выбор пользователя; мусор и недоступное хранилище → 'auto'. */
 export function readMode(storage) {

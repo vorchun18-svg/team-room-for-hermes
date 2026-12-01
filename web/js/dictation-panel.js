@@ -154,12 +154,15 @@ export function createPanel(handlers = {}) {
     els.hint = h('div', { class: 'mic-panel__hint' });
     els.progress = h('div', { class: 'mic-panel__progress tnum hidden', role: 'status' });
     els.recover = h('div', { class: 'mic-panel__recover hidden' });
+    // Вопрос «Отменить запись?» — отдельная строка: Esc спрашивает подтверждение,
+    // чтобы случайное нажатие не выбросило наговоренное (дефект 46).
+    els.confirm = h('div', { class: 'mic-panel__recover mic-panel__confirm hidden' });
     els.msg = h('div', { class: 'mic-panel__msg hidden' });
     els.actions = h('div', { class: 'mic-panel__actions' });
 
     panel = h('div', {
       class: 'mic-panel', role: 'dialog', 'aria-label': 'Диктовка', 'data-mic-panel': 'true',
-    }, els.head, els.level, els.hint, els.progress, els.recover, els.msg, els.actions);
+    }, els.head, els.level, els.hint, els.progress, els.confirm, els.recover, els.msg, els.actions);
     // Клик по панели не должен уводить фокус из поля — иначе вставка «не туда».
     panel.addEventListener('mousedown', (ev) => {
       const tag = String((ev && ev.target && ev.target.tagName) || '').toUpperCase();
@@ -421,6 +424,37 @@ export function createPanel(handlers = {}) {
     els.recover.appendChild(row);
   }
 
+  /**
+   * Вопрос с двумя кнопками: «Отменить запись?» — Esc не выбрасывает наговоренное
+   * молча, а спрашивает (дефект 46). `null` — строку убрать.
+   * @param {?{text: string, hint?: string, onYes?: Function, onNo?: Function,
+   *           yesLabel?: string, noLabel?: string}} item
+   */
+  function setConfirm(item) {
+    if (!els || !els.confirm) return;
+    const host = els.confirm;
+    host.replaceChildren();
+    if (!item || !item.text) {
+      host.classList.add('hidden');
+      return;
+    }
+    host.classList.remove('hidden');
+    host.appendChild(h('div', { class: 'mic-panel__recover-text' }, String(item.text)));
+    if (item.hint) {
+      host.appendChild(h('div', { class: 'mic-panel__recover-hint' }, String(item.hint)));
+    }
+    const row = h('div', { class: 'mic-panel__recover-actions' });
+    if (typeof item.onYes === 'function') {
+      row.appendChild(actionBtn(String(item.yesLabel || 'Отменить запись'), 'btn--danger',
+                                () => item.onYes()));
+    }
+    if (typeof item.onNo === 'function') {
+      row.appendChild(actionBtn(String(item.noLabel || 'Продолжить'), 'btn--ghost',
+                                () => item.onNo()));
+    }
+    host.appendChild(row);
+  }
+
   return {
     get el() { return panel; },
     open,
@@ -429,6 +463,7 @@ export function createPanel(handlers = {}) {
     setLevel,
     setTitle,
     setRecover,
+    setConfirm,
     update,
     destroy: close,
     isOpen: () => Boolean(panel),

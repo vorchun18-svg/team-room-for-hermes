@@ -22,6 +22,7 @@ import mock_w30c        # W30-C: варианты ответа, «свой от�
 import mock_w30f        # W30-F: скрепка (pick / attach-check / attach-open)
 import mock_w30d         # W30-D2: доска задач комнаты (accept / reopen_accepted)
 import mock_w31b2        # W31-B2: действие move по контракту волны 31
+import mock_w32plan      # W32-C1: план задачи, ветки и пакет (контракт волны 32)
 import mock_paths
 import mock_plan
 import mock_stt
@@ -689,6 +690,9 @@ class MockWrite:
                 "at": now()}
 
     def post(self, path: str, query: dict, body: dict) -> tuple:
+        hit = mock_w32plan.handle(self, "POST", path, query, body or {})
+        if hit is not None:                     # W32-C1: план задачи, ветки, пакет
+            return hit
         hit = mock_w30c.handle(self, "POST", path, query, body or {})
         if hit is not None:                     # W30-C: предложение и новые действия вопроса
             return hit

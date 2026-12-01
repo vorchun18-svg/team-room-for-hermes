@@ -113,6 +113,11 @@ COPY_TOOLS = (
     # поддержка тестов в копии (tests/helpers.py импортирует seed_sandbox)
     "seed_sandbox.py",
     "seed_content.py",
+    # разовая очистка эхо-решений (W32-A1 §5, Д57): dry-run по умолчанию
+    "cleanup_decision_echoes.py",
+    # W32-A3: прогонщик тестов по модулям — его импортирует tests/test_run_all_tests.py,
+    # без файла распакованный архив краснеет на этом модуле
+    "run_all_tests.py",
     # мост к hermes_cli: без него не применяются модель и мышление карточки
     "kb_bridge.py",
     # мост генерации названий запросов (server/titles.py запускает его как скрипт)
@@ -151,6 +156,8 @@ COPY_TOOLS = (
     "mock_w30d.py",
     "mock_w30e.py",
     "mock_w30f.py", "mock_w31b2.py",
+    # W32-C1: план задачи и пакет (mock_read/mock_write импортируют его).
+    "mock_w32plan.py",
 )
 
 COPY_DOCS = (

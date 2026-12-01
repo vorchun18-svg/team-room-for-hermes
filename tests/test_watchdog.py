@@ -59,6 +59,20 @@ class ClassifyTest(unittest.TestCase):
                                  last_at=NOW, started_at=NOW - 3600,
                                  now=NOW + minutes * 60, conf=self.conf, **kw)
 
+    def test_rerun_after_days_counts_from_current_start(self):
+        """Повторный запуск старой карточки не «молчит» двое суток (инцидент 29.11.2026).
+
+        `started_at` карточки — время ПЕРВОГО старта; раньше сторож брал его вместо
+        свежего старта запуска и убивал руководителя через 3 с («не отвечает 2826 мин»).
+        """
+        two_days = 2 * 24 * 3600
+        verdict = watchdog.classify(status="running", last_at=0, started_at=NOW - 3,
+                                    now=NOW, conf=watchdog.normalize(None))
+        self.assertEqual(verdict["state"], "working", verdict)
+        stale = watchdog.classify(status="running", last_at=NOW - two_days, started_at=NOW - 3,
+                                  now=NOW, conf=watchdog.normalize(None))
+        self.assertEqual(stale["state"], "working", "вывод прошлого запуска не считается тишиной")
+
     def test_defaults_are_ten_and_twenty(self):
         self.assertEqual(self.conf, {"warn_min": 10, "stop_min": 20, "hard_stop": True})
 

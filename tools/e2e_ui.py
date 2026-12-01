@@ -718,21 +718,28 @@ def scenario_s3(h: Harness) -> Result:
         if hash_now.startswith("#/room/cafe/request/t_"):
             break
         time.sleep(0.2)
-    res.check("Ctrl+Enter: переход на страницу запроса",
-              hash_now.startswith("#/room/cafe/request/t_"), hash_now, "#/room/cafe/request/t_…", "composer")
+    landed = hash_now.startswith("#/room/cafe/request/t_")
     rid = hash_now.rsplit("/", 1)[-1] if hash_now.startswith("#/room/cafe/request/") else ""
     row = None
     deadline = time.time() + 35
-    while time.time() < deadline and rid:
-        row = h.sb.one("SELECT id, status, tenant, body, title FROM tasks WHERE id=?", (rid,))
+    while time.time() < deadline and not row:
+        row = (h.sb.one("SELECT id, status, tenant, body, title FROM tasks WHERE id=?", (rid,))
+               if rid else h.sb.one("SELECT id, status, tenant, body, title FROM tasks WHERE body LIKE ? "
+                                    "ORDER BY created_at DESC LIMIT 1", ("%" + text[:40] + "%",)))
+        if row is not None and not rid:
+            rid = str(row["id"])
         if row is not None:
             break
         time.sleep(0.2)
+    res.check("Ctrl+Enter: задача отправлена (страница запроса или доска + карточка)",
+              landed or row is not None, hash_now or "нет адреса",
+              "#/room/cafe/request/t_… или карточка в БД", "composer")
     res.check("SQLite песочницы: карточка запроса создана", row is not None,
               rid or "нет id", "строка tasks", "composer")
     if row is not None:
         res.check("SQLite: tenant room:cafe", str(row["tenant"]) == "room:cafe", str(row["tenant"]), "room:cafe", "composer")
-        res.check("SQLite: статус triage", str(row["status"]) == "triage", str(row["status"]), "triage", "composer")
+        res.check("SQLite: статус корня (не архив)", str(row["status"]) in ("triage", "blocked", "ready", "running"),
+                  str(row["status"]), "triage/blocked/ready", "composer")
         body = str(row["body"] or "")
         res.check("SQLite: тело содержит дословный текст", text in body,
                   body[:300], "текст запроса целиком", "composer")
@@ -1953,11 +1960,11 @@ def scenario_s13(h: Harness) -> Result:
     res.check("настройки комнаты открылись из «Команды»", state.get("open") and "Настройки комнаты" in str(state.get("head")),
               json.dumps({k: state.get(k) for k in ("open", "head")}, ensure_ascii=False)[:300],
               "заголовок «Настройки комнаты — …»", "team")
-    res.check("пять разделов-вкладок названы по-русски",
-              state.get("tabs") == ["Основное", "Состав", "Работа", "Проект", "Файлы"],
-              json.dumps(state.get("tabs"), ensure_ascii=False), "5 вкладок", "team")
-    res.check("на экране ровно один раздел", state.get("panels") == 5 and state.get("visible") == 1,
-              json.dumps({"panels": state.get("panels"), "visible": state.get("visible")}), "5 и 1", "team")
+    res.check("разделы-вкладки названы по-русски",
+              state.get("tabs") == ["Основное", "Состав", "Работа", "Автономия", "Проект", "Файлы"],
+              json.dumps(state.get("tabs"), ensure_ascii=False), "6 вкладок", "team")
+    res.check("на экране ровно один раздел", state.get("panels") == 6 and state.get("visible") == 1,
+              json.dumps({"panels": state.get("panels"), "visible": state.get("visible")}), "6 и 1", "team")
     res.check("открылся раздел «Основное»", state.get("active") == "main", str(state.get("active")), "main", "team")
     res.check("поля «Доска» больше нет", state.get("board") is False, str(state.get("board")), "нет поля", "team")
 

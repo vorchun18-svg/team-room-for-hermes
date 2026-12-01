@@ -96,10 +96,10 @@ class FakeEngine:
         self.calls: list = []
 
     def create_child_card(self, cfg, room, board, parent_id, assignee, title, body, kind,
-                          idem_key=None):
+                          idem_key=None, routine=False, proposal=False):
         self.calls.append({"room": room, "board": board, "parent": parent_id,
                            "assignee": assignee, "title": title, "body": body,
-                           "kind": kind, "key": idem_key})
+                           "kind": kind, "key": idem_key, "proposal": proposal})
         return "t_99998888"
 
 

@@ -767,6 +767,321 @@ def card_started_at(node) -> int:
     return max(stamps + [0])
 
 
+# ------------------------------------------------ W32-A2 (Д32): руководитель ---
+#: W32-A2 (Д32): корень в этих статусах означает «руководитель остановился и ждёт
+#: вашего решения», а НЕ «команда ещё работает». Раньше `triage` попадал в
+#: :data:`WAIT_STATUSES`, и страница неделями показывала «Обновится после завершения
+#: работы команды» без единой кнопки: руководитель сам заблокировал корень текстом
+#: «Жду t_…», Hermes увёл карточку в `triage` по `block_loop_detected`, а исполнитель
+#: давно закончил.
+LEADER_STOPPED_STATUSES = ("triage", "blocked")
+LEADER_STOPPED_TEXT = "Руководитель остановился — нужно ваше решение"
+LEADER_STOPPED_HINT = "верните его в работу кнопкой «Продолжить»"
+LEADER_RESUME_LABEL = "Продолжить"
+LEADER_RESUMED_TEXT = "Руководитель возвращён в работу"
+#: Д42: счётчик «ждёт руководителя» — ответы человека, ещё не учтённые версией свода.
+AWAIT_LEADER_LABEL = "ждёт руководителя"
+#: Д32: блокировка текстом «жду t_…» — ожидание карточки, а не работа.
+WAIT_LINK_RE = re.compile(
+    r"(?:жду|ожидаю|дожидаюсь|wait(?:ing)?\s+for)\s*[:—-]?\s*(t_[0-9a-zA-Z]{4,40})",
+    re.IGNORECASE)
+#: Д35: слова, которыми текст свода может «объявить» задачу готовой. Это ТОЛЬКО
+#: слова: статус задачи меняет человек, а не резолюция модели.
+DONE_WORDS = ("готово", "готова", "готов", "закрыто", "закрыта", "передать кодеру",
+              "передаём кодеру", "можно передавать")
+
+
+def words_done(text) -> list:
+    """Д35: какие «готово/закрыто/передать» сказаны в тексте (для подписи и теста).
+
+    Ничего не решает и не меняет: список нужен, чтобы интерфейс и проверка видели,
+    что свод — предложение, а не приговор задаче.
+    """
+    low = str(text or "").lower()
+    return [word for word in DONE_WORDS if word in low]
+
+
+#: A2 §5: серия «Принять» подряд (окно 60 с) — одна реакция и одно обновление свода.
+ACCEPT_SERIES_S = 60
+ACCEPT_SERIES_FILE = "accept_series.json"
+ACCEPT_SERIES_TEXT = "серия «Принять» — обновление свода будет одно на всю серию"
+#: Д35: слова в тексте свода не меняют статус задачи — свод ВСЕГДА предложение.
+SVOD_PROPOSAL_LABEL = "Предложение свода — статус задачи меняет только человек"
+
+
+def _tree_nodes(detail) -> list:
+    """Узлы дерева задачи с id (без мусора в списке)."""
+    return [n for n in (detail or {}).get("tree") or []
+            if isinstance(n, dict) and n.get("id")]
+
+
+def _node_texts(node) -> list:
+    """Тексты карточки: свод запуска, заметка и комментарии (в порядке появления)."""
+    out = []
+    for key in ("summary_md", "text", "note"):
+        value = node.get(key)
+        if isinstance(value, str) and value.strip():
+            out.append(value)
+    for comment in node.get("comments") or []:
+        value = comment.get("text") or comment.get("body") if isinstance(comment, dict) else comment
+        if isinstance(value, str) and value.strip():
+            out.append(value)
+    return out
+
+
+def _one_line(text, limit: int = 200) -> str:
+    return " ".join(str(text or "").split())[:limit]
+
+
+def root_node(detail) -> dict:
+    """Корневая карточка задачи: ``role=root``, иначе единственный узел без родителей."""
+    nodes = _tree_nodes(detail)
+    roots = [n for n in nodes if str(n.get("role") or "") == "root"]
+    if roots:
+        return roots[0]
+    known = {str(n.get("id")) for n in nodes}
+    orphans = [n for n in nodes if not [p for p in (n.get("parent_ids") or []) if str(p) in known]]
+    if len(orphans) == 1:
+        return orphans[0]
+    return {}
+
+
+def _worker_alive(node) -> bool:
+    """У карточки есть незакрытый запуск: её прямо сейчас ведёт воркер."""
+    for run in node.get("runs") or []:
+        if isinstance(run, dict) and not _int(run.get("ended_at"), 0):
+            return True
+    return False
+
+
+def _active_children(detail, root_id) -> list:
+    """Дети корня, которые прямо сейчас ведут работу (ожидание — не «остановка»)."""
+    out = []
+    for node in _tree_nodes(detail):
+        parents = [str(p) for p in node.get("parent_ids") or []]
+        if str(root_id) not in parents:
+            continue
+        status = str(node.get("status") or "")
+        if status in CLOSED_STATUSES or status not in WAIT_STATUSES:
+            continue
+        if _worker_alive(node):
+            out.append(node)
+    return out
+
+
+def waiting_link(detail) -> dict:
+    """«Жду t_…» в тексте корня: какая карточка на самом деле держит задачу (Д32).
+
+    ``{task_id, found, text}``: ``found`` — карточка есть в дереве этой задачи, то
+    есть ожидание осмысленно. Связи-зависимости движок не даёт (`kanban_atomic` без
+    `link`), поэтому честный путь для человека — кнопка «Продолжить», а не тишина.
+    """
+    root = root_node(detail)
+    ids = {str(n.get("id")) for n in _tree_nodes(detail)}
+    for text in _node_texts(root):
+        match = WAIT_LINK_RE.search(text)
+        if match:
+            return {"task_id": match.group(1), "found": match.group(1) in ids,
+                    "text": _one_line(text)}
+    return {}
+
+
+def leader_state(detail, rec=None, now=None) -> dict:
+    """Состояние руководителя задачи (Д32): остановился или работает.
+
+    ``stopped=True`` — корень в `triage`/`blocked`, живого запуска нет и никто из
+    детей работу не ведёт: человека зовут, а не «команда ещё работает». ``actions``
+    даёт рабочую кнопку («Продолжить») — правило «без тупиков». ``waiting_for`` —
+    если остановка объяснена текстом «жду t_…».
+    """
+    now = _now(now)
+    root = root_node(detail)
+    out = {"stopped": False, "card_id": str((root or {}).get("id") or ""),
+           "status": str((root or {}).get("status") or ""), "reason": "",
+           "text": "", "hint": "", "actions": [], "waiting_for": {}, "busy_cards": 0}
+    if not root or out["status"] not in LEADER_STOPPED_STATUSES:
+        return out
+    if _worker_alive(root):
+        return out                       # карточку прямо сейчас ведёт воркер
+    active = _active_children(detail, out["card_id"])
+    out["busy_cards"] = len(active)
+    if active:
+        return out                       # ждёт живых детей — это работа, не остановка
+    link = waiting_link(detail)
+    if link:
+        out["waiting_for"] = link
+    texts = _node_texts(root)
+    out.update(stopped=True, text=LEADER_STOPPED_TEXT, hint=LEADER_STOPPED_HINT,
+               reason=_one_line(texts[-1]) if texts else "")
+    out["actions"] = [{"id": "resume_leader", "label": LEADER_RESUME_LABEL,
+                       "reason": out["status"], "waiting_for": link.get("task_id") or ""}]
+    return out
+
+
+#: «Продолжить» для остановившегося руководителя: не чаще одного раза в 10 с и не
+#: больше 3 раз за час на карточку (W32-критик P1-4): два быстрых клика не должны
+#: запускать модель дважды, а цикл «блокировка → Продолжить» — бесконечно.
+RESUME_COOLDOWN_S = 10
+RESUME_MAX_PER_HOUR = 3
+RESUME_FILE = "leader_resume.json"
+
+
+def _resume_path(cfg, room_id) -> Path:
+    return Path(getattr(cfg, "data_dir", "") or ".") / "state" / str(room_id or "") / RESUME_FILE
+
+
+def _resume_guard(cfg, room, card_id: str, now: int) -> dict:
+    """Можно ли сейчас продолжать карточку: cooldown и потолок за час."""
+    room_id = str((room or {}).get("id") if isinstance(room, dict) else room or "")
+    if not room_id or not getattr(cfg, "data_dir", None):
+        return {}
+    try:
+        data = _sf.read_json(_resume_path(cfg, room_id), {}) or {}
+    except Exception:                    # noqa: BLE001 — состояние вторично
+        return {}
+    entry = (data.get("cards") or {}).get(card_id) if isinstance(data, dict) else None
+    entry = entry if isinstance(entry, dict) else {}
+    last = _int(entry.get("last_at"), 0)
+    times = [_int(v) for v in (entry.get("times") or []) if _int(v) and now - _int(v) < 3600]
+    if last and 0 <= now - last < RESUME_COOLDOWN_S:
+        return {"reason": "cooldown", "wait_s": RESUME_COOLDOWN_S - (now - last),
+                "text": "Подождите %d с — руководитель уже возвращается в работу."
+                        % (RESUME_COOLDOWN_S - (now - last))}
+    if len(times) >= RESUME_MAX_PER_HOUR:
+        return {"reason": "limit", "count": len(times),
+                "text": "Руководителя уже возвращали %d раза за час — проверьте, почему "
+                        "он снова останавливается." % len(times)}
+    return {}
+
+
+def _resume_mark(cfg, room, card_id: str, now: int) -> None:
+    room_id = str((room or {}).get("id") if isinstance(room, dict) else room or "")
+    if not room_id or not getattr(cfg, "data_dir", None):
+        return
+    path = _resume_path(cfg, room_id)
+    try:
+        data = _sf.read_json(path, {}) or {}
+    except Exception:                    # noqa: BLE001
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    cards = data.get("cards") if isinstance(data.get("cards"), dict) else {}
+    entry = cards.get(card_id) if isinstance(cards.get(card_id), dict) else {}
+    times = [_int(v) for v in (entry.get("times") or []) if _int(v) and now - _int(v) < 3600]
+    times.append(now)
+    cards[card_id] = {"last_at": now, "times": times[-RESUME_MAX_PER_HOUR:]}
+    try:
+        _sf.write_json_atomic(path, {"updated_at": now, "cards": cards})
+    except Exception:                    # noqa: BLE001 — не сохранилось, защита короче
+        pass
+
+
+def resume_leader(cfg, room, detail, *, engine=None, now=None) -> dict:
+    """Действие ``resume_leader`` — «Продолжить» для остановившегося руководителя (Д32).
+
+    Решение — здесь, запуск — штатным механизмом движка (`engine_write.resume_card` →
+    `kanban_atomic.resume`). В тестах передаётся ``engine`` — фейк, который только
+    запоминает вызов: ни модель, ни доска не нужны.
+    """
+    state = leader_state(detail, now=now)
+    if not state["stopped"]:
+        return {"ok": False, "reason": "not_stopped", "text": "Руководитель не остановлен",
+                "leader": state}
+    stamp = _now(now)
+    blocked = _resume_guard(cfg, room, state["card_id"], stamp)
+    if blocked:
+        return {"ok": False, "reason": blocked["reason"], "text": blocked["text"],
+                "leader": state}
+    engine = engine or _engine
+    board = str((room or {}).get("board") or getattr(cfg, "board", "") or "")
+    try:
+        res = engine.resume_card(cfg, board, state["card_id"],
+                                 reason="продолжаем после остановки руководителя")
+    except Exception as exc:             # noqa: BLE001 — отказ движка говорим по-человечески
+        raise SvodError("conflict", "Не удалось вернуть руководителя в работу: %s"
+                        % _one_line(exc, 200),
+                        {"reason": "resume_failed", "card_id": state["card_id"]}) from exc
+    res = res if isinstance(res, dict) else {}
+    _resume_mark(cfg, room, state["card_id"], stamp)
+    return {"ok": bool(res.get("ok", True)), "reason": "resumed", "card_id": state["card_id"],
+            "text": LEADER_RESUMED_TEXT, "steps": list(res.get("steps") or []),
+            "leader": dict(state, stopped=False, actions=[], text="")}
+
+
+# ------------------------------------------------- A2 §5: серия «Принять» ---
+def _series_path(cfg, room_id) -> Path:
+    return Path(getattr(cfg, "data_dir", "") or ".") / "state" / str(room_id or "") / ACCEPT_SERIES_FILE
+
+
+def accept_series(cfg, room, rid, now=None) -> dict:
+    """Серия «Принять» подряд (окно :data:`ACCEPT_SERIES_S`) — одна реакция.
+
+    Первое нажатие открывает серию (``new=True``), следующие в окне — та же серия:
+    руководитель получает ОДНУ реакцию и свод обновляется ОДИН раз (см.
+    :func:`tick`). Хранится в `data/state/<room>/accept_series.json`; без каталога
+    состояния — просто «новая серия» (поведение прежнее, ничего не ломается).
+    """
+    now = _now(now)
+    task_id = str(rid or "")
+    slot = {"new": True, "count": 1, "first_at": now, "until": now + ACCEPT_SERIES_S,
+            "window_s": ACCEPT_SERIES_S, "task_id": task_id}
+    room_id = str((room or {}).get("id") if isinstance(room, dict) else room or "")
+    if not room_id or not getattr(cfg, "data_dir", None):
+        return slot
+    path = _series_path(cfg, room_id)
+    data = {}
+    try:
+        data = _sf.read_json(path, {}) or {}
+    except Exception:                    # noqa: BLE001 — состояние вторично
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    tasks = {str(k): _int(v) for k, v in (data.get("tasks") or {}).items()}
+    counts = {str(k): _int(v) for k, v in (data.get("counts") or {}).items()}
+    first = _int(tasks.get(task_id), 0)
+    count = _int(counts.get(task_id), 0)
+    if first and 0 <= now - first < ACCEPT_SERIES_S:
+        slot.update(new=False, first_at=first, until=first + ACCEPT_SERIES_S,
+                    count=count + 1)
+    else:
+        slot["count"] = 1
+    tasks[task_id] = slot["first_at"]
+    counts[task_id] = slot["count"]
+    keep = {k: v for k, v in tasks.items() if now - _int(v) < ACCEPT_SERIES_S * 10}
+    fresh = {"count": sum(counts.get(k, 0) for k in keep), "updated_at": now,
+             "tasks": keep, "counts": {k: counts[k] for k in keep if k in counts}}
+    try:
+        _sf.write_json_atomic(path, fresh)
+    except Exception:                    # noqa: BLE001 — не сохранилось, серия просто короче
+        pass
+    return slot
+
+
+def accept_series_open(cfg, room, now=None, rid=None) -> dict:
+    """Открыта ли серия «Принять» прямо сейчас (её и ждёт свод в :func:`tick`).
+
+    P2: счётчик — на задачу, а не на комнату: серия по одной задаче не держит
+    свод остальных (``rid=None`` — вся комната, для диагностики).
+    """
+    now = _now(now)
+    room_id = str((room or {}).get("id") if isinstance(room, dict) else room or "")
+    if not room_id or not getattr(cfg, "data_dir", None):
+        return {}
+    try:
+        data = _sf.read_json(_series_path(cfg, room_id), {}) or {}
+    except Exception:                    # noqa: BLE001
+        return {}
+    tasks = (data.get("tasks") if isinstance(data, dict) else {}) or {}
+    live = {str(k): _int(v) for k, v in tasks.items() if _int(v) and now - _int(v) < ACCEPT_SERIES_S}
+    if rid:
+        live = {k: v for k, v in live.items() if k == str(rid)}
+    if not live:
+        return {}
+    counts = (data.get("counts") if isinstance(data, dict) else {}) or {}
+    first = min(live.values())
+    count = (_int(counts.get(str(rid)), 0) if rid else _int(data.get("count"), 0)) or len(live)
+    return {"count": count, "first_at": first,
+            "until": first + ACCEPT_SERIES_S, "tasks": sorted(live)}
+
+
 def _busy_split(detail, rec=None, now=None) -> tuple:
     """``(свежие, зависшие)`` карточки команды — см. :func:`busy_cards`.
 
@@ -777,12 +1092,18 @@ def _busy_split(detail, rec=None, now=None) -> tuple:
     """
     now = _now(now)
     skip = _svod_card_ids(detail, rec, now)
+    lead = leader_state(detail, rec, now)
+    leader_id = lead["card_id"] if lead["stopped"] else ""
     fresh, stalled = [], []
     for node in (detail or {}).get("tree") or []:
         if not isinstance(node, dict) or not node.get("id"):
             continue
         task_id = str(node["id"])
         if task_id in skip:
+            continue
+        if task_id == leader_id:
+            # W32-A2 (Д32): руководитель ОСТАНОВЛЕН — это не «команда работает»,
+            # иначе страница вечно писала бы «Обновится после завершения работы команды».
             continue
         if str(node.get("title") or "").strip() == NOTE_TITLE:
             continue
@@ -1052,13 +1373,34 @@ def compute(detail, room=None, rec=None, thread=None, now=None, since=0, cfg=Non
     ev = events(detail, room, rec, thread, since)
     live = {"state": "fresh", "since_version": version, "behind": dict(ev["behind"]),
             "last_event_at": ev["last_at"] or None, "next_update_at": None,
-            "auto": bool(conf["auto_svod"]), "text": ""}
+            "auto": bool(conf["auto_svod"]), "text": "",
+            # W32-A2 (Д35): свод — ПРЕДЛОЖЕНИЕ. Ни одно слово в его тексте не меняет
+            # статус задачи: «Готово» ставит только человек (см. `words_done`).
+            "proposal": True, "proposal_label": SVOD_PROPOSAL_LABEL,
+            "claims_done": words_done((((detail or {}).get("synthesis") or {}).get("text_md")
+                                       or "")),
+            # W32-A2 (Д32): остановился ли руководитель — по корню задачи, не по словам.
+            "leader": leader_state(detail, rec, now),
+            # W32-A2 (Д42): счётчик «ждёт руководителя» — ответы, ещё не учтённые версией.
+            "awaiting_leader": {"count": _int((ev.get("behind") or {}).get("answers"), 0),
+                                "label": AWAIT_LEADER_LABEL}}
+    if live["awaiting_leader"]["count"]:
+        live["awaiting_leader"]["text"] = "%d %s" % (live["awaiting_leader"]["count"],
+                                                     AWAIT_LEADER_LABEL)
+    if open_update_cards(detail, rec, now):
+        live.update(state="updating", text="Обновляется… версия %d" % (version + 1))
+        return live
+    leader = live["leader"]
+    if leader.get("stopped"):
+        # Д32: руководитель остановлен — человеку нужен ответ и рабочая кнопка, а не
+        # «команда ещё работает». Это состояние старше «свод ещё не выпущен».
+        live.update(state="leader_stopped",
+                    text="%s — %s" % (leader["text"], leader["hint"]),
+                    actions=list(leader.get("actions") or []))
+        return live
     if not version or not ready(detail):
         live.update(state="off", since_version=version,
                     text="Свод ещё не выпущен — появится после первого ответа команды.")
-        return live
-    if open_update_cards(detail, rec, now):
-        live.update(state="updating", text="Обновляется… версия %d" % (version + 1))
         return live
     if ev["total"] <= 0:
         live["text"] = _fresh_text(at, version, _accounted(detail, room, rec, thread, at))
@@ -1144,7 +1486,13 @@ def plan(detail, room=None, rec=None, thread=None, now=None, since=0) -> dict:
     at, version = version_of(detail)
     ev = events(detail, room, rec, thread, since)
     out = {"action": "none", "reason": "fresh", "events": ev, "settings": conf,
-           "next_update_at": None, "key": ""}
+           "next_update_at": None, "key": "",
+           "leader": leader_state(detail, rec, now)}
+    if out["leader"].get("stopped"):
+        # W32-A2 (Д32): руководитель остановлен — карточку свода ставить некому и незачем:
+        # сначала человек нажимает «Продолжить».
+        out["reason"] = "leader_stopped"
+        return out
     if not version or not ready(detail):
         out["reason"] = "no_svod"
         return out
@@ -1354,7 +1702,7 @@ def create_update_card(cfg, room, rec, detail, ev: dict, note: str = "", thread=
     seed = event_key(ev) or "none"
     key = "%s%s-%s%s" % (SVOD_KEY_PREFIX, root_id, "m%d-" % version if manual else "", seed)
     card_id = _engine.create_child_card(cfg, room, board, parent, lead, title, body,
-                                        "revision", idem_key=key, routine=True)
+                                        "revision", idem_key=key, routine=True, proposal=True)
     _register(cfg, room, rec, card_id, ev, note, key, now, manual=manual)
     return card_id
 
@@ -1442,6 +1790,15 @@ def tick(cfg, room, rec, detail, thread=None, now=None, since=None, log=None) ->
     log_problem(cfg, room, log, now)
     decision = plan(detail, room, rec, thread, now, floor)
     if decision.get("action") != "create":
+        return decision
+    # W32-A2 §5: серия «Принять» подряд — ОДНО обновление свода на всю серию. Человек
+    # нажимает «Принять» на нескольких задачах за минуту; будить руководителя на каждую
+    # незачем, иначе он получает пачку версий по пустому месту.
+    series = accept_series_open(cfg, room, now, rid=str((detail or {}).get("id") or ""))
+    if series:
+        decision.update(action="wait", reason="accept_series",
+                        next_update_at=series["until"], accept_series=series,
+                        text=ACCEPT_SERIES_TEXT)
         return decision
     ev = decision["events"]
     if hour_limit_reached(cfg, room, now):

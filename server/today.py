@@ -407,6 +407,11 @@ def build(sources, last_visit_at=None, now=None) -> dict:
                 else:
                     text = "Карточка %s не отвечает %d мин — остановлена, нужно внимание" % (
                         who, minutes)
+            elif state == "queued":
+                # W32-A2 §6: воркер карточку ещё не брал — это «ждёт запуска», а не
+                # «не отвечает N мин» (иначе человека зовут ни за чем).
+                text = "Карточка %s ждёт запуска%s" % (
+                    who, (" %d мин" % minutes) if minutes else "")
             else:
                 text = "Карточка %s не отвечает %d мин" % (who, minutes)
             request_id = str(row.get("root_id") or "")
@@ -415,7 +420,8 @@ def build(sources, last_visit_at=None, now=None) -> dict:
                           "request_id": request_id,
                           "request_title": request_title(request_id),
                           "kind": "stalled", "text": _text(text),
-                          "since": at, "urgent": minutes >= URGENT_STALL_MIN,
+                          "since": at,
+                          "urgent": state != "queued" and minutes >= URGENT_STALL_MIN,
                           "recommended": RECOMMENDED["stalled"]})
             room_needs += 1
 

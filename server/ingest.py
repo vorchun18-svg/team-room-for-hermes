@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import re
 
 from . import decision_registry as dec_reg
 from . import phase_book as phase_mod
@@ -27,7 +28,124 @@ from .ingest_extract import (_artifact_kind, _canonical, _extract, _meta_from_de
 from .ingest_merge import (_append_journal, _backlog_incoming, _backlog_rec, _decisions_list, _empty_added,
     _journal_events, _merge_backlog, _merge_decisions, _merge_reports, _merge_roadmap,
     _next_journal_no, _stable_ids, _sync_decision_items, _text_key)  # noqa: F401
+from .normalize_meta import _decisions as _normalized_decisions
 from .vault_mirror import (_cell, _fmt_date, _fmt_dt, _fmt_due, _journal_md, _latest_at, _link, _state_md)  # noqa: F401
+
+
+# --- W32-A1: решения без эха (Д57) -------------------------------------------
+
+_STATUS_RU_MAP = {
+    "accepted": "accepted", "accept": "accepted", "approved": "accepted",
+    "принято": "accepted", "утверждено": "accepted",
+    "rejected": "rejected", "reject": "rejected", "отклонено": "rejected",
+    "dismissed": "dismissed", "dismiss": "dismissed", "снято": "dismissed",
+    "superseded": "superseded", "устарело": "superseded",
+}
+
+
+def _themed_decisions(decisions, detail=None) -> list[dict]:
+    """Прогнать решения версии ответа через нормализатор ТЕМЫ (W32-A1, Д57).
+
+    ``_extract`` отдаёт решения как есть: для современных dict-ответов
+    ``server.normalize._decisions`` не вызывается вовсе, поэтому строка
+    «… — принято» приходила статусом «предложено» и номером по тексту — и принятое
+    возвращалось новым предложением после каждого обновления свода.
+
+    Здесь одна дверь: тема вместо текста, `q_id` из скобок, статус из дописки.
+    Записи «только номер + статус» (так пишет карточка обновления свода) тоже
+    принимаются — но только как обновление известного решения.
+    """
+    raw: list[dict] = []
+    for item in decisions or []:
+        if not isinstance(item, dict):
+            continue
+        raw.append({"text": item.get("text"), "why": item.get("why"), "id": item.get("id"),
+                    "status": item.get("status"), "q_id": item.get("q_id")})
+    for item in (detail or {}).get("decisions") or []:
+        if not isinstance(item, dict):
+            continue
+        hint = str(item.get("id") or "").strip()
+        text = str(item.get("text") or item.get("decision") or item.get("title") or "").strip()
+        if re.fullmatch(r"(?:[A-Za-z0-9_\-]+:)?d_[0-9A-Za-z_\-]{1,60}", hint) and not text:
+            raw.append({"id": hint, "status": item.get("status")})
+    out: list[dict] = []
+    for row in _normalized_decisions(raw):
+        row = dict(row)
+        row.setdefault("owner", "mikhail")
+        out.append(row)
+    return out
+
+
+def _apply_status_only(cfg, room_id: str, root_id: str, decisions, at: int) -> list[str]:
+    """Записи «только номер + статус» → смена статуса ИЗВЕСТНОГО решения (Д57 п.3).
+
+    Новых решений такие записи не создают: неизвестный номер просто пропускается.
+    """
+    hints = []
+    for row in decisions or []:
+        if not isinstance(row, dict) or not row.get("id_hint"):
+            continue
+        if str(row.get("text") or "").strip():
+            continue
+        status = _STATUS_RU_MAP.get(str(row.get("status") or "").lower())
+        if not status:
+            continue
+        hints.append({"id": str(row["id_hint"]), "status": status})
+    if not hints:
+        return []
+    changed = []
+    try:
+        known = dec_reg.current(cfg, room_id) or {}
+    except Exception:  # noqa: BLE001 - реестр вторичен для чтения
+        return []
+    for hint in hints:
+        item_id = hint["id"] if hint["id"].startswith(root_id + ":") else f"{root_id}:{hint['id']}"
+        if item_id not in known:
+            continue                       # неизвестный номер — не создаём
+        try:
+            if dec_reg.set_status(cfg, room_id, item_id, hint["status"], by="app",
+                                  source_request=root_id):
+                changed.append(item_id)
+        except Exception:  # noqa: BLE001 - статус в decisions.json уже проставлен
+            continue
+    return changed
+
+
+def _carry_decision_qids(cfg, room_id: str, root_id: str, decisions) -> int:
+    """Вернуть `q_id` в ``decisions.json`` после проекции реестра (W32-A1, Д57).
+
+    Реестр комнаты хранит только id/text/why/status, поэтому связь «решение ↔
+    вопрос» теряется при пересборке файла. Без неё ответ на вопрос не закрывает
+    эхо (Д33/Д44). Дописываем номер обратно — данных не переписываем.
+    """
+    wanted = {}
+    for row in decisions or []:
+        if not isinstance(row, dict):
+            continue
+        qid = str(row.get("q_id") or "").strip()
+        if not qid or not str(row.get("text") or "").strip():
+            continue
+        wanted[f"{root_id}:{row.get('id')}"] = qid
+    if not wanted:
+        return 0
+    path = _decisions_path(cfg, room_id)
+    with sf.lock_for(path):
+        data = sf.read_json(path, None)
+        items = data.get("decisions") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return 0
+        changed = 0
+        for item in items:
+            if not isinstance(item, dict) or item.get("q_id"):
+                continue
+            qid = wanted.get(str(item.get("id") or ""))
+            if qid:
+                item["q_id"] = qid
+                changed += 1
+        if changed:
+            data["updated_at"] = _now()
+            sf.write_json_atomic(path, data)
+    return changed
 
 
 # --- волна 9: карта проекта из ответа руководителя ---------------------------
@@ -220,15 +338,23 @@ def ingest_request(cfg, room, detail: dict) -> dict:
                 "added": _empty_added(), "added_counts": {}, "skipped": "already_ingested"}
 
     extracted = _extract(detail)
+    extracted["decisions"] = _themed_decisions(extracted["decisions"], detail)
     phase_ids, _roadmap = _merge_roadmap(cfg, room_id, root_id, at, extracted["phases"])
     new_decisions, changed_decisions = _merge_decisions(cfg, room_id, root_id, at, extracted["decisions"])
     # W25 M1: реестр решений комнаты — append-only, единственный источник правды.
     # Сюда приходит УЖЕ разрешённый статус (принято/отклонено/снято/устарело),
     # поэтому отменённое решение не «воскресает» в паспорте комнаты.
     try:
-        dec_reg.sync_request(cfg, room_id, root_id, extracted["decisions"], at=at)
+        # W32-A1 (Д57 п.3): «только номер + статус» (карточка обновления свода) меняет
+        # статус ИЗВЕСТНОГО решения и никогда не заводит новое. В журнал — только
+        # строки с текстом, иначе появляется решение с пустым id.
+        text_decisions = [row for row in extracted["decisions"]
+                          if not row.get("id_hint") or str(row.get("text") or "").strip()]
+        _apply_status_only(cfg, room_id, root_id, extracted["decisions"], at=at)
+        dec_reg.sync_request(cfg, room_id, root_id, text_decisions, at=at)
         dec_reg.project_decisions(cfg, room_id)
         dec_reg.write_snapshot(cfg, room_id)
+        _carry_decision_qids(cfg, room_id, root_id, extracted["decisions"])
     except Exception as exc:  # noqa: BLE001 - реестр памяти не должен ронять приём
         warnings_memory = [{"code": "registry_error",
                             "message": "Реестр решений не обновлён: %s" % exc,

@@ -349,6 +349,7 @@ class ApprovalFastReadTests(ApprovalCase):
         sid = self.session([("terminal", CALL_TERMINAL, BLOCK_HEREDOC)])
         ap.reset_cache()
         self.assertEqual(len(ap.find(self.cfg, self.room, CARD)), 1)
+        time.sleep(0.05)   # тик часов Windows (~15,6 мс): иначе mtime совпадёт с предыдущим
         con = sqlite3.connect(str(self.home / "state.db"))
         try:                                  # новая блокировка другим правилом
             con.execute("INSERT INTO messages (session_id, role, content, tool_calls, tool_name, "

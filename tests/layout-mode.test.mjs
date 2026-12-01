@@ -69,9 +69,9 @@ test('полуэкран: 1366 с сайдбаром Hermes 280 — колонк
 test('«От вас нужно»: колонка только там, где центру остаётся ≥ 640 px', () => {
   assert.equal(TWO_COL_MIN, 1100);
   assert.equal(MIN_MAIN_TWO_COL, 640);
-  assert.ok(MIN_ASIDE_TWO_COL >= 280 && MAX_ASIDE_TWO_COL <= 320);
-  // 1100 вида − 48 поля − 24 зазор − 286 колонка = 742 px центра.
-  const center = 1100 - 48 - 24 - 286;
+  assert.ok(MIN_ASIDE_TWO_COL >= 360 && MAX_ASIDE_TWO_COL <= 440);
+  // 1100 вида − 48 поля − 24 зазор − 360 колонка = 668 px центра.
+  const center = 1100 - 48 - 24 - 360;
   assert.ok(center >= MIN_MAIN_TWO_COL, `центр ${center} px`);
   assert.equal(asideForView(1099), 'sheet');
   assert.equal(asideForView(700), 'sheet');
@@ -193,7 +193,7 @@ test('CSS: те же пороги, что в JS (1100 / 640 / 320)', () => {
   assert.match(TOKENS, /--view-two-col-min:\s*1100px/);
   assert.match(TOKENS, /--view-main-min:\s*640px/);
   assert.match(REQ_CSS, /@container view \(min-width: 1100px\)/);
-  assert.match(REQ_CSS, /minmax\(640px, 1fr\) clamp\(280px, 26cqi, 320px\)/);
+  assert.match(REQ_CSS, /minmax\(640px, 1fr\) clamp\(360px, 28cqi, 440px\)/);
   assert.match(TOKENS, /--req-bar-h:\s*40px/);
   assert.match(TOKENS, /--sheet-h:\s*56px/);
   assert.match(TOKENS, /--sheet-h-xs:\s*52px/);

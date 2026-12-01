@@ -441,6 +441,64 @@ export async function mount(el, ctx) {
     return res;
   }
 
+  /**
+   * Д58: хвосты закрытых задач — одной спокойной строкой, вне общего числа.
+   *
+   * Принятая задача снимает свои вопросы и решения; то, что осталось в файле
+   * комнаты (`backlog`), показываем отдельно: «из закрытых задач: N · закрыть
+   * как неактуальные». Кнопка снимает пункты штатным действием `dismiss`
+   * (target {kind, id}) — второго механизма не заводим.
+   *
+   * Поле `closed_leftovers {count, items}` приходит от сервера (A1, Д58). Пока
+   * его нет — строки нет: выдумывать число из файла комнаты нельзя.
+   */
+  function leftoversRow(leftovers) {
+    const count = Number(leftovers && leftovers.count) || 0;
+    const items = Array.isArray(leftovers && leftovers.items) ? leftovers.items : [];
+    const closable = items.filter((it) => it && it.id && it.request_id);
+    const btn = h('button', {
+      type: 'button',
+      class: 'btn btn--ghost btn--sm backlog__leftovers-btn',
+      'data-act': 'leftovers-close',
+      disabled: closable.length ? null : true,
+      title: closable.length
+        ? 'Снять эти пункты как неактуальные: они уйдут из «От вас нужно» и из счётчиков'
+        : 'Снимать нечего: пункты уйдут вместе с закрытой задачей',
+    }, 'закрыть как неактуальные');
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      const kindOfItem = (it) => {
+        const k = String(it.kind || '').toLowerCase();
+        if (k.includes('decision')) return 'decision';
+        if (k.includes('approval')) return 'approval';
+        if (k.includes('step')) return 'step';
+        return 'question';
+      };
+      let closed = 0;
+      for (const it of closable) {
+        try {
+          await api.post(`/api/requests/${encodeURIComponent(it.request_id)}/actions`, {
+            action: 'dismiss',
+            target: { kind: kindOfItem(it), id: String(it.id) },
+            reason: 'задача закрыта',
+          });
+          closed += 1;
+        } catch (err) { /* уже снят или задача закрыта — считаем ниже */ }
+      }
+      if (closed) toast('Снято как неактуальные: ' + closed, 'ok');
+      else toast('Не удалось снять — обновите страницу и попробуйте ещё раз', 'warn');
+      await load({ silent: true });
+    });
+    return h('div', {
+      class: 'backlog__leftovers small', 'data-leftovers': String(count),
+    },
+    icon('archive', { size: 12 }),
+    h('span', { class: 'backlog__leftovers-text' }, 'из закрытых задач: ' + count),
+    closable.length ? h('span', { class: 'backlog__leftovers-dot', 'aria-hidden': 'true' }, '·') : null,
+    btn);
+  }
+
   function buildInbox() {
     const parts = partitionBacklog(visibleItems());
     const questions = parts.questions.filter((q) => !isAnswered(q));
@@ -457,6 +515,9 @@ export async function mount(el, ctx) {
     // показал бы «ничего не ждёт», хотя решение как раз ждёт.
     const proposalItem = state.data && state.data.proposal_item;
     const roadmapOffer = state.data && state.data.roadmap_offer;
+    // Д58: хвосты закрытых задач — отдельной строкой, в общее число не входят.
+    const leftovers = state.data && state.data.closed_leftovers;
+    const leftoverCount = Number(leftovers && leftovers.count) || 0;
     const total = inboxCount({ questions, decisions, blocked, approvals })
       + (proposalItem ? 1 : 0) + (roadmapOffer ? 1 : 0);
 
@@ -536,12 +597,17 @@ export async function mount(el, ctx) {
         }
         const explain = mode === 'explain';
         if (explain) {
+          // Д59/B-44: пустое поле — стандартная просьба пояснить вопрос. Текст
+          // добавляем только если человек его написал (сервер просьбу без текста
+          // принимает — второго механизма не заводим).
+          const body = { action: 'answer', question_id: qid, task_id: rid, need_explanation: true };
+          if (text) body.text = text;
           try {
-            await api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
-              { action: 'answer', question_id: qid, task_id: rid, text, need_explanation: true });
-            toast('Просьба о пояснении отправлена — вопрос остаётся открытым', 'ok');
+            await api.post(`/api/requests/${encodeURIComponent(rid)}/actions`, body);
+            toast('Просьба отправлена — пояснение появится под вопросом', 'ok');
           } catch (err) {
-            toast(err && err.message ? err.message : 'Не удалось отправить просьбу', 'danger');
+            const raw = String((err && err.message) || '').trim();
+            toast(/[А-Яа-яЁё]/.test(raw) ? raw : 'Не удалось отправить просьбу — попробуйте ещё раз', 'danger');
           } finally {
             await load({ silent: true });
           }
@@ -622,7 +688,7 @@ export async function mount(el, ctx) {
     ].filter(Boolean);
 
     const stepsCount = partitionBacklog(visibleItems()).steps.length;
-    const body = total === 0 && !pauses.length
+    const body = total === 0 && !pauses.length && !leftoverCount
       ? emptyState({
         icon: 'pass-filled',
         title: 'Ничего не ждёт вашего решения',
@@ -632,6 +698,8 @@ export async function mount(el, ctx) {
           : null,
       })
       : h('div', null,
+        // Д58: хвосты закрытых задач — до списка групп, спокойной строкой.
+        leftoverCount ? leftoversRow(leftovers) : null,
         // Одна общая подсказка на весь список вместо повтора ×N (B15).
         questions.length
           ? h('div', { class: 'qa-note small muted' }, icon('info', { size: 11 }),
@@ -676,6 +744,7 @@ export async function mount(el, ctx) {
       + sigOf(state.pauses || [], 'g')
       + [...state.answered].sort().join(',') + [...state.busy].sort().join(',')
       + '#' + parts.steps.length + '|p' + (proposal ? String(proposal.updated_at || proposal.count || 1) : '')
+      + '|l' + String(((state.data || {}).closed_leftovers || {}).count || 0)
       + String(state.proposalBusy);
     paint('inbox', inboxHost, buildInbox(), signature);
   }

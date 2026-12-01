@@ -1,0 +1,45 @@
+/* drafts.css — строка «есть недописанный текст — продолжить?» (дефект 52).
+   Одна полоса внизу слева: не закрывает поле, не перекрывает кнопки отправки. */
+
+.drafts-bar {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 8px 10px 8px 12px;
+  border: 1px solid var(--stroke-secondary, #d8dbe0);
+  border-radius: var(--radius, 8px);
+  background: var(--bg-elevated, #fff);
+  color: var(--text-primary, #1c1f24);
+  box-shadow: 0 8px 24px rgba(15, 18, 24, 0.16);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.drafts-bar__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drafts-bar__actions {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+@media (max-width: 700px) {
+  .drafts-bar {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    max-width: none;
+  }
+  .drafts-bar__text { white-space: normal; }
+}

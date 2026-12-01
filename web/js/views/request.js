@@ -29,6 +29,7 @@ import { createAnswer } from './request-answer.js';
 import { createAside } from './request-aside.js';
 // W30-C: «Предложение руководителя» (разовая/объёмная задача) и проект «задача → подзадачи».
 import { buildProposalCard, buildProjectBlock, buildParentNote } from './proposal-card.js';
+import { buildTaskPlan } from './task-plan.js';   // W32-C1: блок «План» задачи
 // W29-P2 п.4: постоянное поле «Написать руководителю / дать указание» внизу запроса.
 import { mountReplyBar } from './request-reply.js';
 // W29-P2: сколько карточек стоит — тот же расчёт, что у колонки и вкладки.
@@ -99,6 +100,7 @@ export async function mount(el, ctx) {
   let poller = null;
   let parts = null;
   let reportEmbed = null;
+  let taskMapMod = null;
   let partsCheckedAt = 0;
   let backlog = null; // Map<item_id, BacklogItem> | null
   let threadCtl = null; // { update, focus, destroy } — блок «Диалог по задаче» (монтируется один раз)
@@ -153,16 +155,19 @@ export async function mount(el, ctx) {
   }
 
   async function ensureParts() {
-    if (parts && reportEmbed) return;
+    if (parts && reportEmbed && taskMapMod) return;
     const now = Date.now();
     if (partsCheckedAt && now - partsCheckedAt < 20000) return;
     partsCheckedAt = now;
-    const [p, r] = await Promise.all([
+    const [p, r, m] = await Promise.all([
       parts ? parts : importIfExists('./request-parts.js'),
       reportEmbed ? reportEmbed : importIfExists('./report-embed.js'),
+      // W32-D: «Карта задачи» — свой модуль, страница работает и без него.
+      taskMapMod ? taskMapMod : importIfExists('./task-map.js'),
     ]);
     if (p) parts = p;
     if (r) reportEmbed = r;
+    if (m) taskMapMod = m;
   }
 
   /* ── данные ───────────────────────────────────────────────── */
@@ -749,6 +754,14 @@ export async function mount(el, ctx) {
       keepValues,
     });
     if (proposalCard) main.append(proposalCard);
+    // W32-C1: «План» задачи — сворачиваемый блок с пунктами и ветками; пока план
+    // не согласован, работа не начинается (Д36, Д45, Д43, Д40).
+    const taskPlan = buildTaskPlan({
+      detail, roomId, requestId: rid, api: ctx && ctx.api, toast: ctx && ctx.toast,
+      refresh: (opts) => refresh(opts),
+      rooms: (ctx && ctx.store && typeof ctx.store.get === 'function' && ctx.store.get('rooms')) || [],
+    });
+    if (taskPlan) main.append(taskPlan);
     // W30-C: у родителя — блок «Подзадачи» (название, стадия, ссылка).
     const projectBlock = buildProjectBlock({ project: detail.project, roomId });
     if (projectBlock) main.append(projectBlock);
@@ -825,6 +838,19 @@ export async function mount(el, ctx) {
         summary: criticChip(detail),
       });
       main.append(folded || critic);
+    }
+    // W32-D (дефект 39): «Карта задачи» — схема из данных задачи. Блок
+    // собирается лениво (сворачиваемый, как остальные) и грузит карту только
+    // при первом раскрытии: страница не ждёт лишнего обращения.
+    const mapCard = safePart('renderTaskMap', taskMapMod?.renderTaskMap, detail, ctx);
+    if (mapCard) {
+      const folded = foldBlock(mapCard, {
+        key: 'map',
+        title: 'Карта задачи',
+        hint: 'Этапы, вопросы, решения, файлы и связи — одной схемой',
+        defaultOpen: layoutMode() === 'xl',
+      });
+      main.append(folded || mapCard);
     }
     const report = safePart('renderReportEmbed', reportEmbed?.renderReportEmbed, detail, ctx);
     if (report) main.append(report);

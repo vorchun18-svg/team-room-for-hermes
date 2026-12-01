@@ -21,6 +21,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -396,6 +397,60 @@ class GuardTests(unittest.TestCase):
         new_bundle.write_text(BUNDLE_120.replace("=120", "=600"), encoding="utf-8")
         result = self.sandbox.run_guard()
         self.assertIn("Hermes обновился — модуль проверен", result.stdout)
+
+
+    # 9. идёт запись диктовки → сервер не перезапускается, причина в guard.log
+    def test_fresh_recording_postpones_restart(self) -> None:
+        self.sandbox.settle()
+        recording = self.sandbox.project / "data" / "state" / "recording-active.json"
+        recording.parent.mkdir(parents=True, exist_ok=True)
+        recording.write_text(json.dumps({"updated_at": int(time.time()) - 5}), encoding="utf-8")
+        result = self.sandbox.run_guard()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("идёт запись диктовки", result.stdout)
+        self.assertFalse(health_ok(self.port), "сторож перезапустил сервер во время записи")
+        self.assertFalse(self.sandbox.pid_file.exists(), "сервер поднят вопреки записи")
+        log = self.sandbox.log.read_text(encoding="utf-8")
+        self.assertIn("recording active", log)
+
+    # 10. метка записи старая → это не запись, сервер поднимается как обычно
+    def test_stale_recording_does_not_block_restart(self) -> None:
+        self.sandbox.settle()
+        recording = self.sandbox.project / "data" / "state" / "recording-active.json"
+        recording.parent.mkdir(parents=True, exist_ok=True)
+        recording.write_text(json.dumps({"updated_at": int(time.time()) - 600}), encoding="utf-8")
+        result = self.sandbox.run_guard()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Сервер «Комнаты команды» не отвечал", result.stdout)
+        self.assertTrue(health_ok(self.port), "старая метка записи остановила перезапуск")
+
+    # 11. метка «из будущего» — сбитые часы, не запись: сервер поднимается (P1-7)
+    def test_future_recording_mark_ignored(self) -> None:
+        self.sandbox.settle()
+        recording = self.sandbox.project / "data" / "state" / "recording-active.json"
+        recording.parent.mkdir(parents=True, exist_ok=True)
+        recording.write_text(json.dumps({"updated_at": int(time.time()) + 3600}), encoding="utf-8")
+        result = self.sandbox.run_guard()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("идёт запись диктовки", result.stdout)
+        self.assertTrue(health_ok(self.port), "метка из будущего остановила перезапуск")
+
+    # 12. отсрочка дольше потолка (30 мин) — перезапуск с причиной в guard.log (P1-7)
+    def test_defer_ceiling_forces_restart(self) -> None:
+        self.sandbox.settle()
+        recording = self.sandbox.project / "data" / "state" / "recording-active.json"
+        recording.parent.mkdir(parents=True, exist_ok=True)
+        recording.write_text(json.dumps({"updated_at": int(time.time()) - 5}), encoding="utf-8")
+        defer = self.sandbox.project / "data" / "state" / "guard-defer.json"
+        defer.write_text(json.dumps({"since": int(time.time()) - 31 * 60}), encoding="utf-8")
+        result = self.sandbox.run_guard()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("перезапускаю сервер", result.stdout)
+        self.assertTrue(health_ok(self.port), "потолок отсрочки не сработал")
+        log = self.sandbox.log.read_text(encoding="utf-8")
+        self.assertIn("restart forced", log)
+        self.assertFalse(defer.exists(), "отметка отсрочки не снята после перезапуска")
+
 
 
 if __name__ == "__main__":

@@ -656,3 +656,56 @@ def insert_into_body(body, block) -> str:
     if line_end < 0:
         return text + "\n" + piece
     return text[: line_end + 1] + piece + "\n" + text[line_end + 1:]
+
+
+# ---------------------------------------------------------------- рамки задачи (Д38)
+#: сколько знаков текста пункта отправляем в проверку и в отчёт
+SCOPE_TEXT_MAX = 240
+#: сколько пунктов проверяем за один раз (ветки/подзадачи/шаги)
+SCOPE_MAX_ITEMS = 40
+#: минимум значимых слов в пункте, чтобы вообще судить о теме
+SCOPE_MIN_WORDS = 2
+
+
+def scope_check(task_text, items, kind: str = "items") -> dict:
+    """Проверка «пункт не выходит за рамки задачи» — наш слой, без моделей (Д38).
+
+    Рамки задаёт задача: её текст (+ название). Пункт (ветка, подзадача, шаг,
+    вопрос), у которого с текстом задачи НЕТ ни одного общего значимого слова,
+    помечается ``out_of_scope``: такой пункт может существовать только как
+    ПРЕДЛОЖЕНИЕ с обоснованием (``needs_proposal``), а не как сделанная работа.
+
+    Это грубая, но честная проверка: она не решает «правильно/неправильно», а
+    не даёт посторонней теме выглядеть частью задачи. Слишком короткие пункты
+    (меньше ``SCOPE_MIN_WORDS`` значимых слов) не судятся — они считаются
+    ``skipped``, а не «вне рамок», чтобы не гасить живые короткие шаги.
+    """
+    frame = _words(task_text)
+    out: dict = {"kind": str(kind or "items"), "frame": _one_line(task_text, SCOPE_TEXT_MAX),
+                 "checked": 0, "skipped": 0, "out_of_scope": [], "in_scope": 0}
+    for index, raw in enumerate(items or []):
+        if index >= SCOPE_MAX_ITEMS:
+            break
+        if isinstance(raw, str):
+            item = {"id": "i%d" % (index + 1), "text": raw}
+        elif isinstance(raw, dict):
+            item = dict(raw)
+        else:
+            continue
+        text = " ".join(str(item.get(key) or "") for key in ("text", "title", "goal", "branch_title"))
+        words = _words(text)
+        if len(words) < SCOPE_MIN_WORDS:
+            out["skipped"] += 1
+            continue
+        out["checked"] += 1
+        if frame and (words & frame):
+            out["in_scope"] += 1
+            continue
+        out["out_of_scope"].append({"id": str(item.get("id") or "i%d" % (index + 1)),
+                                    "kind": str(item.get("kind") or kind or "item"),
+                                    "text": _one_line(text, SCOPE_TEXT_MAX),
+                                    "status": str(item.get("status") or ""),
+                                    "reason": "нет общих слов с задачей — посторонняя тема",
+                                    "needs_proposal": True})
+    out["count"] = len(out["out_of_scope"])
+    return out

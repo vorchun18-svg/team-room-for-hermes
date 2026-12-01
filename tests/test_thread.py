@@ -444,7 +444,7 @@ class ContractRuleTests(unittest.TestCase):
         room = {"id": "cafe", "title": "Лето", "orchestrator": "team-director",
                 "members": [{"profile": "team-ops", "role": "worker"}]}
         block = contract.build_contract_block(room, "r-x", _Cfg())
-        self.assertIn("ПЕРЕЧИТАЙ комментарии карточки", block)
+        self.assertIn("ПЕРЕЧИТАЙ КОММЕНТАРИИ", block.upper())
         self.assertIn("[Михаил · уточнение]", block)
         self.assertIn("[Руководитель → …]", block)
         self.assertIn("Учтено из уточнений", block)

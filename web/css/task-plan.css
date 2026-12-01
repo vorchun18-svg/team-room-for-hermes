@@ -1,0 +1,280 @@
+/* task-plan.css — блок «План» страницы задачи (волна 32, пакет C1).
+ *
+ * Только токены дизайн-системы (--ui-*, --space-*, --radius-*, --text-*):
+ * светлая и тёмная темы работают без отдельных правил. Никаких фиксированных
+ * ширин контейнеров и `white-space: nowrap` у длинных текстов: узкое окно
+ * 683 px не даёт горизонтальной прокрутки — всё переносится, длинные слова
+ * рвутся, кнопки не растягивают строку.
+ */
+
+/* ─────────────────────────────────────────────── тело блока ─────────────── */
+
+.task-plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.task-plan__lead {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ui-text-secondary);
+  line-height: 1.5;
+}
+
+.task-plan__cap {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ui-text-tertiary);
+  text-transform: none;
+}
+
+.task-plan__empty {
+  padding: var(--space-2) 0;
+}
+
+/* ─────────────────────────────────────────────── пункты плана ───────────── */
+
+.task-plan__items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.task-plan__item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-radius: var(--radius-md);
+  background: var(--ui-bg-quaternary);
+  min-width: 0;
+}
+
+.task-plan__item--agreed { border-color: var(--ui-stroke-secondary); }
+.task-plan__item--disputed { border-color: var(--ui-stroke-secondary); background: var(--ui-bg-tertiary); }
+.task-plan__item--rejected { opacity: 0.72; }
+
+.task-plan__item-head {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.task-plan__kind { flex: none; }
+.task-plan__status { flex: none; margin-left: auto; }
+
+.task-plan__text {
+  flex: 1 1 220px;
+  min-width: 0;
+  font-size: var(--text-sm);
+  color: var(--ui-text-primary);
+  line-height: 1.45;
+}
+
+.task-plan__material {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ui-text-secondary);
+  min-width: 0;
+}
+
+/* Обсуждение пункта: последние события, без коробки в коробке. */
+.task-plan__thread {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-left: 2px solid var(--ui-stroke-tertiary);
+  min-width: 0;
+}
+
+.task-plan__entry {
+  font-size: var(--text-xs);
+  color: var(--ui-text-secondary);
+  line-height: 1.45;
+  min-width: 0;
+}
+
+.task-plan__entry-by { color: var(--ui-text-primary); }
+.task-plan__entry-kind { color: var(--ui-text-tertiary); }
+
+/* ─────────────────────────────────────────────── кнопки ответа ──────────── */
+
+.task-plan__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.task-plan__act,
+.task-plan__answer-open,
+.task-plan__send,
+.task-plan__approve,
+.task-plan__reopen,
+.task-plan__build,
+.task-plan__handover-btn {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
+.task-plan__answer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.task-plan__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+  min-width: 0;
+}
+
+.task-plan__form-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.task-plan__form-row--files { flex-wrap: wrap; }
+
+.task-plan__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+
+.task-plan__err {
+  color: var(--ui-danger, var(--destructive));
+  font-size: var(--text-xs);
+}
+
+/* ─────────────────────────────────────────────── итог и согласование ────── */
+
+.task-plan__totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--ui-text-secondary);
+  min-width: 0;
+}
+
+/* P1: итог и «Согласовать план» — вне сворачиваемого тела. Свёрнутый блок
+   больше не прячет единственную кнопку решения; строка живёт под заголовком. */
+.task-plan__pin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 0 var(--space-2) var(--space-2) calc(16px + var(--space-2));
+}
+
+.task-plan__pin .task-plan__totals { flex: 1 1 auto; }
+
+.task-plan__pin .task-plan__approve { margin-left: auto; }
+
+.task-plan__total-text { color: var(--ui-text-primary); }
+.task-plan__total-chip { flex: none; }
+
+.task-plan__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--ui-stroke-tertiary);
+  min-width: 0;
+}
+
+/* ─────────────────────────────────────────────── пакет и передача ───────── */
+
+.task-plan__package {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--ui-stroke-tertiary);
+  min-width: 0;
+}
+
+.task-plan__package-state { min-width: 0; }
+
+.task-plan__files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.task-plan__file { min-width: 0; }
+
+.task-plan__file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ui-accent);
+  text-decoration: none;
+  font-size: var(--text-sm);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.task-plan__file-link:hover { text-decoration: underline; }
+
+.task-plan__handover { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+
+.task-plan__handover-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.task-plan__room {
+  flex: 0 1 220px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.task-plan__handover-done {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ui-text-secondary);
+}
+
+/* ─────────────────────────────────────────────── узкое окно ─────────────── */
+
+@media (max-width: 720px) {
+  .task-plan__item { padding: var(--space-2); }
+  .task-plan__actions { gap: 6px; }
+  .task-plan__act,
+  .task-plan__answer-open { flex: 1 1 auto; justify-content: center; }
+  .task-plan__status { margin-left: 0; }
+}

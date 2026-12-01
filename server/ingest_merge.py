@@ -19,6 +19,8 @@ from .ingest_common import (STATUSES,
         _phase_template,
         _reports_path,
         _roadmap_path)
+from .normalize_meta import (DECISION_SIMILARITY, decision_compatible, decision_qid, decision_similarity,
+                             decision_topic)
 from . import phase_book as phase_mod
 from . import statefiles as sf
 from . import rooms as rooms_mod
@@ -67,17 +69,23 @@ def _text_key(text) -> str:
 
 
 def _stable_ids(incoming: list[dict], stored: dict, root_id: str, kinds: tuple = (),
-                prefixed: bool = True) -> list[dict]:
+                prefixed: bool = True, theme_of=None) -> list[dict]:
     """Стабильные id элементов между версиями ответа (без дублей).
 
-    Два правила по порядку:
+    Правила по порядку:
 
     1. **тот же текст** того же вида в том же запросе → тот же id (нормализатор
        выдаёт id по тексту, поэтому совпавший пункт не должен менять id);
-    2. иначе — **та же позиция** среди элементов этого вида: доработка переписала
+    2. **тот же номер вопроса** (`q_id`) — W32-A1 (Д57): решение определяется
+       темой и вопросом, а не текстом;
+    3. **та же тема** (`theme_of`, для решений — `decision_topic`);
+    4. **похожая тема** (`difflib ≥ 0.8`) — «… — принято» обновляет прежнее
+       решение, а не создаёт копию (дефект 57);
+    5. иначе — **та же позиция** среди элементов этого вида: доработка переписала
        пункт, и он обновляет прежний элемент на месте, а не плодит копию.
 
     ``prefixed`` — id в хранилище полные (``<root>:ns_x``) или короткие (``d_x``).
+    ``theme_of`` — функция «элемент → тема» (для решений передаётся своя).
     """
     def short(item_id) -> str:
         item_id = str(item_id or "")
@@ -85,30 +93,70 @@ def _stable_ids(incoming: list[dict], stored: dict, root_id: str, kinds: tuple =
             return item_id[len(root_id) + 1:]
         return item_id
 
+    def theme(item: dict) -> str:
+        if theme_of is None:
+            return _text_key(item.get("text"))
+        try:
+            return str(theme_of(item) or "")
+        except (TypeError, ValueError):
+            return ""
+
     by_text: dict = {}
     by_pos: dict = {}
+    by_theme: dict = {}
+    by_qid: dict = {}
+    themes: list = []                       # [(kind, тема, текст, id)] — для сходства
     for item in stored.values():
         if not isinstance(item, dict) or item.get("source_request") != root_id:
             continue
         if kinds and item.get("kind") not in kinds:
             continue
         kind = item.get("kind")
+        item_theme = theme(item)
+        item_qid = str(item.get("q_id") or decision_qid(item.get("text")) or "")
         by_text.setdefault((kind, _text_key(item.get("text"))), short(item.get("id")))
+        if item_theme:
+            by_theme.setdefault((kind, item_theme), short(item.get("id")))
+        if item_qid:
+            by_qid.setdefault((kind, item_qid), short(item.get("id")))
+        themes.append((kind, item_theme, str(item.get("text") or ""), short(item.get("id"))))
         by_pos.setdefault(kind, []).append(item)
     for kind, items in by_pos.items():
         items.sort(key=lambda i: (_as_int(i.get("created_at")), str(i.get("id"))))
         by_pos[kind] = [short(i.get("id")) for i in items]
     used: set = set()
     seen: dict = {}
+
+    def free(candidate) -> bool:
+        return bool(candidate) and candidate not in used
+
     out = []
     for raw in incoming:
         raw = dict(raw)
         kind = raw.get("kind")
         idx = seen.get(kind, 0)
         seen[kind] = idx + 1
-        same = by_text.get((kind, _text_key(raw.get("text"))))
-        if same and same not in used:
-            raw["id"] = same
+        picked = by_text.get((kind, _text_key(raw.get("text"))))
+        raw_theme = theme(raw)
+        raw_qid = str(raw.get("q_id") or decision_qid(raw.get("text")) or "")
+        if not free(picked) and raw_qid:
+            picked = by_qid.get((kind, raw_qid))
+        if not free(picked) and raw_theme:
+            picked = by_theme.get((kind, raw_theme))
+        if not free(picked) and raw_theme and theme_of:
+            best, best_score = "", 0.0
+            for item_kind, item_theme, item_text, item_id in themes:
+                if item_kind != kind or not item_theme or item_id in used:
+                    continue
+                if not decision_compatible(raw.get("text"), item_text):
+                    continue                 # разные числа/даты/отрицание
+                score = decision_similarity(raw.get("text"), item_text)
+                if score > best_score:
+                    best, best_score = item_id, score
+            if best_score >= DECISION_SIMILARITY:
+                picked = best
+        if free(picked):
+            raw["id"] = picked
         else:
             positions = by_pos.get(kind) or []
             if idx < len(positions) and positions[idx] not in used:
@@ -118,7 +166,27 @@ def _stable_ids(incoming: list[dict], stored: dict, root_id: str, kinds: tuple =
     return out
 
 
+def _decision_theme(item: dict) -> str:
+    """Тема решения из записи хранилища/нормализованного элемента (Д57)."""
+    text = item.get("topic") or item.get("text") or ""
+    return decision_topic(text)
+
+
+
 def _merge_decisions(cfg, room_id: str, root_id: str, at: int, decisions: list[dict]) -> tuple[list[dict], list[str]]:
+    """Слить решения версии ответа в файл комнаты (W32-A1: тема и номер вопроса).
+
+    Дефект 57: «… — принято» приходило в новой версии свода и заводилось НОВЫМ
+    решением (номер по тексту) — принятое снова «ждало» владельца. Здесь:
+
+    * id подбирается по номеру вопроса / теме / сходству (`_stable_ids`), поэтому
+      копия обновляет прежнюю запись, а не создаёт новую;
+    * запись только с номером (`{"id": "d_…", "status": "accepted"}` — так пишет
+      карточка обновления свода) меняет статус известного решения и НИКОГДА не
+      создаёт новое (правило Д57 п.3);
+    * строка со словом «принято/закрыто/снято/отклонено» уже пришла со статусом из
+      `normalize_meta._decisions`, «предложенной» она не бывает.
+    """
     path = _decisions_path(cfg, room_id)
     added, changed = [], []
     with sf.lock_for(path):
@@ -126,7 +194,35 @@ def _merge_decisions(cfg, room_id: str, root_id: str, at: int, decisions: list[d
         if not isinstance(data, dict) or not isinstance(data.get("decisions"), list):
             data = {"room": room_id, "decisions": [], "updated_at": 0}
         stored = {d.get("id"): d for d in data["decisions"] if isinstance(d, dict)}
-        decisions = _stable_ids(decisions, stored, root_id, (), prefixed=False)
+
+        def new_status_of(old: dict, raw: dict) -> str:
+            """Закрывающий статус сильнее открытого (W25 M1), откат в «предложено» — нет."""
+            current = str(old.get("status") or "proposed")
+            incoming = str(raw.get("status") or "proposed")
+            if incoming in ("rejected", "dismissed", "superseded") and current in ("proposed", "accepted"):
+                return incoming
+            if incoming == "accepted" and current == "proposed":
+                return incoming
+            return current
+
+        # 1) записи «только номер + статус» — обновление, а не создание
+        status_only = [raw for raw in decisions
+                       if raw.get("id_hint") and not str(raw.get("text") or "").strip()]
+        if status_only:
+            for raw in status_only:
+                item_id = str(raw["id_hint"])
+                old = stored.get(item_id) or stored.get(f"{root_id}:{item_id}")
+                if not isinstance(old, dict):
+                    continue                     # неизвестный номер — новых не создаём
+                target = new_status_of(old, raw)
+                if target != old.get("status"):
+                    old["status"] = target
+                    old["updated_at"] = at or old.get("updated_at")
+                    changed.append(old.get("id"))
+            decisions = [raw for raw in decisions if raw not in status_only]
+
+        decisions = _stable_ids(decisions, stored, root_id, (), prefixed=False,
+                                theme_of=_decision_theme)
         for raw in decisions:
             item_id = f"{root_id}:{raw['id']}"
             old = stored.get(item_id)
@@ -134,20 +230,13 @@ def _merge_decisions(cfg, room_id: str, root_id: str, at: int, decisions: list[d
                 rec = {"id": item_id, "text": raw["text"], "why": raw["why"], "status": raw["status"],
                        "owner": raw.get("owner") or "mikhail", "at": at or None, "updated_at": at or None,
                        "source_request": root_id}
+                if raw.get("q_id"):
+                    rec["q_id"] = raw["q_id"]
                 data["decisions"].append(rec)
                 stored[item_id] = rec
                 added.append(rec)
                 continue
-            new_status = old.get("status")
-            # W25 M1: закрывающий статус сильнее открытого — решение, снятое владельцем
-            # (`dismissed`) или отменённое новой версией свода (`superseded`), больше не
-            # «принимается» обратным ходом. Раньше из accepted нельзя было выйти, и
-            # отменённое решение жило в decisions.json как действующее (R4 §3 п.1).
-            if raw["status"] in ("rejected", "dismissed", "superseded") \
-                    and new_status in ("proposed", "accepted"):
-                new_status = raw["status"]
-            elif raw["status"] == "accepted" and new_status == "proposed":
-                new_status = "accepted"
+            new_status = new_status_of(old, raw)
             updates = {}
             if new_status != old.get("status"):
                 updates["status"] = new_status
@@ -155,6 +244,10 @@ def _merge_decisions(cfg, room_id: str, root_id: str, at: int, decisions: list[d
                 updates["text"] = raw["text"]
             if raw.get("why") and at >= _as_int(old.get("updated_at")) and raw["why"] != old.get("why"):
                 updates["why"] = raw["why"]
+            # номер вопроса, найденный позже (из скобок текста), дописываем: он и есть
+            # связь «решение ↔ вопрос», по которой ответ закрывает эхо (Д33/Д44)
+            if raw.get("q_id") and not old.get("q_id"):
+                updates["q_id"] = raw["q_id"]
             if updates:
                 old.update(updates)
                 old["updated_at"] = at or old.get("updated_at")
@@ -164,6 +257,7 @@ def _merge_decisions(cfg, room_id: str, root_id: str, at: int, decisions: list[d
             data["updated_at"] = at or data.get("updated_at") or 0
             sf.write_json_atomic(path, data)
     return added, changed
+
 
 
 def _backlog_rec(item_id: str, kind: str, text: str, owner, due, status: str, root_id: str,
@@ -231,9 +325,14 @@ def _backlog_incoming(extracted: dict, root_id: str) -> list[dict]:
         items.append({"id": f"{root_id}:{fq['id']}", "kind": "future_question", "text": fq["text"],
                       "owner": "mikhail", "due": None, "status": "open"})
     for d in extracted["decisions"]:
-        status = "dismissed" if d["status"] == "rejected" else "open"
+        if d.get("id_hint") and not str(d.get("text") or "").strip():
+            continue                      # «только номер + статус» — пункта в бэклоге не создаёт
+        # W32-A1 (Д57): принятая строка не бывает «ждёт вас» — пункт приходит закрытым
+        status = "done" if d["status"] == "accepted" else (
+            "dismissed" if d["status"] in ("rejected", "dismissed", "superseded") else "open")
         items.append({"id": f"{root_id}:{d['id']}", "kind": "decision", "text": d["text"],
-                      "owner": d.get("owner") or "mikhail", "due": None, "status": status})
+                      "owner": d.get("owner") or "mikhail", "due": None, "status": status,
+                      "q_id": d.get("q_id")})
     return items
 
 

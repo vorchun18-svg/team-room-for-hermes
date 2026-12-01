@@ -982,11 +982,17 @@ def build_decision_body(cfg, room: dict, root: str, row: dict, decision: dict, o
     return "\n".join(lines)
 
 
-def post_decision_note(cfg, room, rid, decision: dict, outcome: str, text: str = "") -> dict:
+def post_decision_note(cfg, room, rid, decision: dict, outcome: str, text: str = "",
+                       quiet_merge: bool = False) -> dict:
     """Передать решение руководителю карточкой «Уточнение» (W19-D2, B-20).
 
     Одна карточка на запрос: если незавершённая карточка «Уточнение» уже есть,
     сообщение дописывается в неё комментарием (``merged``), как у ответов на вопросы.
+
+    W32-A1 §3 (Д50): при ``quiet_merge`` в открытую карточку НЕ дописывается метка
+    решения. Причина: «Принять» уже записано в корень задачи, а вторая копия в
+    «Уточнение» давала 15 записей на 8 решений. Тело карточки и так перечисляет
+    решения, а корень — единственная запись на каждое «Принять».
     """
     root = assert_task_id(rid, "rid")
     room = _room(cfg, room)
@@ -1004,6 +1010,10 @@ def post_decision_note(cfg, room, rid, decision: dict, outcome: str, text: str =
     note = _open_note(cfg, board, root, _tenant(room))
     if note:
         card_id = assert_task_id(str(note["id"]), "task_id")
+        if quiet_merge:
+            # Д50: запись о «Принять» уже в корне — вторая копия в «Уточнении» не нужна
+            return {"task_id": card_id, "merged": True, "routed_to": lead,
+                    "decision_id": did, "skipped": "note_open"}
         _comment(cfg, board, card_id, mark)
         merged = True
     else:

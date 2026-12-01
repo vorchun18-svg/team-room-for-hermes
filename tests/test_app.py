@@ -860,6 +860,14 @@ class RoutingTests(HttpBase):
         self.assertEqual(opened["status"], 200)
         self.assertTrue(opened["json"]["revealed"])
         self.assertEqual(self.post("/api/open", {})["status"], 400)
+        # P2/C1: ссылка пакета — относительный путь от каталога данных
+        packaged = self.base / "data" / "packages" / "cafe" / "t_9f3c2a10" / "approved-package.md"
+        packaged.parent.mkdir(parents=True, exist_ok=True)
+        packaged.write_text("# Утверждённый пакет", encoding="utf-8")
+        rel = self.get("/api/file?path=packages/cafe/t_9f3c2a10/approved-package.md")
+        self.assertEqual(rel["status"], 200, rel["raw"][:200])
+        escape = self.get("/api/file?path=../outside.txt")
+        self.assertEqual(escape["status"], 403, escape["raw"][:200])
 
     def test_search_validation(self):
         self.assertEqual(self.get("/api/search?q=x")["status"], 400)

@@ -80,7 +80,19 @@ ACTION_ALLOWED = ("dispatch", "comment", "answer", "unblock", "reassign", "rewor
                   # W31-A1: перемещение карточки по доске — «принять» в «Готово»,
                   # «вернуть на доработку» в «В работе», «отправить на проверку».
                   # Тело: {action:"move", to:"working"|"review"|"done", comment?, confirm?}
-                  "move")
+                  # W32-B1: «План задачи» — ответ по пункту, согласование, открыть
+                  # заново, решение по ветке (server/task_plan.py). Тело — в docs/API.md,
+                  # раздел «План задачи».
+                  "move", "plan_item", "plan_approve", "plan_reopen", "branch_decide",
+                  # W32-A2 (Д32): «Продолжить» для остановившегося руководителя —
+                  # корень в triage/blocked после собственной блокировки; запуск —
+                  # штатным механизмом движка (`engine_write.resume_card`).
+                  "resume_leader",
+                  # W32-B2 (Д40): «Утверждённый пакет» задачи и передача в другую
+                  # комнату — `package_build` (два файла: пакет и журнал) и
+                  # `package_handover {room_id}` (задача там создаётся, работа НЕ
+                  # запускается — server/package_export.py).
+                  "package_build", "package_handover")
 ACTION_REQUIRED = {"answer": ("question_id",), "reassign": ("task_id", "profile"),
                    "answer_remind": ("question_id",), "step_drop": ("step_id",),
                    "step_agree": ("step_id",), "step_comment": ("step_id",),
@@ -90,6 +102,8 @@ ACTION_REQUIRED = {"answer": ("question_id",), "reassign": ("task_id", "profile"
                    "answer_custom": ("question_id",),
                    "explain_more": ("question_id",),
                    "postpone": ("question_id",),
+                   # W32-B2: передача пакета — без комнаты её некуда класть.
+                   "package_handover": ("room_id",),
                    "card_stop": ("task_id",), "card_resume": ("task_id",),
                    "hint_agent": ("approval_id",), "trust_profile": ("approval_id",),
                    "card_model": ("task_id", "model")}

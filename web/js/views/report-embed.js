@@ -13,10 +13,27 @@
 import { h } from '../util.js';
 import { icon } from '../icons.js';
 import { fileUrl } from '../api.js';
-import { ensureCss, skeleton, errorBanner } from '../ui.js';
+import { ensureCss, skeleton, errorBanner, emptyState } from '../ui.js';
 import { errorText } from '../text-ru.js';
 
 const STYLE_SPEC = ['css/report.css', 'css/report-charts.css'];
+
+/** Точная причина ошибки отчёта: путь файла, строка JSON, замечания проверки. */
+export function reportErrorDetail(err) {
+  const details = (err && err.details) || {};
+  const inner = (details.error && details.error.detail) || details;
+  const parts = [];
+  if (inner && inner.path) parts.push(`файл: ${inner.path}`);
+  const list = Array.isArray(inner && inner.errors) ? inner.errors : [];
+  for (const item of list.slice(0, 3)) {
+    if (typeof item === 'string' && item.trim()) parts.push(item.trim());
+    else if (item && typeof item === 'object' && (item.message || item.path)) {
+      parts.push([item.path, item.message].filter(Boolean).join(' — '));
+    }
+  }
+  if (!parts.length && err && err.message) parts.push(String(err.message));
+  return parts.join(' · ');
+}
 
 // Общий с request-parts.css файл: превью отчёта живёт в тех же стилях.
 ensureCss('css/view-request-parts.css');
@@ -87,10 +104,15 @@ export function renderReportEmbed(detail, ctx) {
   const section = h('section', { class: 'card rp-embed', 'data-rp': 'report', 'aria-label': 'Интерактивный отчёт' });
 
   /* ── шапка ── */
+  // Ссылки на заголовок и подпись держим напрямую: `querySelector` в мини-DOM
+  // тестов нет, а переписывать текст всё равно нужно в четырёх местах.
+  const titleEl = h('h2', { class: 'rp-embed__title' }, String(ref.title || 'Отчёт'));
+  const subEl = h('p', { class: 'rp-embed__sub small muted' },
+    ref.kind === 'html' ? 'HTML-страница агента' : 'Таблицы, графики и связи');
   const titleBox = h('div', { class: 'rp-embed__titles' },
     h('div', { class: 'rp-embed__kicker small muted' }, 'Интерактивный отчёт'),
-    h('h2', { class: 'rp-embed__title' }, String(ref.title || 'Отчёт')),
-    h('p', { class: 'rp-embed__sub small muted' }, ref.kind === 'html' ? 'HTML-страница агента' : 'Таблицы, графики и связи'));
+    titleEl,
+    subEl);
   const head = h('div', { class: 'rp-embed__head' }, titleBox);
 
   const expandBtn = h('button', {
@@ -129,6 +151,7 @@ export function renderReportEmbed(detail, ctx) {
   let loaded = false;
   let loading = false;
   let expanded = false;
+  let emptyReportShown = false;
 
   const setExpanded = (on) => {
     expanded = on;
@@ -207,6 +230,17 @@ export function renderReportEmbed(detail, ctx) {
         body.removeAttribute('aria-busy');
         return;
       }
+      // W32-D (дефект 39): пустой отчёт — не ошибка и точно не «задача не
+      // найдена». Объясняем причину и предлагаем построить отчёт из данных.
+      if (err && err.code === 'report_empty') {
+        body.textContent = '';
+        bannerSlot.textContent = '';
+        renderEmptyReport(err);
+        showExpand(true);
+        loaded = true;
+        body.removeAttribute('aria-busy');
+        return;
+      }
       body.textContent = '';
       bannerSlot.textContent = '';
       const t = errorText(err);
@@ -214,22 +248,72 @@ export function renderReportEmbed(detail, ctx) {
       const banner = errorBanner({ message: t.message, code: t.code }, () => { loading = false; load(); });
       banner.classList.add('rp-embed__error');
       body.appendChild(banner);
+      // Точная причина (путь файла, строка JSON) — строкой под баннером.
+      const detailText = reportErrorDetail(err);
+      if (detailText) body.appendChild(h('div', { class: 'rp-embed__reason small muted' }, detailText));
       body.removeAttribute('aria-busy');
     } finally {
       loading = false;
     }
   }
 
+  /**
+   * Пустой отчёт: объяснение и «Построить».
+   *
+   * Отчёт с нулём блоков раньше выглядел как «задача не найдена» (общий код
+   * not_found). Здесь причина называется точно (файл и число блоков), а кнопка
+   * «Построить» собирает отчёт из данных задачи — моделей не вызывая.
+   */
+  function renderEmptyReport(err) {
+    const reason = (err && err.details && err.details.reason)
+      || (err && err.message) || 'в отчёте ноль блоков';
+    titleEl.textContent = 'Отчёт пуст — 0 блоков';
+    subEl.textContent = String(reason);
+    const box = emptyState({
+      icon: 'report',
+      title: 'Показывать пока нечего',
+      text: 'Отчёт собран, но в нём ноль блоков: заголовок есть, данных нет. '
+        + 'Так бывает, когда команда ещё не собрала итог. Можно построить отчёт '
+        + 'из данных задачи — этапы, вопросы, решения, файлы.',
+      action: [
+        { label: 'Построить из данных задачи', variant: 'primary', onclick: () => buildHere() },
+        { label: 'Обновить', onclick: () => { loaded = false; load(); } },
+      ],
+    });
+    box.classList.add('rp-embed__empty');
+    body.appendChild(box);
+    const where = (err && err.details && err.details.path) ? String(err.details.path) : '';
+    if (where) body.appendChild(h('p', { class: 'rp-embed__reason small muted' }, `Файл отчёта: ${where}`));
+    emptyReportShown = true;
+  }
+
+  /** Собрать отчёт из данных задачи и показать здесь же (видимый результат). */
+  async function buildHere() {
+    body.textContent = '';
+    body.appendChild(skeleton(3));
+    try {
+      const mod = await import('./report-build.js');
+      if (typeof mod.buildReportFromTask !== 'function') throw new Error('Сборщик отчёта не загрузился');
+      const spec = mod.buildReportFromTask(detail);
+      await renderSpec(spec);
+      emptyReportShown = false;
+      if (typeof ctx.toast === 'function') ctx.toast('Отчёт построен из данных задачи', 'ok');
+    } catch (e) {
+      body.textContent = '';
+      body.appendChild(errorBanner({ message: errorText(e).message, code: errorText(e).code }, () => load()));
+    }
+  }
+
   function renderHtml(url, title) {
-    if (title) titleBox.querySelector('.rp-embed__title').textContent = String(title);
-    titleBox.querySelector('.rp-embed__sub').textContent = 'HTML-страница агента · sandbox';
+    if (title) titleEl.textContent = String(title);
+    subEl.textContent = 'HTML-страница агента · sandbox';
     body.appendChild(frame(url));
     body.classList.add('rp-embed__body--html');
   }
 
   async function renderSpec(spec) {
-    if (spec.title) titleBox.querySelector('.rp-embed__title').textContent = String(spec.title);
-    titleBox.querySelector('.rp-embed__sub').textContent = String(spec.subtitle || 'Таблицы, графики и связи');
+    if (spec.title) titleEl.textContent = String(spec.title);
+    subEl.textContent = String(spec.subtitle || 'Таблицы, графики и связи');
     for (const href of STYLE_SPEC) ensureCss(href);
     const mod = await import('../report/index.js');
     if (typeof mod.renderReport !== 'function') throw new Error('Рендерер отчётов не загрузился');

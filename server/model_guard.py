@@ -331,6 +331,25 @@ def _blank_state() -> dict:
             "park_once": {}}
 
 
+def _prune_incidents(items, *, now=None) -> list:
+    """Журнал инцидентов: только окно счётчика (7 суток) и не больше ``MAX_INCIDENTS``.
+
+    Старые записи бесполезны: ``incidents(days=7)``/``incidents_count`` их не видят,
+    а файл ``model_guard.json`` без ротации растёт вечно. Сортировка не нужна —
+    ``incident()`` пишет по времени в конец.
+    """
+    since = int(now or time.time()) - INCIDENT_WINDOW
+    fresh = []
+    for item in items or []:
+        try:
+            at = int(item.get("at") or 0)
+        except (TypeError, ValueError):
+            continue
+        if at >= since:
+            fresh.append(item)
+    return fresh[-MAX_INCIDENTS:]
+
+
 def read_state(cfg, room_id) -> dict:
     """Состояние сторожа комнаты (мусор и старые файлы не роняют чтение)."""
     try:
@@ -348,7 +367,9 @@ def read_state(cfg, room_id) -> dict:
     events = raw.get("events")
     data["events"] = [e for e in (events or []) if isinstance(e, dict)][-MAX_EVENTS:]
     incidents = raw.get("incidents")
-    data["incidents"] = [i for i in (incidents or []) if isinstance(i, dict)][-MAX_INCIDENTS:]
+    # Ротация журнала: записи старше окна счётчика (7 суток) не храним — счётчики
+    # `incidents_count*` их и так не видят, а файл состояния рос бы бесконечно.
+    data["incidents"] = _prune_incidents([i for i in (incidents or []) if isinstance(i, dict)])
     for key in ("updated_at", "pin_cursor"):
         try:
             data[key] = int(raw.get(key) or 0)
@@ -365,6 +386,9 @@ def _mutate(cfg, room_id, change) -> dict:
         change(data)
         data["updated_at"] = int(time.time())
         data["events"] = [e for e in data.get("events") or [] if isinstance(e, dict)][-MAX_EVENTS:]
+        # ротация и на записи: файл не копит инциденты старше 7 суток
+        data["incidents"] = _prune_incidents([i for i in data.get("incidents") or []
+                                              if isinstance(i, dict)])
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             sf.write_json_atomic(path, data)
@@ -1042,9 +1066,13 @@ def tick(cfg, room, *, now=None, log=None, limit: int = 80) -> dict:
                 # W28-C1 п.4: быстрый сторож уже останавливал эту карточку ОДИН раз — второй
                 # раз не убиваем (иначе «ошибки» в интерфейсе растут из наших же остановок):
                 # парковка и вопрос человеку.
-                _park(cfg, room, card, room_id=room_id, root_id=root_id,
-                      profile=profile, expected=expected, actual=got, gmode=gmode, con=con)
-                out["stopped"].append(cid)
+                parked = _park(cfg, room, card, room_id=room_id, root_id=root_id,
+                               profile=profile, expected=expected, actual=got, gmode=gmode, con=con)
+                if parked:
+                    out["stopped"].append(cid)
+                else:
+                    # карточку уже завершили/увели из работы — парковка отменена (A3 W32)
+                    out["skipped"] += 1
                 continue
             want = _want_for(cfg, room, profile, cid)
             # Уровень мышления пишем ДО снятия работы: его читают при запуске воркера.
@@ -1085,14 +1113,43 @@ def tick(cfg, room, *, now=None, log=None, limit: int = 80) -> dict:
     return out
 
 
+def _status_now(con, cid: str) -> str:
+    """Статус карточки НА МОМЕНТ решения: снимок тика к этому времени мог устареть."""
+    if con is None or not cid:
+        return ""
+    try:
+        row = con.execute("SELECT status FROM tasks WHERE id=?", (cid,)).fetchone()
+    except Exception:                        # noqa: BLE001 - не читается: решает снимок
+        return ""
+    if row is None:
+        return ""
+    try:
+        return str(row["status"] or "")
+    except (KeyError, IndexError, TypeError):
+        try:
+            return str(row[0] or "")
+        except Exception:                    # noqa: BLE001
+            return ""
+
+
 def _park(cfg, room, card, *, room_id, root_id, profile, expected, actual, gmode,
-          con=None) -> None:
+          con=None) -> bool:
     """После 2 перезапусков: остановить, поставить на паузу, спросить человека.
 
     Остановка и пауза — одно действие (`card_stop`, W23-AT1): карточка ни на миг не остаётся
     в очереди. Дальше карточку ведёт человек (`card_model` / `card_resume`).
+
+    Возвращает True, если карточка действительно запаркована. ПЕРЕД парковкой статус
+    перечитывается из доски: пока тик разбирал комнату, карточку могли довести до
+    ``done``/``archived`` или увести из работы — такую не паркуем (иначе завершённая
+    задача встаёт «на паузу» и человек видит ложное «ждёт решения»).
     """
     cid = str(card.get("id") or "")
+    now_status = _status_now(con, cid)
+    if now_status in LOCKED_STATUSES:
+        return False
+    if now_status and now_status not in PENDING_STATUSES and now_status not in RUNNING_STATUSES:
+        return False
     board = str((room or {}).get("board") or getattr(cfg, "board", "") or "team")
     try:
         # Остановка и пауза — ОДНО действие (W23-AT1): воркер завершается и карточка сразу
@@ -1118,13 +1175,14 @@ def _park(cfg, room, card, *, room_id, root_id, profile, expected, actual, gmode
     incident(cfg, room_id, "parked", card_id=cid, profile=profile, root_id=root_id,
              path="tick", con=con, expected=expected, actual=actual, text=text)
     if gmode != "enforce":
-        return
+        return True
     _note(cfg, room, root_id or cid,
           "%s Модель не совпадает: ожидалась %s, запущено %s. Автоматически перезапускала %d "
           "раза и остановила — нужен ваш выбор: сменить модель карточки или поправить "
           "настройки агента."
           % (LEAD_QUESTION_MARK, short(expected.get("provider"), expected.get("model")),
              short(actual.get("provider"), actual.get("model")), GUARD_MAX_RESTARTS))
+    return True
 
 
 # ---------------------------------------------------------------- модель до старта (W28-C1)

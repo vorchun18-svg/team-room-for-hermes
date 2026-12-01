@@ -1112,6 +1112,12 @@ actor?, pinned?}`, `201` → `{ok, profile, entries, text, entry, duplicate, rev
 `400 bad_request` — неизвестный `status`/`kind`. `404 not_found`.
 → `fixtures/backlog_cafe.json`
 
+**W32-A1 (Д58): хвосты закрытых задач.** Пункты принятых (замороженных) и архивных задач
+в `items` и `counts` не входят — они отдаются отдельно полем `closed_leftovers: {count,
+items: [{kind, id, request_id, text}]}`. Вкладка «От вас нужно» показывает одной строкой «из
+закрытых задач: N · закрыть как неактуальные» и снимает их штатным действием `dismiss`.
+Поля нет — строка не показывается (старые сборки).
+
 **Статус вопроса — из реестра ответов (W17-B §7, аудит B7).** Раньше бэклог хранил свой `status`
 и после ответа Михаила вопрос продолжал висеть в «ждут вашего решения» (боевой `q_e7b16109`:
 `answered=true` в детали, `status=open` в «От вас нужно»). Теперь при каждом чтении:
@@ -1151,8 +1157,20 @@ actor?, pinned?}`, `201` → `{ok, profile, entries, text, entry, duplicate, rev
 * spec: `ReportSpec` (`{version, title, subtitle?, summary?, blocks[]}`) — ровно то, что принимает `reportkit/validate.py`;
 * html: `{kind: "html", url: "/api/file?path=…", title}` — рендерится в sandbox-iframe.
 Метаданные отчёта (комната, ключ, путь, запрос) — в `GET /api/rooms/{id}/reports`, в теле отчёта их нет.
-Заголовок `ETag`; `If-None-Match` → `304`. `404 not_found` — нет отчёта/комнаты. `502 engine_error` — spec не прошёл `reportkit/validate.py` (`detail.errors[]`).
+Заголовок `ETag`; `If-None-Match` → `304`. `404 not_found` — нет отчёта/комнаты. `502 engine_error` — spec не прошёл `reportkit/validate.py` (`detail.errors[]`, точная причина — в `message` и `detail.path`).
+`409` с `code: "report_empty"` — отчёт есть, но в нём **ноль блоков** (дефект 39): `detail = {reason, blocks: 0, path, title, room, key}`, `reason` — точная причина словами («в файле report.json ноль блоков…»). Это не «задача не найдена»: интерфейс объясняет причину и предлагает построить отчёт из данных задачи (`web/js/views/report-build.js`, модели не вызываются).
 → `fixtures/report_unit_economics.json`
+
+#### `GET /api/requests/{id}/map`
+Карта задачи (W32-D, дефект 39) — граф из данных задачи, без вызова моделей и без записи.
+`200` → `{nodes: MapNode[], edges: MapEdge[], task, counts, total, empty, generated_at}`:
+* `MapNode = {id, kind, title, status, ref}`; `kind` ∈ `task|step|plan_item|branch|question|decision|child|file`; `id` — `<kind>:<локальный id>`, безопасен для SVG; `ref` — `{type, id, …}` (`request|step|question|decision|plan_item|branch|card|file`, у файла `id` — путь, у пункта плана — `item_kind` и `needs_material`);
+* `MapEdge = {from, to, kind}`; `kind` ∈ `parent` (входит в задачу) `|depends` (карточка сделана из карточки) `|answer` (вопрос отвечен) `|result` (ветка стала карточкой);
+* `counts` — сколько узлов каждого вида, `total` — всего узлов, `empty: true` — только сама задача (данных для схемы нет);
+* пункты плана и ветки появляются, когда пакет плана волны 32 отдаёт их (`detail.plan` или `GET /api/requests/{id}/plan`) — расхождений с контрактом B1 нет: узлы строятся из `items[].kind/status/needs_material` и `branches[].task_id`.
+`404 not_found` — задачи нет в реестре комнаты. `502 engine_error` — движок не отдал деталь задачи (точная причина в `message`).
+Клиент: `web/js/views/task-map.js` (SVG, перетаскивание, масштаб, клик по узлу, подсветка связей, фильтр по виду, режим «список»), стили — `css/task-map.css`; блок «Карта задачи» в странице задачи, не путать с «Картой проекта» комнаты (`GET /api/rooms/{id}/roadmap`).
+
 
 #### `GET /api/rooms/{id}/journal`
 Хронология комнаты. Query: `limit` (1..200, 50), `q` (подстрока), `cursor` (назад по времени).
@@ -1302,11 +1320,12 @@ Range-запросы не поддерживаются (всегда `200`, не
 | GET | `/api/stt/dictionary` | `{terms, replacements, updated_at}` | — |
 | PUT | `/api/stt/dictionary` | `{terms, replacements, updated_at}` | — |
 | POST | `/api/stt/learn` | `{suggestions, saved}` | — |
-| PUT/POST | `/api/stt/recordings/{rid}/parts/{n}` | `{rid, part, bytes, seconds_est, parts_total}` | — |
+| PUT/POST | `/api/stt/recordings/{rid}/parts/{n}` | `{rid, part, bytes, seconds_est, seconds_source, parts_total}` | — |
 | GET | `/api/stt/recordings/{rid}` | `{rid, parts, parts_total, bytes, seconds_est}` | — |
 | GET | `/api/stt/recordings/{rid}/parts/{n}` | аудио части (Raw) | — |
 | GET | `/api/stt/recordings` | `{items, limit}` | — |
 | DELETE | `/api/stt/recordings/{rid}` | `{rid, removed}` | — |
+| POST | `/api/client/log` | `{ok, written}` — строка «страница открыта: адрес, причина» в `app.log` (волна 32, Д55) | — |
 | GET | `/api/rooms/{id}/plan` | `{plan: Plan\|null, summary}` | `plan_cafe.json`, `plan_fn.json` |
 | POST | `/api/rooms/{id}/plan/approve` | `{plan, started, queued, warnings}` | — |
 | PATCH | `/api/rooms/{id}/plan/streams/{sid}` | `{plan, warnings}` | — |
@@ -1392,9 +1411,25 @@ IndexedDB браузера, и только потом отправляет на
 | `DELETE /api/stt/recordings/<rid>` | убрать запись (после вставки или отмены) | `200 {rid, removed}` |
 
 Лимит тела у части — те же 64 МиБ (`body_policy` в `server/routes_stt.py`).
-`seconds_est` — оценка длительности по размеру (opus ≈ 3 КБ/с), точная
-длительность приходит из распознавания (`duration_s`) и уходит в прогресс
-«Распознано 3 из 7 минут».
+`seconds_est` — **длительность по кадрам Opus** (волна 32, дефект 54): сервер
+разбирает WebM/EBML, читает TOC каждого кадра и складывает время до конца
+последнего блока. Поле `seconds_source` говорит, откуда число: `frames` — из
+кадров, `wav` — из байтов WAV, `rate` — запасная оценка по реальной скорости
+записи (16,1 КБ/с, ≈129 кбит/с; раньше делили на 3000 байт/с и получали 302 с
+вместо 56,3 с). Длина части по умолчанию — 20 секунд (`part_seconds`), чтобы
+обрыв страницы уносил не больше двадцати секунд речи.
+
+Части шлются по ходу записи, а по `pagehide`/`visibilitychange` интерфейс
+досылает текущий кусок тем же номером части (маячком `sendBeacon`); полная часть
+затем перезаписывает снимок — дубля нет. Незаконченные записи интерфейс берёт с
+сервера (`GET /api/stt/recordings?limit=20`), поэтому список «Есть
+нерасшифрованная запись» виден и после переустановки окна.
+
+##### Признак «идёт запись» — `data/state/recording-active.json`
+
+Пишет только диктовка: при каждой сохранённой части кладёт `{"updated_at": <секунды>}`
+(атомарно). Сторож читает файл: свежее значение (< 120 с) — сервер не
+перезапускать. Отсутствие файла — норма, устаревший файл ни на что не влияет.
 
 #### `GET /api/stt/dictionary` · `PUT /api/stt/dictionary`
 Словарь диктовки — `data/dictation/dictionary.json`. Запись атомарная (временный файл рядом + `os.replace` с повторами при `PermissionError`), поэтому параллельное чтение никогда не видит половину файла.
@@ -5513,15 +5548,16 @@ limit, kind, sha256, sha256_short, reason, note}}`. Правило: малень
 ### Число и список «ждёт решения» по запросу
 
 ```json
-{"needs_you_count": {"questions": 2, "decisions": 1, "approvals": 0, "steps": 0, "total": 3},
+{"needs_you_count": {"questions": 2, "decisions": 1, "approvals": 0, "steps": 0,
+                     "blocked": 0, "total": 3},
  "needs_you_blocked": 1,
  "blocked_waiting": [{"id": "t_2f6c1b93", "title": "Сверить цены",
                       "assignee": "team-buyer",
                       "actions": ["resume","instruct","model","reassign","dismiss"]}]}
 ```
 
-* `needs_you_count` — прежний контракт §W27 (вопросы / решения / разрешения / шаги);
-  его ключи не менялись;
+* `needs_you_count` — прежний контракт §W27 (вопросы / решения / разрешения / шаги)
+  плюс ключ `blocked` (W31-FIX4, входит в `total`); других ключей нет;
 * `needs_you_blocked` — число заблокированных карточек БЕЗ системной паузы: это и есть
   число пунктов «Ждёт вашего решения» вида «блокировка» (клиент его не пересчитывает);
 * `blocked_waiting[]` — тот же список по id и с кнопками. `tools/check_dead_ends.py`
@@ -7004,3 +7040,346 @@ remaining, card_id`) — как договорено. Добавлены, не �
 
 Демо: `tools/mock_w30e.py` (результаты по фикстуре + крошечный текстовый
 `/api/attach/preview`, в общем моке ручки предпросмотра нет).
+## W32-B1 — План задачи (дефекты 36, 42, 45; волна 32, пакет B1)
+
+Человек проходит предварительную карту задачи **пункт за пунктом**: согласен /
+не согласен и свой вариант / нужен материал / обсудить. Ответ человека привязан к
+ПУНКТУ (тред пункта), а не к общей ленте; руководитель отвечает по каждому пункту.
+Пока есть спорные пункты, план утвердить нельзя. План — это **предложение**
+команды, работа не считается готовой до утверждения человеком.
+
+Сервер: `server/task_plan.py` (домен), `server/routes_task_plan.py` (маршрут и
+разбор действий). `server/plan.py` — это КАРТА ПРОЕКТА (волна 9) и к плану задачи
+отношения не имеет.
+
+### Источник пунктов
+
+Блок `plan_items` в metadata руководителя — JSON-объект в тексте его комментария
+(у комментариев движка нет поля metadata, поэтому JSON живёт в теле, ровно как у
+`[Руководитель · оценка задачи]`):
+
+```json
+{"plan_items": [
+  {"id": "pi_1", "text": "Свести меню к четырём напиткам", "kind": "step"},
+  {"id": "pi_2", "text": "Посчитать закупку зерна на месяц", "kind": "decision"}
+]}
+```
+
+* Допустим и вид `{"plan": {"items": [...]}}`.
+* `kind`: `step` | `question` | `decision` | `risk` (неизвестное → `step`).
+* Без `id` сервер даёт устойчивый `pi_<hash>` по нормализованному тексту: правка
+  текста пункта не теряет ответы человека (склейка по id, затем по тексту).
+* Ветки берутся из «Предложения руководителя» (`GET …/proposal`) — второго
+  источника веток нет.
+
+### `GET /api/requests/{id}/plan`
+
+```json
+{"plan": {
+  "state": "none|draft|discussing|approved|handed_over",
+  "version": 3, "agreed": 2, "total": 4, "disputed": 1,
+  "items": [{"id": "pi_1", "text": "…", "kind": "step",
+             "status": "proposed|agreed|disputed|rejected",
+             "needs_material": false, "discussing": false,
+             "thread": [{"at": 1764000000, "by": "human|team-director",
+                         "kind": "agree|disagree|material|discuss|reply",
+                         "text": "…", "attachments": ["C:/…/invoice.csv"]}],
+             "updated_at": 1764000000}],
+  "branches": [{"id": "b1", "title": "Витрина", "status": "proposed|accepted|declined|custom",
+                "custom_text": "", "task_id": null, "goal": "…"}],
+  "approved_at": 0, "reopened_at": 0,
+  "lead_waiting": {"since": 1764000000, "at": 1764000000, "item_id": "pi_1",
+                   "response": "disagree", "duplicate": false},
+  "handed_over": null}},
+ "root_id": "t_…", "at": 1764000000}
+```
+
+`state`: `none` — плана нет; `draft` — пункты есть, человек ещё не отвечал;
+`discussing` — есть ответы человека (план обсуждается); `approved` — согласован;
+`handed_over` — план передан в другую комнату (ставит пакет B2).
+
+Те же данные — полем `plan` в `GET /api/requests/{id}` (второго захода на страницу
+задачи не нужно). Сбой плана страницу не роняет: поле есть всегда, при ошибке —
+`{"state": "none", "version": 0, "agreed": 0, "total": 0, "items": [], "branches": []}`.
+
+### Действия — `POST /api/requests/{id}/actions`
+
+| `action` | тело | что делает |
+|---|---|---|
+| `plan_item` | `{item_id, response: agree\|disagree\|material\|discuss, text?, attachments?}` | ответ человека по пункту: тред пункта, статус, сообщение руководителю |
+| `plan_approve` | `{allow_disputed?: bool}` | утвердить план; со спорными — только при `allow_disputed: true` |
+| `plan_reopen` | `{text?}` | открыть согласованный план снова (пункты опять можно менять) |
+| `branch_decide` | `{branch_id, decision: yes\|no\|custom, text?}` | решение по ветке через «Предложение руководителя» |
+
+Правила ответов:
+
+* `agree` → `status: agreed`; `disagree` (нужен текст или файл) → `status: disputed`,
+  пункт «обсуждается»; `material` → `needs_material: true`, файлы в тред пункта;
+  `discuss` → пункт «обсуждается», статус не меняется.
+* Ответ руководителя по пункту (комментарий, где есть `id` пункта или начало его
+  текста, позже ответа человека) попадает в тред пункта записью `kind: "reply"` и
+  ставит `discussing: true` — «обсуждается».
+* Каждое действие пишет руководителю **одно** явное сообщение `[Михаил · …]` и
+  ставит отметку «ждёт руководителя» (`lead_waiting`). Повтор того же нажатия в
+  окне 60 с второго сообщения не пишет (`lead_waiting.duplicate: true`).
+* Утверждение запрещено, пока есть пункты `proposed`/`disputed`; отказ —
+  `409` с кодом `disputed_items` и списком `detail.items`.
+* После согласования пункты не меняются (`409 plan_approved`) — сначала
+  `plan_reopen`. После передачи (`handed_over`) — `409 plan_handed_over`.
+
+Ответ действия: `{ok, action, item_id|branch_id, message, plan, duplicate?, warning?}`,
+где `plan` — ровно то же, что отдаёт `GET …/plan` (клиенту не нужен второй заход).
+`warning` — решение сохранено, но сообщить руководителю не удалось.
+
+### Ошибки
+
+| HTTP | `code` | когда |
+|---|---|---|
+| 400 | `bad_response` | `response` не из `agree/disagree/material/discuss` |
+| 400 | `text_required` | «Не согласен»/«Свой вариант» без текста и без файла |
+| 400 | `bad_attachments` | `attachments` не список строк |
+| 400 | `branch_required` | `branch_decide` без `branch_id` |
+| 404 | `item_not_found` | такого пункта в плане нет |
+| 404 | `branch_not_found` | такой ветки в предложении нет |
+| 409 | `no_plan` | руководитель ещё не составил план |
+| 409 | `disputed_items` | утверждение при несогласованных пунктах |
+| 409 | `plan_approved` | правка пункта после согласования |
+| 409 | `plan_handed_over` | план уже передан в другую комнату |
+
+Все тексты — по-русски, без внутренних кодов в видимой части.
+
+### Новые поля API (только добавлением)
+
+* `plan` в `GET /api/requests/{id}` (и `GET …/plan`);
+* внутри `plan`: `state`, `version`, `agreed`, `total`, `items`, `branches`
+  (контракт волны 32) и добавленные `disputed`, `approved_at`, `reopened_at`,
+  `lead_waiting`, `handed_over`;
+* внутри пункта: контрактные `id/text/kind/status/needs_material/thread/updated_at`
+  и добавленное `discussing` («обсуждается» после ответа руководителя);
+* внутри ветки: контрактные `id/title/status/custom_text/task_id` и добавленное `goal`;
+* значения тредa: контрактные `agree/disagree/material/discuss` и добавленное `reply`.
+
+### Что не делает сервер
+
+* Не вызывает моделей и не зовёт движок, кроме одного комментария руководителю.
+* Не переписывает текст пунктов руководителя и не создаёт ветки/подзадачи:
+  ветки создаются только после «да» (пакет B2), работа в другой комнате сама не
+  стартует.
+* Не ослабляет «нет тупиков»: у каждого состояния есть рабочая кнопка —
+  ответ по пункту, «Согласовать план» (подтверждение при спорных), «Открыть
+  план снова».
+
+Состояние плана живёт в `data/state/<room>/task_plans/<rid>.json` (ответы
+человека, треды пунктов, версия, согласование, передача).
+
+
+## W32-B2 — «Пакет задачи»: утверждённый пакет, журнал, передача в комнату (v1.9.0-dev)
+
+Пакет — то, чем заканчивается обсуждение: два файла с разным назначением и передача
+в другую комнату **без запуска работы**. Сервер: `server/package_export.py`,
+`server/routes_package.py`; действий клиента пока нет (C1) — сервер обязан принимать
+их и без интерфейса.
+
+### `GET /api/requests/{id}/package`
+
+```json
+→ 200 {"approved": true,
+       "rid": "t_1a2b3c4d",
+       "package": {"state": "approved", "state_label": "утверждён",
+                   "approved": true, "built_at": 1793164250, "hash": "9f2c…",
+                   "files": {"approved": "<data>\\packages\\cafe\\t_1a2b3c4d\\approved-package.md",
+                             "journal":  "<data>\\packages\\cafe\\t_1a2b3c4d\\discussion-log.md"},
+                   "counts": {"items_total": 4, "items_agreed": 1, "items_disputed": 1,
+                              "items_rejected": 1, "items_proposed": 1,
+                              "questions_total": 2, "questions_answered": 1, "questions_open": 1,
+                              "branches_total": 0, "branches_yes": 0, "branches_no": 0,
+                              "decisions_accepted": 1},
+                   "sections": {"items": [], "excluded": [], "answers": [], "branches": [],
+                                "decisions": []},
+                   "scope": {"frame": "…", "checked": 3, "skipped": 0, "count": 1,
+                             "out_of_scope": [{"id": "p2", "kind": "item", "text": "…",
+                                               "reason": "нет общих слов с задачей — посторонняя тема",
+                                               "needs_proposal": true}]},
+                   "handovers": [{"room_id": "fn", "room_title": "Химчистка",
+                                  "task_id": "t_…", "at": 1793164300}],
+                   "warnings": []}}
+```
+
+**Состояние пакета** (общее перечисление, `PACKAGE_STATES`): `none` (не собирали) →
+`draft` (план не согласован — в «Утверждённый пакет» нечего класть) → `approved` →
+`handed_over` (передан хотя бы в одну комнату). `state = draft` при `state` плана
+`discussing`; `approved` — когда `plan.state == approved` (B1), либо, если плана нет,
+когда есть хоть что-то согласованное (ответ, принятое решение, ветка с «да»).
+
+### Файлы пакета
+
+| файл | что внутри | чего внутри НЕТ |
+|---|---|---|
+| `approved-package.md` — «Утверждённый пакет» | согласованные пункты плана (`status: agreed`), ответы на вопросы, принятые решения, ветки с «да»/своим вариантом | спорные (`disputed`), отвергнутые (`rejected`), предложенные (`proposed`) пункты, непринятые решения, вопросы без ответа |
+| `discussion-log.md` — «Журнал обсуждения» | ВСЁ: пункты со статусами и тредами, все вопросы (в том числе без ответа и закрытые прежним ответом), ветки с решениями и своими вариантами, все решения, шаги, найденные посторонние темы | — |
+
+Каталог: `<data_dir>/packages/<room>/<rid>/`, запись атомарная (tmp + replace).
+Состояние — `package.json` там же. В Vault модуль не пишет (зеркало — отдельный слой).
+
+### Действие `package_build` (`POST /api/requests/{id}/actions`)
+
+```json
+→ 200 {"ok": true, "action": "package_build", "rid": "t_…", "built": "approved",
+       "files": {"approved": "…", "journal": "…"},
+       "message": "Пакет собран: согласовано пунктов 1 из 4, ответов 1, принятых решений 1. …",
+       "package": {…как в GET…}}
+```
+
+Повторный вызов перезаписывает файлы (идемпотентно, второй каталог не появляется).
+План не согласован — 200 и `state: draft` plus предупреждение в `warnings` (не 409:
+черновик — нормальное состояние).
+
+### Действие `package_handover {room_id}`
+
+```json
+→ 200 {"ok": true, "action": "package_handover", "rid": "t_…", "room_id": "fn",
+       "task_id": "t_…", "duplicate": false, "at": 1793164300,
+       "files": {"approved": "…", "journal": "…"},
+       "message": "Пакет передан в комнату «Химчистка»: задача t_…. Работа там не запущена."}
+```
+
+Правила:
+
+* **работа не запускается**: карточка в целевой комнате создаётся в `triage` без
+  исполнителя и сразу парковывается (`block --kind needs_input`, причина «Передача
+  пакета: работа не запущена — решает человек») — диспетчер и авто-декомпозер её не
+  подхватят, пока человек комнаты не нажмёт «Продолжить» (`card_resume`);
+* тело задачи ссылается на оба файла и на `GET /api/requests/{id}/package`; текст
+  начинается словами «Это ПЕРЕДАЧА, а не запуск»;
+* идемпотентность: одна передача на пару «задача → комната» (состояние в
+  `package.json`, `handovers[]`); повтор возвращает `duplicate: true` и тот же
+  `task_id`, второй карточки не появляется;
+* отказы: `409 package_not_approved` (нечего передавать), `409 same_room`
+  (пакет уже в этой комнате), `409 room_archived`, `404 room_not_found`.
+  `ACTION_REQUIRED["package_handover"] = ("room_id",)`;
+* если план согласован, передача отмечается в нём (`task_plan.mark_handed_over`) —
+  `plan.handed_over` и `plan.state: handed_over`.
+
+### Д37 — один вопрос одна тема, ответ не переспрашивается
+
+* вопрос с тем же `q_id` — это ТОТ ЖЕ вопрос: второй карточки нет (`duplicate_of`);
+* вопрос по теме, на которую человек уже ответил, **закрывается прежним ответом**:
+  скрывается из основного списка с `duplicate_reason: answered_topic`,
+  `auto_closed: topic_answered` и полем
+  `closed_by_answer: {question_id, text, at}` — человек видит, каким ответом закрыт;
+* снятый («это не вопрос») или отложенный близнец ответом не считается: живой вопрос
+  той же темы остаётся видимым;
+* `questions_summary.closed_by_answer` — сколько вопросов закрыто прежним ответом.
+
+### Д38 — рамки задачи
+
+* правило в контракте руководителя (`contract.scope_rule`, короткий и полный устав) и
+  в контракте критика: «не выходи за рамки задачи; посторонняя тема — предложение с
+  обоснованием; ветки и подзадачи — только предложением (Да / Нет / Свой вариант)»;
+* проверка нашим слоем: `context_pack.scope_check(task, items)` — у пункта/ветки/шага
+  нет ни одного общего значимого слова с текстом задачи → `out_of_scope` +
+  `needs_proposal: true`; короткие пункты (< 2 значимых слов) не судятся (`skipped`);
+* результат в `package.scope` (и в журнале отдельным разделом).
+
+### Д43 — подзадачи из обсуждения
+
+Второго механизма нет: ветки живут в существующем «Предложении руководителя»
+(`server/projects.py`), подзадача создаётся только по «да» (или своему варианту),
+связь с главной задачей — `projects.json`, повтор идемпотентен. Пакет показывает ветку
+в `sections.branches` с `decision` и `task_id` (создана или ещё нет) и сам ничего не
+создаёт.
+
+## W32-SVOD-LEADER — свод и руководитель (v1.9.0, пакет A2: Д32, Д34, Д35, Д42)
+
+Пакет A2 меняет ТОЛЬКО смысл свода и корня задачи. Новые поля добавлены, существующие не менялись.
+
+### A2.1 Состояние `leader_stopped` в `synthesis.live` (Д32)
+
+Раньше корень в `triage`/`blocked` считался «команда ещё работает» — свод вечно писал
+«Обновится после завершения работы команды», а кнопки не было. Теперь:
+
+* корень в `triage`/`blocked`, у которого нет живого запуска и ни один ребёнок не ведёт
+  работу, — это **остановившийся руководитель**; он не входит в `busy_cards`;
+* `synthesis.live.state = "leader_stopped"`, `text` — «Руководитель остановился — нужно
+  ваше решение — верните его в работу кнопкой «Продолжить»», `actions[]` — рабочая кнопка;
+* `blocked`, который ждёт ЖИВОГО ребёнка, остаётся обычной работой (`waiting_cards`).
+
+Новые поля `synthesis.live` (только добавление):
+
+```json
+{"proposal": true, "proposal_label": "Предложение свода — статус задачи меняет только человек",
+ "claims_done": ["готово"],
+ "leader": {"stopped": true, "card_id": "t_5000aaaa", "status": "triage",
+            "reason": "Жду t_5001bbbb, пока соберут прайс", "text": "Руководитель остановился — нужно ваше решение",
+            "hint": "верните его в работу кнопкой «Продолжить»",
+            "actions": [{"id": "resume_leader", "label": "Продолжить", "reason": "triage",
+                         "waiting_for": "t_5001bbbb"}],
+            "waiting_for": {"task_id": "t_5001bbbb", "found": true, "text": "…"},
+            "busy_cards": 0},
+ "awaiting_leader": {"count": 1, "label": "ждёт руководителя", "text": "1 ждёт руководителя"}}
+```
+
+`leader.waiting_for` заполняется, если в тексте корня есть «жду/ожидаю t_…»: карточка, которую
+руководитель на самом деле ждёт. Связи-зависимости движок не даёт, поэтому честный путь —
+кнопка «Продолжить», а не тишина.
+
+### A2.2 `POST /api/requests/{id}/actions {action:"resume_leader"}` (Д32)
+
+Сервер сам проверяет, остановлен ли руководитель, и возвращает его в работу штатным
+механизмом (`engine_write.resume_card` → `kanban_atomic.resume`). Модели не вызываются.
+
+```json
+{"ok": true, "action": "resume_leader", "card_id": "t_5000aaaa",
+ "text": "Руководитель возвращён в работу", "steps": ["unblock", "promote"],
+ "leader": {"stopped": false, "status": "triage", "actions": []}, "request": {…}}
+```
+
+Если руководитель не остановлен — `409 {code:"not_stopped"}`, а не «ок». Отказ движка —
+`409` с человеческим текстом и `card_id`.
+
+### A2.3 Свод — предложение (Д35)
+
+`live.proposal` всегда `true`; `live.claims_done` — какие слова «готово/закрыто/передать
+кодеру» есть в тексте свода. Это ТОЛЬКО слова: ни статус задачи, ни стадию доски они не
+меняют — «Готово» ставит человек (`accept` / `move to=done`). Правило сказано и руководителю
+в теле корня («статус «Готово» ставит только человек»).
+
+### A2.4 Ответ человека — «ждёт руководителя» (Д42, сервер)
+
+Ответ (`action:"answer"`) по-прежнему уходит руководителю карточкой-ответом; в ответе API
+появилось поле
+
+```json
+{"leader": {"status": "triage", "stopped": true, "card_id": "t_5000aaaa",
+            "waiting": true, "label": "ждёт руководителя",
+            "resumed": true, "resumed_text": "Руководитель возвращён в работу"}}
+```
+
+`awaiting_leader.count` в `synthesis.live` — сколько ответов ещё не учтено версией свода.
+Если руководитель к моменту ответа остановлен (и ответ его не разблокировал сам), он
+возвращается в работу тем же штатным механизмом.
+
+### A2.5 Серия «Принять» (окно 60 с)
+
+`POST …/actions {action:"accept"}` в ответе отдаёт `series: {new, count, first_at, until,
+window_s, task_id}`; серия живёт в `data/state/<room>/accept_series.json`. Пока серия
+открыта, сторож свода не ставит новую карточку обновления (`tick.reason="accept_series"`,
+`next_update_at = first_at + 60`): на серию «Принять» подряд — одна реакция и одно
+обновление свода.
+
+### A2.6 Корень комнаты и предложения веток (Д34)
+
+* `engine_write.create_request` создаёт корень СРАЗУ руководителю комнаты (`--assignee
+  <orchestrator>`, без `--triage`), когда руководитель выбран; в тело дописаны правила
+  (`ROOT_LEADER_RULES`): план — предложением, ветки — только после «да», свод — предложение.
+* Нет руководителя (или профиля нет в ростере) — прежний путь `--triage`.
+* Ветка/подзадача, созданная не человеком (`create_child_card(proposal=True)`), помечается
+  в теле `ПРЕДЛОЖЕНИЕ (создано не человеком — без «да» работу не начинать)`.
+  Hermes и `config.yaml` не менялись: ограничение держится правилом в теле и проверкой слоя.
+
+### A2.7 «Ждёт запуска» вместо «не отвечает N мин»
+
+`watchdog.classify(..., taken=False)` возвращает `{state:"queued", text:"ждёт запуска",
+action:"none"}` для карточки в `running`, которую воркер ещё НЕ брал (нет запуска и нет
+`started_at`). `watchdog.stalled`, `text_for` и `today.py` показывают её как «Карточка X
+ждёт запуска N мин» — без «не отвечает» и без ложной тревоги.

@@ -361,6 +361,11 @@ class Handler(BaseHTTPRequestHandler):
     # --- маршрутизация одного запроса ---
     def _handle(self, method: str) -> None:
         app = getattr(self.server, "http_app", None)
+        if app is not None:
+            try:
+                app.peer.ip = str(self.client_address[0])
+            except Exception:               # noqa: BLE001 - транспорт не зависит от журнала
+                pass
         try:
             self._check_host()
             if method in WRITE_METHODS:

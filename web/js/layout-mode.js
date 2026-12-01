@@ -35,10 +35,10 @@ export const LAYOUT_MIN = { xl: 1400, l: 1100, m: 900, s: 700, xs: 0 };
 export const TWO_COL_MIN = LAYOUT_MIN.l;
 /** Минимальная ширина центра при двух колонках (канон R5 §9 п. 1). */
 export const MIN_MAIN_TWO_COL = 640;
-/** Минимальная ширина правой колонки при двух колонках. */
-export const MIN_ASIDE_TWO_COL = 280;
+/** Минимальная ширина правой колонки при двух колонках (Д41/Д25: 360–440). */
+export const MIN_ASIDE_TWO_COL = 360;
 /** Максимальная ширина правой колонки: дальше она отнимает у свода. */
-export const MAX_ASIDE_TWO_COL = 320;
+export const MAX_ASIDE_TWO_COL = 440;
 /** Нижний лист «От вас нужно» в свёрнутом виде, px. */
 export const SHEET_H = 56;
 export const SHEET_H_XS = 52;

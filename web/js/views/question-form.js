@@ -235,11 +235,20 @@ export function buildQuestionForm(opts = {}) {
     type: 'button',
     class: 'btn btn--ghost btn--sm qa-form__explain',
     'data-action': 'need-explanation',
-    title: 'Попросить пояснить вопрос — вопрос останется открытым, пока руководитель не объяснит',
-    disabled: o.busy ? true : null,
-  }, 'Мне нужно пояснение');
+    title: waiting
+      ? 'Просьба уже отправлена — руководитель объяснит вопрос'
+      : 'Попросить пояснить вопрос — вопрос останется открытым, пока руководитель не объяснит',
+    // Д59: просьба отправлена — второй раз не нажимаем, метка говорит почему.
+    disabled: (o.busy || waiting) ? true : null,
+  }, waiting ? 'Ждёт пояснения' : 'Мне нужно пояснение');
 
-  const hint = String(o.hint || (waiting ? 'Вопрос остаётся открытым, пока руководитель не пояснит' : ''));
+  // Строка формы: здесь и подсказка, и видимый ответ на нажатие (Д59). Живёт
+  // всегда — сообщению есть куда встать, а пустая строка ничего не занимает.
+  const hintText = String(o.hint
+    || (waiting ? 'Пояснение запрошено — руководитель объяснит вопрос' : ''));
+  const hint = h('span', {
+    class: 'muted qa-form__hint', role: 'status', 'aria-live': 'polite', 'data-key': 'qhint',
+  }, hintText);
   const facts = questionFacts(q);
   const showFacts = o.showFacts === undefined ? facts.hasFacts : Boolean(o.showFacts);
   const onOption = typeof o.onOption === 'function' ? o.onOption : null;
@@ -255,13 +264,17 @@ export function buildQuestionForm(opts = {}) {
   showFacts ? buildQuestionExplanation(q) : null,
   showFacts && onOption ? buildQuestionOptions(q, { onPick: onOption }) : null,
   h('div', { class: 'qa-form__row' }, textarea, send),
-  h('div', { class: 'qa-form__actions' }, onExplain ? explain : null,
-    hint ? h('span', { class: 'muted qa-form__hint' }, hint) : null));
+  h('div', { class: 'qa-form__actions' }, onExplain ? explain : null, hint));
 
   async function run(handler, btn, mode) {
     const text = String(textarea.value || '').trim();
-    if (!text) {
+    // Д59: «Мне нужно пояснение» работает и с пустым полем — это стандартная
+    // просьба развернуть вопрос (как в правой колонке, B-44). Пустой ОТВЕТ
+    // по-прежнему не отправляем: отвечать нечем.
+    const askExplain = mode === 'explain';
+    if (!text && !askExplain) {
       if (typeof textarea.focus === 'function') textarea.focus();
+      if (hint) hint.textContent = 'Напишите ответ — пустой ответ отправить нельзя';
       return;
     }
     if (!handler) return;
@@ -271,13 +284,28 @@ export function buildQuestionForm(opts = {}) {
     explain.disabled = true;
     node.classList.add('is-busy');
     node.setAttribute('aria-busy', 'true');
+    let explainSent = false;
     try {
       await handler(text, mode);
+      if (askExplain) {
+        explainSent = true;
+        hint.textContent = 'Пояснение запрошено — появится под вопросом';
+        hint.classList.add('qa-form__hint--ok');
+        node.setAttribute('data-waiting', '1');
+      }
+    } catch (err) {
+      // Отказ сервера — человеческим текстом, а не молчанием (Д59).
+      const raw = String((err && err.message) || '').trim();
+      const human = /[А-Яа-яЁё]/.test(raw) ? raw : 'Не удалось отправить — попробуйте ещё раз';
+      hint.textContent = human;
     } finally {
       node.classList.remove('is-busy');
       node.removeAttribute('aria-busy');
       send.disabled = wasSend;
-      explain.disabled = wasExplain;
+      // Успешная просьба о пояснении оставляет кнопку неактивной и после ответа
+      // обработчика (тот мог не перерисовать строку) — второй просьбы не шлём.
+      explain.disabled = explainSent ? true : wasExplain;
+      if (explainSent) explain.setAttribute('disabled', '');
       if (btn && !node.isConnected) { /* карточка уже убрана — состояние неважно */ }
     }
   }

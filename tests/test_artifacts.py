@@ -381,7 +381,7 @@ class FilesRuleTextTest(ArtifactCase):
         self.assertIn(contract.FILES_RULE_OPEN, text)
         self.assertIn(str(self.project), text)
         self.assertIn("Файл сохранён вне папки проекта", text)
-        self.assertIn("с прямого разрешения Михаила", text)
+        self.assertIn("с разрешения Михаила", text)
 
     def test_context_block_rule_mentions_mirror_and_warning(self):
         room = self.make_room()

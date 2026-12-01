@@ -26,6 +26,7 @@ import mock_w30f        # W30-F: окно выбора файлов, «Запр�
 import mock_w30d         # W30-D2: доска задач комнаты (канбан)
 import mock_w30e         # W30-E: результаты агентов (блок в задаче)
 import mock_w31b2        # W31-B2: board_column / allowed_moves / agent_name (контракт волны 31)
+import mock_w32plan      # W32-C1: план задачи и пакет (контракт волны 32)
 from mock_write import collapse_approvals   # W22-ST: строки-группы разрешений (одно правило)
 
 _LABEL_DASH = re.compile("\\s*[\u2014\u2013\u2015\u2012\u2212-]{1,2}\\s*")
@@ -177,6 +178,9 @@ def shift_date(text: str, days: int) -> str:
 
 class MockRead:
     def get(self, path: str, query: dict) -> tuple:
+        hit = mock_w32plan.handle(self, "GET", path, query, {})
+        if hit is not None:                 # W32-C1: план задачи и пакет (контракт волны 32)
+            return hit
         hit = mock_w30c.handle(self, "GET", path, query, {})
         if hit is not None:                 # W30-C: предложение руководителя (демо)
             return hit
@@ -646,6 +650,8 @@ class MockRead:
         mock_w30e.attach(self, detail)
         # W31-B2: колонка доски, допустимые переносы и имена агентов (контракт волны 31).
         mock_w31b2.attach(self, detail)
+        # W32-C1: план задачи (поле `plan` контракта волны 32).
+        mock_w32plan.attach(self, detail)
         # W17-B §7 (B7-3): служебный вопрос «сколько раундов критика» задан настройками
         # комнаты — не показываем его и не держим на нём «ждёт тебя» (как сервер).
         questions = detail.get("open_questions")

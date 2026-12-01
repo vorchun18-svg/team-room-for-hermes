@@ -939,7 +939,7 @@ def split(cfg, room, rec: dict, root_id: str, board: str = "") -> dict:
     key = "split-%s" % root_id
     try:
         card_id = _engine().create_child_card(cfg, room, board, root_id, lead, title, body,
-                                              "split", idem_key=key)
+                                              "split", idem_key=key, proposal=True)
     except Exception as exc:                # noqa: BLE001
         reason = getattr(exc, "message_ru", None) or str(exc)[:200]
         code = str(getattr(exc, "code", "") or "engine_error")

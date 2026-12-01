@@ -501,7 +501,7 @@ def create_check(cfg, room, rec, detail, provider: str = "", model: str = "",
     key = "so-%s-v%s-%s-%s" % (root_id, version, _slug(provider), _slug(model))
     try:
         card_id = _engine().create_child_card(cfg, card_room, board, root_id, who, title, body,
-                                              KIND, idem_key=key)
+                                              KIND, idem_key=key, proposal=True)
     except SecondOpinionError:
         raise
     except Exception as exc:  # noqa: BLE001 - движок: понятная ошибка, не 500

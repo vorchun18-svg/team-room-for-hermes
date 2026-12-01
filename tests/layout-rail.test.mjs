@@ -189,7 +189,7 @@ test('колонки: две только при виде ≥ 1100 px — по �
 test('минимумы: основной блок 640 px в двух колонках, 320 px в любой раскладке', () => {
   assert.equal(MIN_MAIN_TWO_COL, 640, 'R5 §9 п. 1: центр ≥ 640 при виде ≥ 1100');
   assert.equal(MIN_MAIN_ANY, 320);
-  assert.equal(MIN_ASIDE_TWO_COL, 280);
+  assert.equal(MIN_ASIDE_TWO_COL, 360, 'Д41/Д25: правая колонка 360–440');
   assert.deepEqual(mainWidthOk(640, 2), { ok: true, min: 640 });
   assert.equal(mainWidthOk(639, 2).ok, false);
   assert.equal(mainWidthOk(430, 2).ok, false, 'замер 11.11 (1100 px окна) не проходит');
@@ -246,8 +246,8 @@ test('каркас: вид — контейнер запросов, полоса
 
 test('страница запроса: колонки через @container view, а не @media по окну', () => {
   assert.match(REQ_CSS, /@container view \(min-width: 1100px\)/);
-  // Правая колонка 280–320 px: шире — уже отнимает у свода (R5 §7.1).
-  assert.match(REQ_CSS, /clamp\(280px, 26cqi, 320px\)/);
+  // Правая колонка 360–440 px (Д41/Д25): адаптивная, но не уже 360.
+  assert.match(REQ_CSS, /clamp\(360px, 28cqi, 440px\)/);
   assert.match(REQ_CSS, /minmax\(640px, 1fr\)/);
   // Регрессия 11.11: раскладка, зависящая от ширины ОКНА.
   const mediaGrid = /@media[^{]*\{[^@]*?\.req__grid\s*\{[^}]*grid-template-columns/s.exec(REQ_CSS);

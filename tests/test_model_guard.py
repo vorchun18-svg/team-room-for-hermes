@@ -379,8 +379,13 @@ class Base(unittest.TestCase):
 
 class CreationTests(Base):
     def test_root_card_has_no_model_override(self):
-        """Корневая карточка (triage, исполнителя нет) — БЕЗ переопределения модели."""
-        # руководителю в комнате явно выбрана дорогая модель: именно она раньше попадала в корень
+        """Корень руководителя пинит ТУ ЖЕ модель, что выбрана в комнате (W32 P1-2).
+
+        Раньше корень уходил в `triage` без пина и стартовал на модели профиля
+        (`$2,45`); теперь Д34 ставит его сразу руководителю, а модель комнаты
+        передаётся в `create` явно — иначе до SQL-триггера работа шла не на той модели.
+        """
+        # руководителю в комнате явно выбрана дорогая модель: именно она должна попасть в корень
         status, _body, _h = self.app.dispatch(
             "PUT", "/api/rooms/%s/agents/%s/model" % (ROOM, LEAD),
             {}, {"provider": EXPENSIVE[0], "model": EXPENSIVE[1], "reasoning": "high"})
@@ -392,12 +397,16 @@ class CreationTests(Base):
         root = body.get("root_id") or (body.get("request") or {}).get("root_id") or ""
         self.assertTrue(root.startswith("t_"), body)
         row = self.row(root)
-        self.assertEqual(row.get("status"), "triage")
-        self.assertFalse(row.get("model_override"),
-                         "в корень записали модель руководителя — это и есть баг $2,45")
-        self.assertFalse(row.get("provider_override"))
+        # W32-A2 (Д34): корень создаётся СРАЗУ руководителю (`todo`/`ready`), а не в `triage`.
+        self.assertIn(row.get("status"), ("triage", "todo", "ready"), row.get("status"))
         create = [a for a in self.shim.calls if "create" in a][-1]
-        self.assertFalse([t for t in create if t.startswith("--model")], create)
+        if row.get("status") == "triage":
+            self.assertFalse(row.get("model_override"))
+            self.assertFalse([t for t in create if t.startswith("--model")], create)
+        else:
+            self.assertEqual(row.get("model_override"), EXPENSIVE[1], row)
+            self.assertEqual(row.get("provider_override"), EXPENSIVE[0], row)
+            self.assertIn("--model=" + EXPENSIVE[1], create)
 
     def test_child_card_gets_only_room_selection(self):
         """Карточка-ребёнок: без выбора комнаты — без флагов; с выбором — ровно он."""

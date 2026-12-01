@@ -680,9 +680,9 @@ test('неудачное восстановление не теряет свою
   }
 });
 
-/* ───────────────── 5. во время записи в другом поле ничего не предлагаем */
+/* ───────────────── 5. список нерасшифрованного виден всегда */
 
-test('пока идёт запись, вторая панель не предлагает «распознать» её части', async () => {
+test('пока идёт запись, список не расшифровывает чужое, но и не прячет его', async () => {
   const { d, host } = setupDom();
   const windowEvents = installWindowEvents();
   const ls = installLocalStorage();
@@ -701,9 +701,24 @@ test('пока идёт запись, вторая панель не предл�
     host.appendChild(second);
     const other = makeMic(second, { partMs: 60000 });
     other.mic.openPanel();
-    await tick(50);
-    assert.equal(recoverText(d), '',
-                 'чужую незаконченную запись не предлагают, пока она пишется: ' + recoverText(d));
+    await tick(60);
+    // Дефект 46: «Надиктовать» не прячет прежние записи — строка видна и сейчас.
+    const shown = recoverText(d);
+    assert.ok(shown.includes('нерасшифрованная запись'), 'строка видна: ' + shown);
+    assert.ok(shown.includes('после «Стоп»'), 'подсказка «после Стоп»: ' + shown);
+
+    // Нажатие «Распознать запись» не запускает вторую расшифровку поверх записи.
+    const recoverBtn = Array.from(d.body.querySelectorAll('.btn'))
+      .find((b) => String(b.textContent).includes('Распознать запись'));
+    assert.ok(recoverBtn, 'кнопка есть');
+    const before = net.calls.filter((c) => c.url.endsWith('/api/stt/transcribe')).length;
+    recoverBtn.dispatch('click', { type: 'click', preventDefault() {}, stopPropagation() {} });
+    await tick(60);
+    assert.equal(second.value, '', 'текст в чужое поле не пошёл');
+    assert.equal(recording.getAttribute('data-state'), 'recording', 'запись продолжается');
+    assert.equal(other.mic.parts().length, 0, 'вторая расшифровка не началась');
+    assert.ok(net.calls.filter((c) => c.url.endsWith('/api/stt/transcribe')).length >= before,
+      'счёт расшифровок не уменьшился');
 
     recording.mic.cancel();
     recording.mic.destroy();

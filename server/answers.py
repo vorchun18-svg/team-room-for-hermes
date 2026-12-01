@@ -23,6 +23,15 @@ import hashlib
 import re
 import time as _time
 
+try:  # пакетный и «плоский» импорт (python server/app.py)
+    from .normalize_meta import (DECISION_SIMILARITY, decision_compatible, decision_key,
+                                 decision_qid, decision_similarity, decision_status_from_text,
+                                 decision_topic, same_decision)
+except ImportError:  # pragma: no cover
+    from normalize_meta import (DECISION_SIMILARITY, decision_compatible, decision_key,  # type: ignore
+                                decision_qid, decision_similarity, decision_status_from_text,
+                                decision_topic, same_decision)
+
 #: метки в ветке запроса (по ним читается и лента, и реакция)
 ANSWER_MARK = "[Михаил · ответ на вопрос"
 EXPLAIN_MARK = "[Михаил · просит пояснить по вопросу"
@@ -1561,6 +1570,228 @@ def _local_decision_id(value) -> str:
     return text.split(":", 1)[1] if ":" in text else text
 
 
+def _decision_entries(records) -> list:
+    """Плоский список ``(id, запись)`` всех решений реестра ответов комнаты.
+
+    ``records`` — либо список записей запросов комнаты (у каждой ``answers``), либо
+    сам словарь ответов одного запроса (``root_id → answers``).
+    """
+    out: list = []
+    if isinstance(records, dict):
+        for key, entry in records.items():
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("kind") or "") != "decision" and not str(key).startswith("d_"):
+                continue
+            out.append((_local_decision_id(entry.get("decision_id") or key), entry))
+        return out
+    for record in records or []:
+        if not isinstance(record, dict):
+            continue
+        stored = record.get("answers")
+        if not isinstance(stored, dict):
+            continue
+        for key, entry in stored.items():
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("kind") or "") != "decision" and not str(key).startswith("d_"):
+                continue
+            out.append((_local_decision_id(entry.get("decision_id") or key), entry))
+    return out
+
+
+def decision_aliases(records) -> dict:
+    """Таблица «тема → первый известный id» решения (W32-регресс, обратная совместимость).
+
+    До 1.9.0 id решения считался по СЫРОМУ тексту (``d_<хэш текста>``), с 1.9.0 — по
+    теме или номеру вопроса. Записи человека («Принять/Отклонить/Снять») остались под
+    прежними id, и новая нумерация обязана их находить. Для каждой темы берём САМЫЙ
+    РАННИЙ id из записей («первый известный»): решение с записью человека сохраняет
+    свой прежний id, а не получает новый.
+
+    Ключи — номер вопроса (``q:…``) и нормализованная тема (``t:…``): если у одного
+    варианта темы номер потерялся, другой его сохранит.
+    """
+    out: dict = {}
+    for did, entry in _decision_entries(records):
+        text = str(entry.get("decision_text") or "").strip()
+        if not did or not text:
+            continue
+        at = int(entry.get("at") or 0)
+        for key in _decision_alias_keys(text):
+            known = out.get(key)
+            if known is None or at < known["at"]:
+                out[key] = {"id": did, "at": at, "text": text}
+    return out
+
+
+def _decision_alias_keys(text: str) -> list:
+    """Ключи темы решения: номер вопроса (если есть) и сама тема."""
+    keys: list = []
+    qid = decision_qid(text)
+    if qid:
+        keys.append("q:" + qid)
+    topic = "t:" + decision_topic(text)
+    if topic != "t:" and topic not in keys:
+        keys.append(topic)
+    return keys
+
+
+def decision_match(decision, records, root: str = ""):
+    """``(id, запись)`` человека для решения: по id, иначе по ТЕМЕ (W32-регресс).
+
+    Прежние id не переписываются: найденная по теме запись возвращает свой id, и
+    решение читается под ним — метки в ленте и ``decisions.json`` остаются созвучны.
+    ``root`` ограничивает поиск одним запросом (в реестре комнаты записи всех задач).
+    """
+    if not isinstance(decision, dict):
+        return None
+    did = _local_decision_id(decision.get("id"))
+    entries = _decision_entries(_records_of(records, root))
+    for known_id, entry in entries:
+        if did and known_id == did:
+            return known_id, entry
+    text = str(decision.get("text") or "").strip()
+    if not text:
+        return None
+    qid = str(decision.get("q_id") or "").strip()
+    # таблица «тема → первый известный id»: точная тема находится без сравнения текстов
+    aliases = decision_aliases(_records_of(records, root))
+    for key in _decision_alias_keys(text):
+        known = aliases.get(key)
+        if not known:
+            continue
+        for known_id, entry in entries:
+            if known_id == known["id"]:
+                return known_id, entry
+    best = None
+    for known_id, entry in entries:
+        other = str(entry.get("decision_text") or "").strip()
+        if not other or not same_decision(other, text, qid):
+            continue
+        at = int(entry.get("at") or 0)
+        decided = str(entry.get("outcome") or entry.get("action") or "")
+        rank = (0 if decided else 1, at, known_id)
+        if best is None or rank < best[0]:
+            best = (rank, known_id, entry)
+    return (best[1], best[2]) if best else None
+
+
+def _records_of(records, root: str = ""):
+    """Записи ответов: словарь одного запроса или список записей комнаты (с фильтром)."""
+    if not root or isinstance(records, dict):
+        return records
+    return [rec for rec in records or []
+            if isinstance(rec, dict) and str(rec.get("root_id") or "") == root]
+
+
+#: Вес статуса при выборе представителя темы: слово человека важнее «предложено».
+_DECISION_RANK = {"accepted": 0, "rejected": 1, "dismissed": 2, "superseded": 3}
+
+
+def _decision_rank(item: dict) -> tuple:
+    status = str((item or {}).get("status") or "proposed")
+    return (_DECISION_RANK.get(status, 9), int((item or {}).get("answered_at")
+                                               or (item or {}).get("at") or 0),
+            str((item or {}).get("id") or ""))
+
+
+def _same_theme(first: dict, second: dict) -> bool:
+    """Одна ли это тема: номер вопроса, точная тема или сходство при решённом соседе."""
+    left_q = str(first.get("q_id") or "").strip()
+    right_q = str(second.get("q_id") or "").strip()
+    if left_q and right_q:
+        return left_q == right_q
+    left = decision_topic(first.get("text") or "")
+    right = decision_topic(second.get("text") or "")
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    decided = (str(first.get("status")) in _DECISION_RANK
+               or str(second.get("status")) in _DECISION_RANK)
+    if not decided:
+        return False
+    if not decision_compatible(first.get("text") or "", second.get("text") or ""):
+        return False                       # разные числа/даты/отрицание — разные решения
+    if decision_similarity(first.get("text") or "", second.get("text") or "") >= DECISION_SIMILARITY:
+        return True
+    # перестановка слов той же темы («… 8.3a …» / «… (8.3a) …») — та же тема
+    return sorted(left.split()) == sorted(right.split())
+
+
+def collapse_decisions(items) -> list:
+    """Одна тема — одно решение со статусом человека (W32-регресс, Д57 §2).
+
+    Копии остаются в списке (история видна), но получают ``status="superseded"``,
+    ``echo=True`` и ``echo_of`` — не ждут слова, не считаются в счётчиках, кнопок не
+    рисуют. Представитель темы — решённое человеком решение (принято → отклонено →
+    снято → устарело → предложено).
+    """
+    rows = [item for item in items or [] if isinstance(item, dict)]
+    groups: list = []
+    for item in rows:
+        for group in groups:
+            if _same_theme(group[0], item):
+                group.append(item)
+                break
+        else:
+            groups.append([item])
+    out: list = []
+    for group in groups:
+        if len(group) == 1:
+            out.append(group[0])
+            continue
+        winner = min(group, key=_decision_rank)
+        out.append(winner)
+        for item in group:
+            if item is winner:
+                continue
+            copy = dict(item)
+            copy["status"] = "superseded"
+            copy["echo"] = True
+            copy["echo_of"] = str(winner.get("id") or "")
+            copy["superseded"] = {"by": str(winner.get("id") or ""),
+                                  "at": winner.get("answered_at") or winner.get("at"),
+                                  "why": "тема уже решена"}
+            copy = apply_decision(copy, None, copy.get("reaction"))
+            out.append(copy)
+    return out
+
+
+def reconcile_decisions(decisions, records, reaction_for=None) -> list:
+    """Прочитать решения с обратной совместимостью id (W32-регресс).
+
+    1. Запись человека ищется по СТАРОМУ id, а если её там нет — по ТЕМЕ; решение
+       читается под прежним id записи (прежние id не меняются, поле ``id_theme``
+       хранит новое имя темы).
+    2. Статус из записи накладывается до склейки, поэтому «Принять» не теряется.
+    3. Копии одной темы склеиваются: представитель — решение со словом человека.
+    """
+    out: list = []
+    taken: set = set()
+    for item in decisions or []:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        match = decision_match(row, records)
+        entry = match[1] if match else None
+        if match and match[0] and match[0] != _local_decision_id(row.get("id")) \
+                and match[0] not in taken:
+            row.setdefault("id_theme", str(row.get("id") or ""))
+            row["id"] = match[0]
+        if str(row.get("id") or "") in taken:
+            # двоих на один прежний id не сажаем: копия живёт под своим именем темы
+            row.setdefault("id_theme", str(row.get("id") or ""))
+            row["id"] = str(row.get("id_theme") or row.get("id") or "")
+        taken.add(str(row.get("id") or ""))
+        reaction = reaction_for(row) if callable(reaction_for) else None
+        out.append(apply_decision(row, entry, reaction))
+    return collapse_decisions(out)
+
+
+
+
 def decision_index(records) -> dict:
     """Реестр ответов комнаты → ``{d_id: запись решения}`` (для бэклога и детали)."""
     out: dict = {}
@@ -1580,7 +1811,13 @@ def decision_index(records) -> dict:
 
 
 def decision_record_for(decision, records) -> dict | None:
-    """Запись решения из реестра ответов (по id, с учётом префикса карточки)."""
+    """Запись решения из реестра ответов (по id, с учётом префикса карточки).
+
+    W32-A1 (Д33/Д44): если ответа на само решение нет, но связанный ВОПРОС
+    (`q_id` решения) уже отвечен — решение считается принятым «ответом на вопрос».
+    Так эхо из свода не возвращается на второе «Принять»: «да, сделайте так» уже
+    стало решением.
+    """
     if not isinstance(records, dict) or not isinstance(decision, dict):
         return None
     did = _local_decision_id(decision.get("id"))
@@ -1596,6 +1833,25 @@ def decision_record_for(decision, records) -> dict | None:
         if isinstance(value, dict) and str(value.get("kind")) == "decision" \
                 and _local_decision_id(value.get("decision_id") or key) == did:
             return value
+    # --- W32-регресс: запись человека под ПРЕЖНИМ id — ищем по ТЕМЕ ------------
+    text = str(decision.get("text") or "").strip()
+    if text:
+        qid = str(decision.get("q_id") or "").strip()
+        for known_id, value in _decision_entries(records):
+            other = str(value.get("decision_text") or "").strip()
+            if other and same_decision(other, text, qid):
+                return value
+    # --- эхо: ответ на вопрос закрывает связанное решение (Д33/Д44) -------------
+    if str(decision.get("status") or "") in ("proposed", "discuss"):
+        qid = str(decision.get("q_id") or "").strip()
+        answer = records.get(qid) if qid else None
+        if isinstance(answer, dict) and answer.get("answered") \
+                and str(answer.get("kind") or "") != "decision":
+            return {"kind": "decision", "decision_id": did, "action": "accept",
+                    "outcome": "accepted", "via": "question", "question_id": qid,
+                    "text": "ответом на вопрос", "user_text": None,
+                    "at": int(answer.get("at") or 0) or None, "answered": True, "status": "sent",
+                    "decision_status_at_answer": str(decision.get("status") or "proposed")}
     return None
 
 
@@ -1713,6 +1969,19 @@ def apply_decision(decision: dict, record=None, reaction=None, now: int | None =
             for key in ("dismiss", "restore")
         ],
     })
+    # W32-A1 (Д33/Д44): ответ на связанный вопрос — решение уже принято, второго
+    # «Принять» не требуется; копия темы (эхо) — не «предложено», а история.
+    if rec.get("via") == "question":
+        d.update({"status_label": "принято вами — ответом на вопрос",
+                  "status_hint": "Вы ответили на этот вопрос — отдельно принимать решение "
+                                 "не нужно.",
+                  "status_source": "question", "echo": True,
+                  "closed_by_question": str(rec.get("question_id") or "") or None})
+    elif d.get("echo"):
+        d.update({"status_label": "это копия — тема уже решена",
+                  "status_hint": "Такая тема уже решена вами: копия не ждёт ответа и не "
+                                 "считается в счётчиках, оставлена для истории.",
+                  "echo_of": d.get("echo_of") or (d.get("superseded") or {}).get("by")})
     return d
 
 
@@ -2136,13 +2405,80 @@ def _scoped_decision(records, root: str, did: str) -> dict | None:
     return None
 
 
-def backlog_overlay(view: dict, records) -> dict:
-    """Наложить реестр ответов на бэклог комнаты (B7-1, B7-2, B7-3).
+def _task_state_closed(state) -> bool:
+    """Задача закрыта для «От вас нужно»: принята (заморожена) или в архиве (Д58)."""
+    if not isinstance(state, dict):
+        return False
+    if state.get("accepted"):
+        return True
+    return str(state.get("status") or "").strip().lower() == "archived"
+
+
+def _decision_theme(item: dict) -> str:
+    """Ключ темы решения для склейки дублей на вкладке (Д58)."""
+    qid = str(item.get("q_id") or "").strip()
+    if qid:
+        return "q:" + qid
+    return "t:" + decision_topic(item.get("text") or "")
+
+
+def _decision_decided(item: dict) -> bool:
+    """Решение уже не ждёт слова человека (принято/отклонено/снято/устарело)."""
+    return str(item.get("status") or "") in ("done", "dismissed")
+
+
+def _mark_decision_echo(item: dict, winner: dict) -> None:
+    """Пометить пункт копией темы: не ждёт ответа, остаётся для истории (Д58)."""
+    item["status"] = "dismissed"
+    item["echo"] = True
+    item["echo_of"] = str(winner.get("id") or "")
+    item["decision_status"] = "superseded"
+    item["status_label"] = "это копия — тема уже решена"
+    item["needs_answer"] = False
+
+
+def _resolve_leftover_status(left: dict, item: dict, kind: str, root: str, records,
+                             by_id: dict, by_text: dict, decisions: dict) -> None:
+    """Статус хвоста закрытой задачи — из записи человека, а не сырой «open» (W32-регресс).
+
+    Хвост не ждёт ответа (задача закрыта), но пометка «решено/снято» обязана совпадать
+    с пунктом: иначе уже принятое в «из закрытых задач» читалось бы как незакрытое.
+    """
+    if kind == "decision":
+        did = _local_decision_id(str(item.get("id") or "").partition(":")[2] or item.get("id"))
+        entry = _scoped_decision(records, root, did) or decisions.get(did)
+        if not isinstance(entry, dict):
+            match = decision_match(item, records, root)
+            entry = match[1] if match else None
+        if isinstance(entry, dict):
+            status = apply_decision(item, entry, None).get("status")
+            left["decision_status"] = status
+            if status in ("dismissed", "superseded"):
+                left["status"] = "dismissed"
+            elif status in ("accepted", "rejected"):
+                left["status"] = "done"
+        return
+    if kind in ("open_question", "future_question"):
+        _root, _sep, qid = str(item.get("id") or "").partition(":")
+        entry = by_id.get((root, qid)) or by_text.get(text_key(item.get("text")))
+        state = question_state(entry)
+        if state.get("state") == "dismissed":
+            left["status"] = "dismissed"
+        elif state.get("answered"):
+            left["status"] = "done"
+
+
+def backlog_overlay(view: dict, records, states: dict | None = None) -> dict:
+    """Наложить реестр ответов и состояние задач на бэклог комнаты (B7, W32-A1 §4).
 
     * статус вопроса — только из реестра: ответ есть → ``done`` («отвечен»),
       просьба пояснить → ``open`` + «ждёт пояснения», иначе ``open``;
     * вопросы-близнецы схлопываются в один элемент (``aliases``), счётчики — по уникальным;
-    * служебные вопросы (раунды критика) не показываются вовсе.
+    * служебные вопросы (раунды критика) не показываются вовсе;
+    * **Д58 — источник правды состояние задачи**: пункты принятых/замороженных и
+      архивных задач в «От вас нужно» не попадают, они уходят в
+      ``closed_leftovers = {count, items}`` («из закрытых задач: N · закрыть как
+      неактуальные»); дубли решений по теме склеиваются, копия не считается.
 
     Данные на диске не меняются: это чтение, миграция без перезаписи.
     """
@@ -2151,19 +2487,53 @@ def backlog_overlay(view: dict, records) -> dict:
     items = [item for item in view.get("items") or [] if isinstance(item, dict)]
     by_id, by_text = _records_index(records)
     decisions = decision_index(records)
+    states = states if isinstance(states, dict) else {}
+    closed_roots = {str(root) for root, state in states.items() if _task_state_closed(state)}
+    leftovers: list = []
     merged: dict = {}
+    decision_slots: dict = {}
     hidden = []
     out: list = []
     for raw in items:
         item = dict(raw)
         kind = str(item.get("kind") or "")
+        source_request = str(item.get("source_request") or "")
+        if source_request and source_request in closed_roots:
+            # W32-A1 §4 (Д58): хвост закрытой задачи — отдельной строкой, не в «ждёт вас»
+            left = {"id": item.get("id"), "kind": kind, "text": item.get("text"),
+                    "status": item.get("status"), "source_request": source_request,
+                    "source_title": item.get("source_title"),
+                    "created_at": item.get("created_at")}
+            # W32-регресс: статус хвоста — тот же, что у пункта (запись человека по
+            # прежнему id или по теме), иначе «решённое» в хвосте читалось как «open».
+            try:
+                _resolve_leftover_status(left, item, kind, source_request, records,
+                                         by_id, by_text, decisions)
+            except Exception:               # noqa: BLE001 - подпись хвоста вторична
+                pass
+            leftovers.append(left)
+            continue
         if kind == "decision":
             # W19-D2 (B-20): принятое/отклонённое решение сразу уходит из «От вас нужно»
             # и из счётчиков — по данным реестра ответов, без перезаписи данных.
             # W20-D1 (B-37): снятое и устаревшее — тоже (статус `dismissed`).
             did = _local_decision_id(str(item.get("id") or "").partition(":")[2] or item.get("id"))
             root_id = str(item.get("id") or "").partition(":")[0]
+            # W32-A1 (Д57): дописка «— принято/снято/отклонено» в старых записях файла
+            # комнаты — это статус, а не «предложено». Иначе хвост «… — принято» снова
+            # висел бы в «ждёт вас» до ответа на кнопку.
+            implied = decision_status_from_text(item.get("text") or "")
+            if implied and str(item.get("status") or "open") in ("open", ""):
+                if implied == "accepted":
+                    item["status"], item["decision_status"] = "done", "accepted"
+                elif implied in ("dismissed", "rejected"):
+                    item["status"], item["decision_status"] = "dismissed", implied
+                item["needs_answer"] = False
             entry = _scoped_decision(records, root_id, did) or decisions.get(did)
+            if not isinstance(entry, dict):
+                # W32-регресс: запись человека под ПРЕЖНИМ id — ищем по теме
+                match = decision_match(item, records, root_id)
+                entry = match[1] if match else None
             if isinstance(entry, dict):
                 view_item = apply_decision(item, entry, None)
                 item["decision_status"] = view_item["status"]
@@ -2185,6 +2555,38 @@ def backlog_overlay(view: dict, records) -> dict:
             elif item.get("status") not in ("asked", "dismissed") \
                     and str(item.get("decision_status") or "") in ("dismissed", "superseded"):
                 item["status"] = "dismissed"
+            else:
+                # W32-A1 (Д33/Д44): ответ на связанный вопрос закрывает эхо и здесь
+                qid = str(item.get("q_id") or "")
+                answer = by_id.get((root_id, qid)) if qid else None
+                if isinstance(answer, dict) and answer.get("answered") \
+                        and item.get("status") not in ("asked", "dismissed"):
+                    item["status"] = "done"
+                    item["decision_status"] = "accepted"
+                    item["status_label"] = "принято вами — ответом на вопрос"
+                    item["needs_answer"] = False
+            # Д58: дубли решений по теме склеиваем — вторая копия не считается
+            theme = _decision_theme(item)
+            slot = decision_slots.get(theme)
+            if slot is not None:
+                base = out[slot]
+                if _decision_decided(item) and not _decision_decided(base):
+                    _mark_decision_echo(base, item)          # решённая копия важнее
+                    item.setdefault("aliases", [])
+                    if base.get("id") and base["id"] not in item["aliases"]:
+                        item["aliases"].append(base["id"])
+                    out[slot] = item
+                    decision_slots[theme] = slot
+                    continue
+                else:
+                    _mark_decision_echo(item, base)
+                    if item.get("id") and item["id"] != base.get("id") \
+                            and item["id"] not in (base.get("aliases") or []):
+                        base.setdefault("aliases", []).append(item["id"])
+                    continue
+            else:
+                item.setdefault("aliases", [])
+                decision_slots[theme] = len(out)
             out.append(item)
             continue
         if kind in ("open_question", "future_question"):
@@ -2252,6 +2654,8 @@ def backlog_overlay(view: dict, records) -> dict:
     result["items"] = out
     result["counts"] = counts
     result["sections"] = sections
+    # W32-A1 §4 (Д58): хвосты закрытых задач — отдельным полем, одной строкой в клиенте
+    result["closed_leftovers"] = {"count": len(leftovers), "items": leftovers}
     if hidden:
         result["hidden_service"] = hidden
     return result
@@ -2316,6 +2720,8 @@ __all__ = ["ANSWER_MARK", "EXPLAIN_MARK", "REACTION_MARK", "REMIND_MARK", "STATE
            "decision_id_of", "decision_kind_of", "decision_action_of", "decision_comment",
            "decision_reaction_comment", "decision_reactions_from_thread", "decision_index",
            "decision_record_for", "apply_decision", "decision_summary",
+           # W32-регресс: старые id записей человека и склейка эха по теме
+           "decision_aliases", "decision_match", "collapse_decisions", "reconcile_decisions",
            # W20-D1 (B-37): снятое/устаревшее решение, отзыв и версии свода
            "DECISION_STATUSES", "DECISION_CLOSED", "DECISION_MUTED",
            "decision_versions", "superseded_decisions", "retired_decisions", "apply_superseded",

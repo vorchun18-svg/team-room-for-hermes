@@ -94,10 +94,17 @@ class EngineWriteTest(unittest.TestCase):
         root_id = res["root_id"]
         self.assertRegex(root_id, r"^t_[0-9a-f]{8}$")
         self.assertIn(res["warning"], (None, {"code": "dispatcher_down",
-                                              "message": "Запрос создан, но диспетчер не запущен — работа не начнётся сама."}))
+                                              "message": "Задача создана, но диспетчер не запущен — работа не начнётся сама."}))
         row = self._row(root_id)
         self.assertIsNotNone(row)
-        self.assertEqual(row["status"], "triage")
+        # W32-A2 (Д34): корень комнаты идёт СРАЗУ руководителю (без `triage`), чтобы
+        # авто-декомпозер Hermes не разбирал его и не создавал ветки без «да» человека.
+        # Если профиля руководителя нет в ростере песочницы — прежний путь (`triage`).
+        if row["assignee"]:
+            self.assertEqual(row["assignee"], "team-director")
+            self.assertNotEqual(row["status"], "triage")
+        else:
+            self.assertEqual(row["status"], "triage")
         self.assertEqual(row["tenant"], "room:sbx")
         self.assertEqual(row["created_by"], "Комната команды")
         self.assertEqual(row["idempotency_key"], "wb-20261028-0001")
@@ -107,7 +114,9 @@ class EngineWriteTest(unittest.TestCase):
         expected = contract.build_request_body(ROOM, REQUEST, "wb-20261028-0001", self.cfg)
         # WAVE 8, Блок D: create_request дописывает в тело блок «КОНТЕКСТ КОМНАТЫ»
         expected = ew.with_context_pack(self.cfg, ROOM, expected)
-        # W13-A: и блок «МОДЕЛИ ИСПОЛНИТЕЛЕЙ» — чтобы руководитель создавал карточки с флагами
+        # W32-A2 (Д34): правила руководителю дописаны ПОСЛЕ контекста комнаты…
+        expected = expected.rstrip() + "\n\n" + ew.ROOT_LEADER_RULES
+        # W13-A: …и блок «МОДЕЛИ ИСПОЛНИТЕЛЕЙ» — чтобы руководитель создавал карточки с флагами
         expected = ew._with_models_block(self.cfg, ROOM, expected)
         self.assertEqual(body, expected.replace("\r\n", "\n"))
         self.assertIn("МОДЕЛИ ИСПОЛНИТЕЛЕЙ", body)
@@ -259,6 +268,9 @@ class EngineWriteTest(unittest.TestCase):
 
     def test_15_answer_on_unblocked_card_keeps_comment(self):
         root = self._create("wb-20261028-0006")["root_id"]
+        # W32-A2 (Д34): корень с руководителем создаётся в `ready`/`todo`, а не в `triage`;
+        # ответ по незаблокированной карточке статус НЕ меняет — проверяем неизменность.
+        before_status = self._row(root)["status"]
         res = ew.act(self.cfg, "team", root, "answer", task_id=root, text="Ответ без блокировки")
         self.assertTrue(res["ok"])
         self.assertEqual(res["unblocked"], [])
@@ -266,7 +278,8 @@ class EngineWriteTest(unittest.TestCase):
         comment = self.sb.one("SELECT body FROM task_comments WHERE task_id=? AND author='mikhail'",
                               (root,))
         self.assertEqual(comment["body"], "Ответ без блокировки")
-        self.assertEqual(self._row(root)["status"], "triage")
+        self.assertEqual(self._row(root)["status"], before_status,
+                         "ответ по незаблокированной карточке статус не меняет")
 
     def test_16_rework_returns_blocked_card_to_work(self):
         root = self.sb.state("failed")["root_id"]

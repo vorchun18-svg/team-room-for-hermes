@@ -408,9 +408,14 @@ def run(port: int, shots: Path) -> tuple[Check, dict]:
             else:
                 grid = info.get("grid") or {}
                 aside = info.get("aside") or {}
-                c.ok(f"{width} px: вопросы ушли под основной блок (одна колонка)",
-                     abs(aside.get("w", 0) - grid.get("w", 0)) <= 2,
-                     (aside.get("w"), grid.get("w")), "равные ширины")
+                # W25-L1/Д41: на виде < 900 «От вас нужно» — нижний лист
+                # (по ширине вида), а не колонка сетки; сетка уже полей.
+                c.ok(f"{width} px: вопросы ушли под основной блок (лист на всю ширину)",
+                     aside.get("w", 0) >= grid.get("w", 0)
+                     and aside.get("t", 0) >= grid.get("t", 0)
+                     and aside.get("w", 0) <= width,
+                     (aside.get("w"), grid.get("w"), aside.get("t"), grid.get("t")),
+                     "ширина листа ≥ сетки, лист ниже")
             c.ok(f"{width} px: нет горизонтального скролла",
                  info["doc"]["sw"] <= info["doc"]["cw"] + 1, info["doc"], "sw ≤ cw")
         report["layout"]["narrow"] = narrow

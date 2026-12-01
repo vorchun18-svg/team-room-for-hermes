@@ -181,6 +181,11 @@ class PartRecorder {
   static reset() { PartRecorder.all = []; }
   static isTypeSupported(type) { return String(type) === 'audio/webm;codecs=opus'; }
   start(ms) { this.state = 'recording'; this.timeslice = ms; }
+  /** Выдать кусок прямо сейчас (проверка «сохранить на скрытии страницы»). */
+  emit() {
+    const chunk = new Blob([new Uint8Array([1, 2, 3, 4])], { type: this.mimeType });
+    if (this.ondataavailable) this.ondataavailable({ data: chunk });
+  }
   stop() {
     if (this.state === 'inactive') return;
     this.state = 'inactive';
@@ -325,6 +330,66 @@ function makeMic(el, opts) {
 
 /* ────────────────────────────────────────────── лимит из настроек Hermes */
 
+/* ───────────────────────────── части по 20 с и сохранение при скрытии */
+
+test('часть записи по умолчанию — 20 секунд, а не две минуты (дефект 48)', () => {
+  assert.equal(DEFAULT_PART_MS, 20000, 'части короткие: обрыв уносит не больше 20 с');
+  // Сервер прислал только лимит — длина части остаётся нашей (20 с).
+  const next = settingsFromStatus({ max_recording_s: 600 });
+  assert.equal(next.partMs, DEFAULT_PART_MS);
+  // Сервер прислал свою — берём её (она не бывает короче 10 с).
+  assert.equal(settingsFromStatus({ max_recording_s: 600, part_seconds: 25 }).partMs, 25000);
+});
+
+test('скрытие страницы сохраняет текущий кусок и не прерывает запись', async () => {
+  const { d, host } = setupDom();
+  const windowEvents = installWindowEvents();
+  installLocalStorage();
+  const net = installNetwork();
+  installMic();
+  d.visibilityState = 'visible';
+  try {
+    const el = textarea(d, '');
+    host.appendChild(el);
+    const btn = makeMic(el, { partMs: 60000 });
+    click(btn);
+    await tick(40);
+    assert.equal(btn.getAttribute('data-state'), 'recording');
+    assert.equal(net.calls.filter((c) => c.method === 'PUT').length, 0, 'часть ещё не закрыта');
+    // Браузер отдаёт куски каждую секунду — до скрытия страницы уже есть что сохранить.
+    PartRecorder.all[PartRecorder.all.length - 1].emit();
+
+    // Свернули окно / ушли на другой экран: текущий кусок уходит на сервер.
+    d.visibilityState = 'hidden';
+    d.dispatch('visibilitychange');
+    await tick(40);
+    const parts = net.calls.filter((c) => c.method === 'PUT' && /\/parts\/\d+$/.test(c.url));
+    const beacons = (globalThis.__beacons || []).filter((b) => /\/parts\/\d+$/.test(b.url));
+    assert.equal(parts.length + beacons.length, 1,
+      'кусок сохранён маячком/запросом: ' + (parts.length + beacons.length));
+    const saved = parts.length ? parts[0] : beacons[0];
+    assert.equal(saved.url.split('/').pop(), '1', 'номер части — та, что пишется');
+    const pending = listPending();
+    assert.equal(pending.length, 1, 'запись видна в списке незаконченных');
+    assert.equal(pending[0].parts, 1);
+    assert.equal(btn.getAttribute('data-state'), 'recording', 'запись продолжается');
+
+    // Вернулись и нажали «Стоп»: та же часть перезаписывается целиком, без дубля.
+    d.visibilityState = 'visible';
+    click(btn);
+    await tick(120);
+    const after = net.calls.filter((c) => c.method === 'PUT' && /\/parts\/\d+$/.test(c.url));
+    assert.equal(after.length, 1, 'полная часть ушла тем же номером');
+    assert.equal(after[0].url.split('/').pop(), '1');
+    assert.equal(btn.mic.parts().length, 1, 'одна часть, а не две');
+    btn.mic.cancel();
+    btn.mic.destroy();
+  } finally {
+    windowEvents.dispatch('pagehide');
+    teardown();
+  }
+});
+
 test('лимит записи берётся из настроек Hermes, а не из своей константы', () => {
   const next = settingsFromStatus({ max_recording_s: 900, part_seconds: 90,
                                     max_recording_source: 'hermes',
@@ -420,7 +485,10 @@ test('длинная запись режется на части: каждая �
     await tick(420);                              // ~3 части записи
     const during = btn.mic.parts();
     assert.ok(during.length >= 2, 'запись разрезана на части: ' + during.length);
-    assert.equal(el.value, 'Проверь ', 'во время записи текст в поле не лезет');
+    // Дефект 46: закрытые части распознаются ПО ХОДУ записи — текст уже в поле.
+    assert.ok(el.value.length > 'Проверь '.length,
+      'части распознаны во время записи: ' + JSON.stringify(el.value));
+    assert.ok(btn.mic.progress() !== undefined, 'прогресс распознавания виден');
 
     const puts = net.calls.filter((c) => c.method === 'PUT'
       && /\/api\/stt\/recordings\/[^/]+\/parts\/\d+$/.test(c.url));
@@ -569,7 +637,8 @@ test('незаконченную запись можно распознать п
     await tick(200);
 
     assert.equal(el.value, 'первая половина вторая половина', el.value);
-    assert.equal(net.calls.filter((c) => c.method === 'GET').length, 2, 'части взяты с сервера');
+    const gotParts = net.calls.filter((c) => c.method === 'GET' && /\/parts\/\d+$/.test(c.url));
+    assert.equal(gotParts.length, 2, 'части взяты с сервера');
     assert.deepEqual(listPending(), [], 'запись больше не висит в списке');
     btn.mic.destroy();
   } finally {
@@ -603,7 +672,7 @@ test('части пишутся и в IndexedDB-хранилище (локаль
   }
 });
 
-test('отмена (Esc) — единственный случай, когда запись убирается совсем', async () => {
+test('отмена (Esc дважды) — единственный случай, когда запись убирается совсем', async () => {
   const { d, host } = setupDom();
   const windowEvents = installWindowEvents();
   installLocalStorage();
@@ -615,6 +684,11 @@ test('отмена (Esc) — единственный случай, когда �
     const btn = makeMic(el, { partMs: 60000 });
     click(btn);
     await tick(30);
+    // Дефект 46: первый Esc — вопрос, запись жива и ничего не удалено.
+    d.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+    await tick(30);
+    assert.equal(btn.getAttribute('data-state'), 'recording');
+    assert.ok(net.calls.filter((c) => c.method === 'DELETE').length === 0, 'ничего не удалили');
     d.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
     await tick(30);
     assert.equal(btn.getAttribute('data-state'), 'idle');

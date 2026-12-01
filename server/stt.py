@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import threading
 import time
@@ -39,10 +40,15 @@ except ImportError:  # pragma: no cover
 MAX_AUDIO = 64 * 1024 * 1024        # лимит тела POST /api/stt/transcribe
 MAX_PART_BYTES = 64 * 1024 * 1024   # лимит тела одной части длинной записи
 MAX_RECORDING_BYTES = 256 * 1024 * 1024   # суммарный размер одной записи
-MAX_PARTS = 64                      # частей в одной записи (2 мин × 64 = 2 ч)
+MAX_PARTS = 64                      # частей в одной записи (20 с × 64 ≈ 21 мин)
 MIN_RECORD_SECONDS = 600            # меньше 10 минут лимит записи не опускаем
 DEFAULT_RECORD_SECONDS = 600        # запасной лимит, если в Hermes значения нет
-DEFAULT_PART_SECONDS = 120          # длина части длинной записи (2 минуты)
+# Длина части — 20 с: обрыв страницы уносит не больше двадцати секунд речи.
+DEFAULT_PART_SECONDS = 20
+# Запасная оценка скорости записи: браузер пишет opus ≈ 129 кбит/с (16,1 КБ/с).
+# Прежняя константа 3000 байт/с давала 302 с вместо 56,3 с — запись казалась в
+# шесть раз длиннее, чем была (дефект 54).
+OPUS_BYTES_PER_SEC = 16100.0
 RECORDING_TTL_HOURS = 72            # сколько храним аудио незавершённых записей
 MAX_RECORDINGS = 30                 # сколько записей держим одновременно
 MAX_TERMS = 300                     # терминов в словаре
@@ -585,12 +591,191 @@ def learn(cfg, raw: str, final: str, *, apply: bool = False) -> dict:
     return {"suggestions": suggestions, "saved": saved}
 
 
-# --- клиент постоянного процесса -----------------------------------------
-def _estimate_duration(size: int, suffix: str) -> float:
-    """Оценка длительности по размеру: wav — из байтов, иначе ~3 КБ/с (opus 24k)."""
+# --- длительность по кадрам Opus -----------------------------------------
+# WebM/Opus: длительность считается по кадрам, а не по размеру файла. Размер
+# зависит от битрейта (браузер пишет ≈129 кбит/с), поэтому «размер / 3000»
+# ошибался в шесть раз: 908 115 байт — это 56,3 с, а не 302 с (дефект 54).
+_EBML_SEGMENT = 0x18538067
+_EBML_INFO = 0x1549A966
+_EBML_TIMECODESCALE = 0x2AD7B1
+_EBML_DURATION = 0x4489
+_EBML_CLUSTER = 0x1F43B675
+_EBML_TIMECODE = 0xE7
+_EBML_SIMPLEBLOCK = 0xA3
+_EBML_BLOCKGROUP = 0xA0
+_EBML_BLOCK = 0xA1
+
+
+def _vint(data: bytes, pos: int, keep_marker: bool = False):
+    """Прочитать EBML-число (id или размер) с позиции: (значение, новая позиция)."""
+    if pos < 0 or pos >= len(data):
+        return None, pos
+    first = data[pos]
+    if first == 0:
+        return None, pos
+    length = 1
+    mask = 0x80
+    while length <= 8 and not (first & mask):
+        mask >>= 1
+        length += 1
+    if length > 8:
+        return None, pos
+    value = first if keep_marker else (first & (mask - 1))
+    for step in range(1, length):
+        if pos + step >= len(data):
+            return None, pos
+        value = (value << 8) | data[pos + step]
+    return value, pos + length
+
+
+def _ebml_children(data: bytes, start: int, end: int):
+    """Дети EBML-контейнера: (id, начало, конец). Неизвестный размер — до конца."""
+    pos = max(0, int(start))
+    limit = min(len(data), int(end))
+    while pos < limit:
+        elem_id, after_id = _vint(data, pos, keep_marker=True)
+        if elem_id is None:
+            return
+        size, after_size = _vint(data, after_id)
+        if size is None:
+            return
+        width = after_size - after_id
+        known = width > 0 and size != (1 << (7 * width)) - 1
+        body = after_size
+        body_end = min(body + size, limit) if known else limit
+        if body > limit:
+            return
+        yield elem_id, body, body_end
+        if not known:
+            return
+        pos = body_end
+
+
+def _opus_frame_ms(toc: int, data: bytes, pos: int, end: int):
+    """Длительность одного Opus-пакета по TOC-байту (RFC 6716, таблица 2).
+
+    TOC = config(5 бит) | стерео(1) | код числа кадров(2). Длительность кадра
+    задаёт только config, число кадров — код: 0 — один, 1 и 2 — два, 3 — сколько
+    написано в следующем байте.
+    """
+    config = (toc >> 3) & 0x1F
+    code = toc & 0x03
+    if config < 12:
+        base = (10.0, 20.0, 40.0, 60.0)[config % 4]        # SILK NB/MB/WB
+    elif config < 16:
+        base = (10.0, 20.0)[config % 2]                    # Hybrid SWB/FB
+    else:
+        base = (2.5, 5.0, 10.0, 20.0)[config % 4]          # CELT NB/WB/SWB/FB
+    if code == 3:
+        if pos + 1 >= end:
+            return None
+        count = data[pos + 1] & 0x3F
+        return base * count if count else None
+    if code == 2 and base >= 60.0:
+        return None                                        # 60 мс × 2 недопустимо
+    return base * (2 if code else 1)
+
+
+def _webm_opus_seconds(data) -> float | None:
+    """Длительность WebM/Opus по кадрам: сумма кадров, а не последняя метка.
+
+    Части MediaRecorder приходят без заголовка и с ПЕРЕЗАПУСКОМ таймкодов
+    (каждый кусок/кластер начинает отсчёт с нуля): последняя метка тогда врёт
+    (1,02 с вместо 20 с). Поэтому длительность = сумма длительностей Opus-кадров;
+    метки кластеров и готовое поле Duration берутся только как нижняя граница.
+    ``None`` — не разобрать.
+    """
+    payload = bytes(data or b"")
+    if len(payload) < 16:
+        return None
+    end_ms = 0.0
+    frames_ms = 0.0
+    found = False
+    scale_ns = 1_000_000
+
+    def _block_frame_ms(buf: bytes, start: int, end: int):
+        """Длительность кадров одного блока Opus — без опоры на таймкод."""
+        track, pos = _vint(buf, start)
+        if track is None or pos + 3 > end:
+            return None
+        pos += 3                               # относительное время + флаги
+        if pos >= end:
+            return None
+        return _opus_frame_ms(buf[pos], buf, pos, end)
+
+    def _walk_cluster(pos_start, pos_end, own_ms=None):
+        """Кластер: свои блоки + вложенные кластеры (MediaRecorder их вкладывает)."""
+        nonlocal end_ms, frames_ms, found
+        cluster_ms = float(own_ms or 0.0)
+        for cid, cstart, cend in _ebml_children(payload, pos_start, pos_end):
+            if cid == _EBML_TIMECODE and cend - cstart <= 8:
+                cluster_ms = float(int.from_bytes(payload[cstart:cend], "big"))
+            elif cid == _EBML_SIMPLEBLOCK:
+                frame = _block_frame_ms(payload, cstart, cend)
+                if frame is None:
+                    continue
+                frames_ms += float(frame)
+                found = True
+                track, pos = _vint(payload, cstart)
+                if pos is not None and pos + 3 <= cend:
+                    rel = int.from_bytes(payload[pos:pos + 2], "big", signed=True)
+                    end_ms = max(end_ms, cluster_ms + float(rel) + float(frame))
+            elif cid == _EBML_BLOCKGROUP:
+                for bid, bstart, bend in _ebml_children(payload, cstart, cend):
+                    if bid != _EBML_BLOCK:
+                        continue
+                    frame = _block_frame_ms(payload, bstart, bend)
+                    if frame is None:
+                        continue
+                    frames_ms += float(frame)
+                    found = True
+            elif cid == _EBML_CLUSTER:
+                _walk_cluster(cstart, cend)
+
+    def walk(pos_start, pos_end):
+        nonlocal end_ms, found, scale_ns
+        for elem_id, start, end in _ebml_children(payload, pos_start, pos_end):
+            if elem_id == _EBML_SEGMENT:
+                walk(start, end)
+            elif elem_id == _EBML_INFO:
+                for info_id, info_start, info_end in _ebml_children(payload, start, end):
+                    if info_id == _EBML_TIMECODESCALE and info_end - info_start <= 8:
+                        value = int.from_bytes(payload[info_start:info_end], "big")
+                        if value > 0:
+                            scale_ns = value
+                    elif info_id == _EBML_DURATION and info_end - info_start in (4, 8):
+                        # Готовое поле длительности (если браузер его дописал).
+                        raw = payload[info_start:info_end]
+                        declared = struct.unpack(">f" if len(raw) == 4 else ">d", raw)[0]
+                        if declared > 0:
+                            declared_s = declared * scale_ns / 1_000_000_000.0
+                            if declared_s > end_ms / 1000.0:
+                                end_ms = declared_s * 1000.0
+                                found = True
+            elif elem_id == _EBML_CLUSTER:
+                _walk_cluster(start, end)
+
+    walk(0, len(payload))
+    # Метки — в тиках TimecodeScale; кадры Opus — уже в миллисекундах.
+    total_ms = max(end_ms * (scale_ns / 1_000_000.0), frames_ms)
+    if not found or total_ms <= 0:
+        return None
+    return round(total_ms / 1000.0, 3)
+
+
+def _duration_detail(size: int, suffix: str, data=None) -> tuple[float, str]:
+    """Длительность и её источник: кадры Opus, байты wav или скорость записи."""
     if suffix == ".wav":
-        return max(0.0, size / (16000 * 2.0))
-    return max(0.0, size / 3000.0)
+        return max(0.0, size / (16000 * 2.0)), "wav"
+    exact = _webm_opus_seconds(data) if data else None
+    if exact:
+        return exact, "frames"
+    return max(0.0, float(size) / OPUS_BYTES_PER_SEC), "rate"
+
+
+def _estimate_duration(size: int, suffix: str, data=None) -> float:
+    """Длительность записи: кадры для webm/opus, байты для wav, иначе скорость."""
+    return _duration_detail(size, suffix, data)[0]
 
 
 def _timeout_for(size: int, suffix: str, cold: bool = False) -> float:
@@ -818,6 +1003,45 @@ def recordings_root(cfg) -> Path:
     return Path(cfg.data_dir) / "stt-recordings"
 
 
+def recording_active_path(cfg) -> Path:
+    """``data/state/recording-active.json`` — «идёт запись» (общий файл волны 32).
+
+    Пишет только пакет E: при каждой сохранённой части записи. Сторож (пакет A3)
+    читает ``updated_at``: свежее значение (< 120 с) — сервер не перезапускать.
+    """
+    return Path(cfg.data_dir) / "state" / "recording-active.json"
+
+
+def touch_recording_active(cfg, now: float | None = None) -> float:
+    """Отметить «идёт запись»: атомарно записать время. Ошибка диска не валит запись."""
+    stamp = float(now if now is not None else time.time())
+    path = recording_active_path(cfg)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(path, json.dumps({"updated_at": int(stamp)}, ensure_ascii=False))
+    except OSError:
+        return stamp
+    return stamp
+
+
+def read_recording_active(cfg) -> dict:
+    """Свежесть отметки записи: ``{updated_at, age_s, fresh}``; нет файла — нули."""
+    try:
+        with open(recording_active_path(cfg), "r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {"updated_at": 0, "age_s": None, "fresh": False}
+    if not isinstance(data, dict):
+        return {"updated_at": 0, "age_s": None, "fresh": False}
+    try:
+        stamp = int(data.get("updated_at") or 0)
+    except (TypeError, ValueError):
+        stamp = 0
+    age = (time.time() - stamp) if stamp else None
+    return {"updated_at": stamp, "age_s": round(age, 1) if age is not None else None,
+            "fresh": bool(age is not None and age < 120.0)}
+
+
 def valid_recording_id(rid) -> bool:
     """Номер записи приходит от браузера — только буквы, цифры, дефис."""
     return bool(RECORDING_ID_RE.fullmatch(str(rid or "")))
@@ -941,6 +1165,18 @@ def save_part(cfg, rid, number, data: bytes, content_type: str = "audio/webm") -
                        {"limit": MAX_RECORDING_BYTES, "length": total + len(payload)})
     directory = recording_dir(cfg, rid)
     directory.mkdir(parents=True, exist_ok=True)
+    # P2: запоздавший короткий снимок (pagehide) не затирает полную часть с тем же номером.
+    previous_part = meta["parts"].get(str(part_no)) or {}
+    try:
+        previous_bytes = int(previous_part.get("bytes") or 0)
+    except (TypeError, ValueError):
+        previous_bytes = 0
+    if previous_bytes > len(payload):
+        return {"rid": str(rid), "part": part_no, "bytes": previous_bytes,
+                "seconds_est": previous_part.get("seconds_est") or 0,
+                "seconds_source": previous_part.get("seconds_source") or "frames",
+                "parts_total": len(meta["parts"]), "skipped": True,
+                "message": "Часть уже сохранена полнее — короткий снимок не затирает её."}
     # Прошлая часть могла быть с другим типом (webm → wav) — старый файл убираем.
     for stale in directory.glob("part-%04d.*" % part_no):
         try:
@@ -960,17 +1196,24 @@ def save_part(cfg, rid, number, data: bytes, content_type: str = "audio/webm") -
             tmp.unlink()
         except OSError:
             pass
-    seconds = round(_estimate_duration(len(payload), suffix), 2)
+    seconds, duration_source = _duration_detail(len(payload), suffix, payload)
+    seconds = round(seconds, 2)
     now = int(time.time())
     if not meta["created_at"]:
         meta["created_at"] = now
     meta["mime"] = base_type
     meta["parts"][str(part_no)] = {"n": part_no, "bytes": len(payload), "mime": base_type,
-                                   "seconds_est": seconds, "saved_at": now}
+                                   "seconds_est": seconds,
+                                   "seconds_source": duration_source,
+                                   "saved_at": now}
     _write_recording_meta(cfg, rid, meta)
+    # Общий признак «идёт запись» (контракт с сторожем, пакет A3): свежий файл
+    # (< 120 с) — сервер не перезапускать. Отсутствие файла — норма.
+    touch_recording_active(cfg)
     prune_recordings(cfg)          # диск не растёт: старше 72 ч и сверх 30 записей — вон
     return {"rid": str(rid), "part": part_no, "bytes": len(payload),
-            "seconds_est": seconds, "parts_total": len(meta["parts"])}
+            "seconds_est": seconds, "seconds_source": duration_source,
+            "parts_total": len(meta["parts"])}
 
 
 def list_parts(cfg, rid) -> list[dict]:

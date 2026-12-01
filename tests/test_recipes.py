@@ -183,7 +183,11 @@ class RecipesTest(unittest.TestCase):
         root_id = result["request_id"]
         root = self._row(root_id)
         self.assertIsNotNone(root)
-        self.assertEqual(root["status"], "triage")
+        # W32-A2 (Д34): корень комнаты создаётся сразу готовым для руководителя, минуя
+        # `triage`. Если профиль руководителя в песочнице не резолвится, остаётся прежний
+        # путь — `triage`. Оба пути законны; `working`/`done` на старте — уже нет.
+        self.assertIn(root["status"], ("ready", "triage"),
+                      "корень рецепта стартовал в состоянии %r" % root["status"])
         self.assertEqual(root["tenant"], "room:cafe")
         self.assertIn("ПЛАН ГОТОВ", root["body"])
         self.assertIn("Кофейня «Пар»", root["body"])

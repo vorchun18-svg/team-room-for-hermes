@@ -448,6 +448,12 @@ test('встречный вопрос («поясни») остаётся отк
     assert.match(txt, /Поясни, что такое порог прогона/, 'виден встречный вопрос');
     assert.match(txt, /ждёт вашего решения после пояснения/, 'вопрос НЕ закрыт');
     assert.ok(all(row, 'req-q__form').length, 'форма ответа осталась');
+    const explain = all(row, 'req-q__explain')[0];
+    assert.ok(explain, 'кнопка «Пояснить…» на месте');
+    assert.equal(explain.getAttribute('disabled') !== null, true,
+      'P2: после reload кнопка неактивна — состояние из данных сервера');
+    assert.match(text(explain), /Пояснение запрошено/);
+    assert.equal(all(row, 'req-q__explain-more').length, 0, 'второй просьбы «Пояснить ещё» нет');
     assert.match(text(host), /1 вопрос/, 'счётчик колонки считает его открытым');
   } finally {
     uninstallFakeDom();

@@ -474,10 +474,28 @@ def load_report(cfg: Cfg, path) -> dict:
     spec, read_errors = _read_spec(p)
     if read_errors:
         return {"kind": "spec", "spec": {}, "errors": read_errors, "warnings": [],
-                "path": str(p.resolve()), "title": p.parent.name}
+                "path": str(p.resolve()), "title": p.parent.name,
+                "empty": False, "reason": "файл не читается: %s" % read_errors[0]}
     normalized, errors, warnings = _validate(spec)
+    empty, reason = empty_state(normalized, p)
     return {"kind": "spec", "spec": normalized, "errors": list(errors), "warnings": list(warnings),
-            "path": str(p.resolve()), "title": (normalized or {}).get("title") or spec.get("title") or ""}
+            "path": str(p.resolve()), "title": (normalized or {}).get("title") or spec.get("title") or "",
+            "empty": empty, "reason": reason}
+
+
+def empty_state(normalized, path=None) -> tuple:
+    """(пустой ли отчёт, точная причина) — W32-D, дефект 39.
+
+    Отчёт с нулём блоков — это не «задача не найдена» и не поломка чтения:
+    файл есть, заголовок есть, рисовать нечего. Причина называется точно
+    (сколько блоков, какой файл), чтобы интерфейс мог объяснить и предложить
+    построить отчёт из данных задачи.
+    """
+    blocks = normalized.get("blocks") if isinstance(normalized, dict) else None
+    if isinstance(blocks, list) and not blocks:
+        name = path.name if path is not None else "report.json"
+        return True, ("в файле %s ноль блоков: заголовок есть, данных для показа нет" % name)
+    return False, ""
 
 
 # --- отдача HTML-отчёта ------------------------------------------------------

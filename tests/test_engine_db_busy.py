@@ -20,6 +20,17 @@ from server import app as app_mod          # noqa: E402
 from server import engine_db, engine_read, registry, watcher  # noqa: E402
 from tests.helpers import Sandbox          # noqa: E402
 
+#: Пределы «ответ не завис» считаются от бюджета ожидания БД, а НЕ подбираются на глаз.
+#: Причина (A3 волны 32): под эксклюзивной блокировкой каждый запрос к доске ждёт
+#: ровно ``engine_db.BUSY_TIMEOUT_MS`` (3 с), а ручки делают их по нескольку штук:
+#: ``/api/health`` — два (замер: 5,92–6,20 с на 10 прогонах), ``/api/rooms/<id>/requests``
+#: — три (замер: 7,81–7,90 с). Жёсткие 8/10 с давали запас 2 с и падали на загруженной
+#: машине, хотя поведение было верным. Предел = «сколько бюджетов успевает истратить
+#: ручка» + 5 с запаса на планировщик; зависание (30 с) он по-прежнему ловит.
+BUSY_S = engine_db.BUSY_TIMEOUT_MS / 1000.0
+HEALTH_LIMIT_S = 3 * BUSY_S + 5.0          # 14 с: два ожидания БД + запас
+REQUESTS_LIMIT_S = 4 * BUSY_S + 5.0        # 17 с: три ожидания БД + запас
+
 MINIMAL_SCHEMA = """
 CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, status TEXT, assignee TEXT, created_at INTEGER);
 CREATE TABLE task_runs(task_id TEXT, status TEXT, outcome TEXT, summary TEXT);
@@ -90,6 +101,19 @@ class TestBusyTimeout(unittest.TestCase):
         self.assertLessEqual(value, engine_db.BUSY_TIMEOUT_MS)
 
 
+class TestBusyTimeBounds(unittest.TestCase):
+    """Пределы «не завис» — производные от бюджета БД, а не подогнанные числа."""
+
+    def test_bounds_are_derived_from_busy_budget(self):
+        self.assertLessEqual(HEALTH_LIMIT_S, 5 * BUSY_S + 5.0)
+        self.assertLessEqual(REQUESTS_LIMIT_S, 6 * BUSY_S + 5.0)
+
+    def test_bounds_still_catch_a_hang(self):
+        # 30 с — типичный «завис» без бюджета; предел обязан быть заметно ниже.
+        self.assertLess(HEALTH_LIMIT_S, 30.0)
+        self.assertLess(REQUESTS_LIMIT_S, 30.0)
+
+
 class TestLockedBoard(unittest.TestCase):
     """Реальная эксклюзивная блокировка БД: health ≤ бюджета, API — 503."""
 
@@ -143,7 +167,9 @@ class TestLockedBoard(unittest.TestCase):
             thread.join(timeout=5)
         elapsed = time.monotonic() - started
         self.assertEqual(resp.status, 200)
-        self.assertLess(elapsed, 8.0, "health ждал блокировку БД %.1f с" % elapsed)
+        self.assertLess(elapsed, HEALTH_LIMIT_S,
+                        "health ждал блокировку БД %.1f с (предел %.1f)"
+                        % (elapsed, HEALTH_LIMIT_S))
         self.assertFalse(payload["engine"]["ok"])
         self.assertTrue(payload["engine"]["warning"])
 
@@ -169,7 +195,8 @@ class TestLockedBoard(unittest.TestCase):
         self.assertEqual(resp.status, 503, body)
         self.assertEqual(body["error"]["code"], "engine_busy")
         self.assertIn("занята", body["error"]["message"])
-        self.assertLess(elapsed, 10.0, "запрос висел %.1f с" % elapsed)
+        self.assertLess(elapsed, REQUESTS_LIMIT_S,
+                        "запрос висел %.1f с (предел %.1f)" % (elapsed, REQUESTS_LIMIT_S))
 
 
 class TestWatcherTickBudget(unittest.TestCase):

@@ -141,10 +141,11 @@ class FakeEngine:
         self.created = []
 
     def create_child_card(self, cfg, room, board, parent_id, assignee, title, body, kind,
-                          idem_key=None, routine=False):
+                          idem_key=None, routine=False, proposal=False):
         self.created.append({"room": room, "board": board, "parent": parent_id,
                              "assignee": assignee, "title": title, "body": body,
-                             "kind": kind, "idem_key": idem_key, "routine": routine})
+                             "kind": kind, "idem_key": idem_key, "routine": routine,
+                             "proposal": proposal})
         return "t_a000000%d" % len(self.created)
 
 

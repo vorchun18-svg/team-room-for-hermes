@@ -136,6 +136,21 @@
 }
 .req-side__delivered .codicon { margin-top: 2px; flex: none; opacity: .8; }
 
+/* Д58: хвосты закрытых задач — одна спокойная строка над списком.
+   В общее число «ждёт вас» не входят: это остаток файла комнаты, а не работа. */
+.backlog__leftovers {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-1) 0 var(--space-2);
+  color: var(--muted-foreground);
+}
+.backlog__leftovers .codicon { flex: none; opacity: .8; }
+.backlog__leftovers-text { white-space: nowrap; }
+.backlog__leftovers-dot { opacity: .6; }
+.backlog__leftovers-btn { height: auto; padding: 2px 8px; }
+
 /* На узком экране подписи у иконок убираем, подсказки остаются в title. */
 @media (max-width: 1100px) {
   .backlog__ics-text,

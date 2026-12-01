@@ -1,0 +1,298 @@
+/**
+ * task-map.css — блок «Карта задачи» (W32-D, дефект 39).
+ *
+ * Только токены темы (`--ui-*`), поэтому светлая и тёмная темы работают без
+ * отдельных правил. Схема — SVG на всю ширину блока; в узком окне и в режиме
+ * «список» схема уступает место строкам (см. view-task-map).
+ */
+
+.tm {
+  padding: 10px 12px 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Панель управления: фильтры слева, инструменты справа. На узком окне —
+   в две строки, без горизонтальной прокрутки. */
+.tm__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ui-stroke-secondary);
+}
+
+.tm__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tm__tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.tm__zoom {
+  min-width: 46px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.tm-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-bg-secondary);
+  color: var(--ui-text-primary);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tm-btn:hover { background: var(--ui-control-hover-background); }
+.tm-btn:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
+
+.tm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: transparent;
+  color: var(--ui-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.tm-chip:hover { background: var(--ui-row-hover-background); color: var(--ui-text-primary); }
+.tm-chip.is-active {
+  border-color: var(--ui-accent);
+  background: var(--ui-bg-secondary);
+  color: var(--ui-text-primary);
+}
+.tm-chip__n { color: var(--ui-text-tertiary); font-variant-numeric: tabular-nums; }
+
+/* Сцена: своя прокрутка не нужна — схема двигается и масштабируется. */
+.tm__stage {
+  position: relative;
+  margin-top: 8px;
+  height: clamp(300px, 46vh, 520px);
+  border-radius: 10px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-bg-editor);
+  overflow: hidden;
+  touch-action: none;
+}
+
+.tm__svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.tm__svg:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
+
+.tm__world { will-change: transform; }
+
+/* --- связи --- */
+.tm-edge {
+  fill: none;
+  stroke: var(--ui-stroke-secondary);
+  stroke-width: 1.4;
+  transition: opacity 120ms ease, stroke 120ms ease;
+}
+.tm-edge--parent { stroke: var(--ui-stroke-secondary); }
+.tm-edge--answer { stroke: var(--ui-green, #1b7f5e); stroke-dasharray: none; }
+.tm-edge--result { stroke: var(--ui-accent); stroke-dasharray: 5 3; }
+.tm-edge--depends { stroke: var(--ui-orange, #db704b); stroke-dasharray: 2 3; }
+.tm-arrow-head { fill: currentColor; }
+.tm-edge.is-active { stroke: var(--ui-accent); stroke-width: 2.2; }
+.tm-edge.is-dim { opacity: 0.18; }
+
+/* --- узлы --- */
+.tm-node { cursor: pointer; }
+.tm-node__box {
+  fill: var(--ui-bg-elevated);
+  stroke: var(--ui-stroke-primary);
+  stroke-width: 1;
+  transition: stroke 120ms ease, fill 120ms ease;
+}
+.tm-node__tone { fill: var(--ui-text-quaternary); }
+.tm-node--ok .tm-node__tone { fill: var(--ui-green, #1b7f5e); }
+.tm-node--warn .tm-node__tone { fill: var(--ui-yellow, #996419); }
+.tm-node--danger .tm-node__tone { fill: var(--ui-red, #cf2d56); }
+.tm-node--task .tm-node__box { fill: var(--ui-bg-secondary); stroke: var(--ui-accent); }
+
+.tm-node__kind {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  fill: var(--ui-text-tertiary);
+}
+.tm-node__title {
+  font-size: 12px;
+  fill: var(--ui-text-primary);
+}
+
+.tm-node:hover .tm-node__box { stroke: var(--ui-accent); }
+.tm-node:focus-visible { outline: none; }
+.tm-node:focus-visible .tm-node__box { stroke: var(--ui-accent); stroke-width: 2; }
+.tm-node.is-active .tm-node__box { stroke: var(--ui-accent); stroke-width: 2; }
+.tm-node.is-near .tm-node__box { stroke: var(--ui-accent); }
+.tm-node.is-dim { opacity: 0.35; }
+
+/* --- карточка узла --- */
+.tm-panel {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  width: min(320px, calc(100% - 20px));
+  max-height: calc(100% - 20px);
+  overflow: auto;
+  padding: 10px 12px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-stroke-primary);
+  background: var(--ui-bg-elevated);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+  z-index: 3;
+}
+
+.tm-panel__head { display: flex; align-items: center; gap: 8px; }
+.tm-panel__chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.tm-panel__close {
+  margin-left: auto;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ui-text-secondary);
+  cursor: pointer;
+}
+.tm-panel__close:hover { background: var(--ui-control-hover-background); color: var(--ui-text-primary); }
+.tm-panel__title { margin: 8px 0 2px; font-size: 13px; line-height: 1.35; color: var(--ui-text-primary); }
+.tm-panel__sub { margin-bottom: 6px; }
+.tm-panel__links { list-style: none; margin: 4px 0 8px; padding: 0; display: grid; gap: 3px; }
+.tm-panel__links li { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+.tm-panel__dir { flex: none; }
+.tm-panel__link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ui-accent);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-panel__link:hover { text-decoration: underline; }
+.tm-panel__actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* --- чипы видов и состояний --- */
+.tm-kind,
+.tm-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+  border: 1px solid var(--ui-stroke-secondary);
+  color: var(--ui-text-secondary);
+  background: var(--ui-bg-tertiary);
+}
+.tm-kind { border-style: dashed; }
+.tm-status--ok { color: var(--ui-green, #1b7f5e); border-color: color-mix(in srgb, var(--ui-green, #1b7f5e) 40%, transparent); }
+.tm-status--warn { color: var(--ui-yellow, #996419); border-color: color-mix(in srgb, var(--ui-yellow, #996419) 45%, transparent); }
+.tm-status--danger { color: var(--ui-red, #cf2d56); border-color: color-mix(in srgb, var(--ui-red, #cf2d56) 45%, transparent); }
+.tm-status--muted { color: var(--ui-text-tertiary); }
+
+/* --- режим «список» --- */
+.tm-list {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  padding: 8px;
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  background: var(--ui-bg-editor);
+}
+
+.tm-row {
+  display: grid;
+  grid-template-columns: minmax(72px, 96px) minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ui-text-primary);
+  text-align: left;
+  font-size: 12px;
+  cursor: pointer;
+}
+.tm-row:hover { background: var(--ui-row-hover-background); }
+.tm-row:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -1px; }
+.tm-row.is-active { border-color: var(--ui-accent); background: var(--ui-row-active-background); }
+.tm-row.is-dim { opacity: 0.5; }
+.tm-row__kind { color: var(--ui-text-tertiary); font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }
+.tm-row__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-row__links { font-variant-numeric: tabular-nums; }
+
+.tm__hint { margin: 6px 2px 0; }
+
+/* --- на весь экран --- */
+.tm--full {
+  position: fixed;
+  inset: 12px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--ui-bg-chrome);
+  box-shadow: 0 18px 48px rgb(0 0 0 / 35%);
+  padding: 12px;
+}
+.tm--full .tm__stage {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+
+body.tm-lock { overflow: hidden; }
+
+/* Узкое окно (683 px и меньше): схема и список читаются одинаково, панель —
+   снизу, кнопки в две строки, горизонтальной прокрутки нет. */
+@media (max-width: 720px) {
+  .tm { padding: 8px; }
+  .tm__bar { gap: 6px; }
+  .tm__tools .btn span { display: none; }
+  .tm__stage { height: clamp(280px, 50vh, 420px); }
+  .tm-panel {
+    left: 8px;
+    right: 8px;
+    top: auto;
+    bottom: 8px;
+    width: auto;
+    max-height: 62%;
+  }
+  .tm-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .tm-row__kind { display: none; }
+  .tm--full { inset: 0; border-radius: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tm-edge, .tm-node__box { transition: none; }
+}

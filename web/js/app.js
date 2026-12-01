@@ -17,6 +17,8 @@ import {
   normalizeStartPref, START_KEY, buildRoomHash,
 } from './route-memory.js';
 import { rooms, currentRoom, toasts, theme, health } from './store.js';
+// Волна 32 (E, дефект 52): черновики полей — «ничего не теряется».
+import { installDrafts } from './drafts.js';
 import {
   initShellFeatures, installHotkeys, openRoomDialog, toggleNotifications,
   applyNotifyLabel, notifyChanges, openPalette,
@@ -913,12 +915,16 @@ function onRoute(route) {
   if (asideSheet) asideSheet.close();
   // W26-D9: полоса записи видна только в комнате (и на странице запроса).
   if (quickCapture) quickCapture.sync(route);
+  // Волна 32 (E): на новом месте могли остаться недописанные поля — предлагаем.
+  if (drafts) setTimeout(() => { try { drafts.check(); } catch { /* черновики не критичны */ } }, 80);
 }
 
 /* ──────────────────────────────────────────────────────────── монтирование */
 
 /** Память маршрута: последний хэш + прокрутка (B-16). */
 const routeMemory = createRouteMemory();
+/** Черновики полей в браузере (волна 32, E, дефект 52). */
+let drafts = null;
 /** Сколько ждём проверки «запрос ещё существует», мс (сервер может тормозить). */
 const ROUTE_CHECK_MS = 2500;
 
@@ -1150,6 +1156,48 @@ async function planBootRoute() {
 }
 
 /**
+ * Журнал открытий страницы (волна 32, E, дефекты 51/55): адрес и причина одной
+ * строкой в ``data/logs/app.log``. Так видно, когда окно открывалось, по какому
+ * месту и почему — иначе «окно само перезагрузилось» не разобрать.
+ *
+ * Причина: адрес с ``why`` (плагин сказал «пересоздали окно»), иначе тип
+ * загрузки из ``performance`` (reload / back-forward / navigate).
+ * @returns {{reason: string, from: string}}
+ */
+function pageOpenReason() {
+  let why = '';
+  try {
+    why = String(new URLSearchParams(location.search || '').get('why') || '');
+  } catch { /* старый webview без URLSearchParams */ }
+  let kind = '';
+  try {
+    const entries = performance && performance.getEntriesByType
+      ? performance.getEntriesByType('navigation') : [];
+    kind = entries && entries[0] ? String(entries[0].type || '') : '';
+  } catch { /* нет performance */ }
+  if (kind === 'reload') return { reason: 'reload', from: why || 'browser' };
+  if (kind === 'back_forward') return { reason: 'back-forward', from: why || 'browser' };
+  if (why === 'host-recreate') return { reason: 'host-recreate', from: 'plugin' };
+  if (why === 'first-open') return { reason: 'first-open', from: 'plugin' };
+  return { reason: 'navigate', from: why || 'browser' };
+}
+
+/** Одна строка в журнал сервера; сбой журнала страницу не ломает. */
+function reportPageOpen() {
+  try {
+    const info = pageOpenReason();
+    const body = JSON.stringify({
+      event: 'page_open', hash: String(location.hash || ''),
+      reason: info.reason, from: info.from,
+    });
+    void fetch('/api/client/log', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body, credentials: 'same-origin', keepalive: true,
+    }).catch(() => null);
+  } catch { /* журнал не критичен */ }
+}
+
+/**
  * Старт роутера: адрес выставляется ОДИН раз и без события `hashchange`
  * (`replaceState`), поэтому первая отрисовка сразу правильная — прыжка нет.
  * @param {string} target
@@ -1214,6 +1262,11 @@ async function boot() {
   // W27-E4: сначала адрес (один раз), потом первая отрисовка. Пока решаем
   // (только когда кэша нет) — заглушка-скелетон в #view.
   startRouter(await planBootRoute());
+  // Волна 32 (E): «страница открыта: адрес, причина» — в журнал сервера.
+  reportPageOpen();
+  // Черновики: предложить «продолжить» набранное, если окно перезагрузилось.
+  drafts = installDrafts({ toast, hashOf: () => String(location.hash || '') });
+  drafts.check();
   renderRoomList();
   updateTitle();
 

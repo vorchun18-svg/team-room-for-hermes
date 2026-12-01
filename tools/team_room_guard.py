@@ -46,6 +46,11 @@ PLUGIN_ID = "team-room"
 MAX_STARTS = 3
 START_WINDOW_S = 600
 HEALTH_WAIT_S = 25.0
+#: Свежесть метки записи диктовки: `data/state/recording-active.json` обновляется
+#: клиентом при каждой отправке части записи. Моложе 120 с — сервер не перезапускаем:
+#: перезапуск оборвал бы приём частей и запись потерялась бы.
+RECORDING_FRESH_S = 120.0
+RECORDING_STATE_REL = ("state", "recording-active.json")
 LOG_LIMIT = 1024 * 1024
 STATE_VERSION = 1
 
@@ -237,10 +242,102 @@ def spawn_flags() -> int:
 
 
 # ── 1. сервер ────────────────────────────────────────────────────────────────
+def recording_active(data_dir: Path, fresh_s: float = RECORDING_FRESH_S) -> dict | None:
+    """Идёт ли запись диктовки: свежий ``state/recording-active.json``.
+
+    Контракт волны 32: клиент пишет ``{"updated_at": <секунды>}`` при каждой отправке
+    части записи. Моложе ``fresh_s`` — запись идёт, сервер перезапускать нельзя
+    (перезапуск оборвал бы приём частей). Нет файла, он битый или метка старая —
+    записи нет, это норма.
+    """
+    path = Path(data_dir).joinpath(*RECORDING_STATE_REL)
+    try:
+        raw = read_json(path, {})
+    except Exception:                        # noqa: BLE001 - файл вторичен
+        return None
+    if not isinstance(raw, dict):
+        return None
+    try:
+        at = float(raw.get("updated_at") or 0)
+    except (TypeError, ValueError):
+        return None
+    if at <= 0:
+        return None
+    now = time.time()
+    if at > now + 10:                        # метка «из будущего» — часы разъехались
+        return None
+    age = max(0.0, now - at)
+    if age > fresh_s:
+        return None
+    return {"path": str(path), "age_s": round(age, 1)}
+
+
+#: Потолок отсрочки перезапуска из-за записи: дольше 30 минут не ждём (P1-7).
+DEFER_MAX_S = 30 * 60
+
+
+def _defer_path(data_dir: Path) -> Path:
+    return Path(data_dir).joinpath("state", "guard-defer.json")
+
+
+def defer_age(data_dir: Path, now: float | None = None) -> float:
+    """Сколько секунд уже откладываем перезапуск; первый вызов ставит отметку."""
+    now = time.time() if now is None else float(now)
+    path = _defer_path(data_dir)
+    try:
+        raw = read_json(path, {})
+        since = float((raw or {}).get("since") or 0) if isinstance(raw, dict) else 0.0
+    except Exception:                        # noqa: BLE001 — файл вторичен
+        since = 0.0
+    if since <= 0 or since > now + 10:
+        since = now
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"since": int(now)}), encoding="utf-8")
+        except OSError:
+            pass
+        return 0.0
+    return max(0.0, now - since)
+
+
+def clear_defer(data_dir: Path) -> None:
+    """Снять отметку отсрочки: сервер перезапущен/запись закончилась."""
+    try:
+        _defer_path(data_dir).unlink()
+    except OSError:
+        pass
+
+
 def ensure_server(ctx: dict, messages: list[str]) -> None:
     port = ctx["port"]
     if health_ok(port):
         return
+
+    data_dir = ctx.get("data_dir") or (ctx["project_root"] / "data")
+    active = recording_active(data_dir)
+    if active:
+        waited = defer_age(data_dir)
+        if waited < DEFER_MAX_S:
+            ctx["journal"].add(
+                "info", "server restart postponed: recording active (updated %s s ago, "
+                "deferred %d s of %d, %s)"
+                % (active["age_s"], int(waited), int(DEFER_MAX_S), active["path"]))
+            messages.append(
+                "Сервер «Комнаты команды» не отвечает, но идёт запись диктовки — "
+                "перезапуск отложен (подожду, пока запись закончится)."
+            )
+            return
+        # P1-7: потолок отсрочки — дольше не ждём, иначе сервер не поднимется никогда.
+        ctx["journal"].add(
+            "warning", "server restart forced: recording active for %d s "
+            "(defer ceiling %d s reached, %s)"
+            % (int(waited), int(DEFER_MAX_S), active["path"]))
+        messages.append(
+            "Запись диктовки идёт дольше %d минут — перезапускаю сервер, "
+            "текущая часть записи может не сохраниться." % (DEFER_MAX_S // 60))
+        clear_defer(data_dir)
+    else:
+        clear_defer(data_dir)
 
     pid_path = ctx["run_dir"] / ("app-%d.pid" % port)
     running_pid = read_pid(pid_path)
@@ -501,6 +598,7 @@ def run(argv: list[str] | None = None) -> int:
         "journal": journal,
         "logs_dir": data_dir / "logs",
         "run_dir": data_dir / "run",
+        "data_dir": data_dir,
     }
 
     messages: list[str] = []

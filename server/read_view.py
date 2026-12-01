@@ -17,10 +17,14 @@ try:  # пакетный и «плоский» импорт (python -m unittest 
     from .config import (ALLOWED_EXT, external_allowed, is_denied_name, mirror_root_of,
                          path_allowed, project_root_of, room_roots)
     from . import phase_book as _phases
+    from .normalize_meta import (DECISION_SIMILARITY, decision_compatible, decision_qid,
+                                 decision_similarity, decision_topic)
 except ImportError:  # pragma: no cover
     from config import (ALLOWED_EXT, external_allowed, is_denied_name,  # type: ignore
                         mirror_root_of, path_allowed, project_root_of, room_roots)
     import phase_book as _phases  # type: ignore
+    from normalize_meta import (DECISION_SIMILARITY, decision_compatible,  # type: ignore
+                                decision_qid, decision_similarity, decision_topic)
 
 PREVIEW_MAX = 200
 
@@ -106,7 +110,91 @@ def questions(canon: dict) -> list:
     return out
 
 
-def decisions(canon: dict, source: str, at) -> list:
+#: статусы решения, при которых тема УЖЕ решена (второй экземпляр — эхо, Д57)
+_DECIDED_STATUSES = ("accepted", "rejected", "dismissed", "superseded")
+
+
+def _decision_groups(items: list[dict]) -> list[list[dict]]:
+    """Сгруппировать решения по теме: номер вопроса, затем тема/сходство (Д57).
+
+    Тема — не текст: «… — принято», «(предложено)», «(владелец…)» и пунктуация на
+    группу не влияют. Два элемента с РАЗНЫМИ `q_id` — всегда разные решения.
+    """
+    groups: list[list[dict]] = []
+    for item in items:
+        placed = False
+        for group in groups:
+            head = group[0]
+            if same_decision_theme(head, item):
+                group.append(item)
+                placed = True
+                break
+        if not placed:
+            groups.append([item])
+    return groups
+
+
+def same_decision_theme(first: dict, second: dict) -> bool:
+    """Одно ли это решение по теме (номер вопроса главнее текста)."""
+    left_q = str(first.get("q_id") or decision_qid(first.get("text")) or "")
+    right_q = str(second.get("q_id") or decision_qid(second.get("text")) or "")
+    if left_q and right_q:
+        return left_q == right_q            # разные вопросы — разные решения
+    if left_q or right_q:
+        # у одного номер есть, у другого нет: тема решает, но строго (равенство)
+        return _decision_topic(first) == _decision_topic(second)
+    left, right = _decision_topic(first), _decision_topic(second)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    decided = (str(first.get("status")) in _DECIDED_STATUSES
+               or str(second.get("status")) in _DECIDED_STATUSES)
+    # сходство применяем только к теме, у которой уже есть решение, при ОДИНАКОВОМ
+    # статусе и совпадающих числах/датах/отрицании: иначе «Цена 55»/«Цена 65» и
+    # «менять»/«НЕ менять» склеивались как эхо (W32-критик P1-1).
+    return (decided
+            and str(first.get("status")) == str(second.get("status"))
+            and decision_compatible(first.get("text"), second.get("text"))
+            and decision_similarity(first.get("text"), second.get("text")) >= DECISION_SIMILARITY)
+
+
+def _decision_topic(item: dict) -> str:
+    return decision_topic(item.get("topic") or item.get("text") or "")
+
+
+def collapse_echoes(items: list[dict]) -> list[dict]:
+    """Одна тема — одно решение: принятая тема гасит свои копии (Д57, Д33, Д58).
+
+    Копии остаются в списке (история видна), но получают ``status="superseded"``,
+    ``echo=True`` и ``echo_of=<id решённого>`` — поэтому не «ждут вашего слова», не
+    входят в счётчики и не рисуются кнопками. Данные при этом не переписываются:
+    это наложение при чтении.
+    """
+    rows = [item for item in items or [] if isinstance(item, dict)]
+    out: list[dict] = []
+    for group in _decision_groups(rows):
+        if len(group) == 1:
+            out.append(group[0])
+            continue
+        # кто представляет тему: сначала закрытое (оно и есть решение), затем раннее
+        winner = next((item for item in group if str(item.get("status")) in _DECIDED_STATUSES),
+                      group[0])
+        out.append(winner)
+        for item in group:
+            if item is winner:
+                continue
+            item = dict(item)
+            item["status"] = "superseded"
+            item["echo"] = True
+            item["echo_of"] = str(winner.get("id") or "")
+            item["superseded"] = {"by": str(winner.get("id") or ""),
+                                  "at": winner.get("at"), "why": "тема уже решена"}
+            out.append(item)
+    return out
+
+
+def decisions(canon: dict, source: str, at) -> list[dict]:
     out = []
     for i, item in enumerate(as_list(canon.get("decisions")), 1):
         item = {"text": item} if isinstance(item, str) else item
@@ -115,10 +203,16 @@ def decisions(canon: dict, source: str, at) -> list:
         # W20-D1 §1.2 (B-37): статусов решения больше — снято/устарело/обсуждаем.
         status = item.get("status") if item.get("status") in (
             "proposed", "accepted", "rejected", "discuss", "dismissed", "superseded") else "proposed"
-        out.append({"id": item.get("id") or f"d_{i}", "text": str(item["text"]).strip(),
-                    "why": item.get("why"), "status": status, "at": item.get("at") or at,
-                    "source_request": source})
-    return out
+        row = {"id": item.get("id") or f"d_{i}", "text": str(item["text"]).strip(),
+               "why": item.get("why"), "status": status, "at": item.get("at") or at,
+               "source_request": source}
+        # W32-A1 (Д57): связь с вопросом — по номеру, а не по тексту
+        q_id = str(item.get("q_id") or decision_qid(item.get("text")) or "") or ""
+        if q_id:
+            row["q_id"] = q_id
+        out.append(row)
+    return collapse_echoes(out)
+
 
 
 def future(canon: dict) -> list:

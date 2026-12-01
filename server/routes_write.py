@@ -591,6 +591,12 @@ class WriteRoutes:
             if frozen:
                 raise err(409, "Задача принята — она заморожена. Нажмите «Вернуть в работу», "
                                "чтобы продолжить", code="request_accepted", rid=rid)
+        if action in ("plan_item", "plan_approve", "plan_reopen", "branch_decide"):
+            # W32-B1: «План задачи» — ответ человека по пункту, согласование плана,
+            # «открыть заново», решение по ветке. Домен — `server/task_plan.py`
+            # (`routes_task_plan.py::_plan_action`): ответ пишется в тред ПУНКТА, а не
+            # в общую ленту; руководителю уходит одно явное сообщение на нажатие.
+            return self._plan_action(room, rec, rid, dict(body), action)
         if action in ("accept", "reopen_accepted"):
             # W30-D1 §3: «Принять» (только из «Готово (по мнению системы)») и
             # «Вернуть в работу». Логика — `passports.py`, остановка карточек —
@@ -602,6 +608,11 @@ class WriteRoutes:
             # «Принять», `done→working` — «Вернуть в работу», `review→working` —
             # «Вернуть на доработку», `working→review` — «Отправить на проверку».
             return self._move_action(room, rec, rid, body)
+        if action == "resume_leader":
+            # W32-A2 (Д32): «Продолжить» для руководителя, который остановился (корень в
+            # triage/blocked и работы не ведёт). Решение — `svod_live.leader_state`,
+            # запуск — штатный `engine_write.resume_card`.
+            return self._resume_leader_action(room, rec, rid, body)
         if action in ("answer_option", "answer_custom", "explain_more", "postpone"):
             # W30-A §1: кнопки-варианты, «Свой ответ», «Ещё пояснить», «Отложить».
             # Первые три идут в существующий механизм ответа (`answer` /
@@ -629,6 +640,12 @@ class WriteRoutes:
             # предложить ветки-подзадачи (server/routes_projects.py). Сами задачи
             # появятся только после согласия человека. Ничего не запускается само.
             return self._split_action(room, rec, rid, body)
+        if action in ("package_build", "package_handover"):
+            # W32-B2 (Д40): «Утверждённый пакет» — сборка двух файлов и передача
+            # в другую комнату задачей без запуска работы (server/routes_package.py,
+            # server/package_export.py). Второго источника согласованного нет: пакет
+            # собирается из плана, ответов, решений и ветвей этой же задачи.
+            return self._package_action(room, rec, rid, body, action)
         if action in ("dismiss", "restore"):
             # W27-E1 §1: ОДНО действие «Не актуально» / «Вернуть» на все виды пунктов
             # запроса — цель в `target{kind,id}`. Ведёт к существующим механизмам
@@ -846,6 +863,27 @@ class WriteRoutes:
                 if note.get(key) is not None:
                     payload.setdefault("note", {})[key] = note[key]
             payload["unblocked"] = list(res.get("unblocked") or [])
+            # W32-A2 (Д42): ответ человека по пункту — это ЯВНОЕ сообщение руководителю
+            # (карточка-ответ выше) и статус «ждёт руководителя», а не молчаливый
+            # комментарий. Если руководитель к этому моменту остановился (корень в
+            # triage/blocked), ответ возвращает его в работу штатным механизмом.
+            leader = {}
+            try:
+                svod = self.mod("svod_live")
+                state = svod.leader_state(before)
+                leader = {"status": state.get("status") or "",
+                          "stopped": bool(state.get("stopped")),
+                          "card_id": state.get("card_id") or "",
+                          "waiting": True, "label": svod.AWAIT_LEADER_LABEL}
+                if state.get("stopped") and str(rid) not in payload["unblocked"] \
+                        and not need_explanation:
+                    resumed = svod.resume_leader(self.cfg, room, before)
+                    leader.update(resumed=bool(resumed.get("ok")),
+                                  resumed_text=resumed.get("text") or "")
+            except Exception as exc:  # noqa: BLE001 — отметка о руководителе вторична
+                self.log.warning("состояние руководителя после ответа %s: %s" % (rid, exc))
+            if leader:
+                payload["leader"] = leader
             # W17-B §4: существенное уточнение — пересчитать название (в фоне, с паузой).
             # W29-Q9: короткое подтверждение не меняет содержание запроса и не будит
             # модель даже ради названия — только запись и «Учёл».
@@ -1120,6 +1158,31 @@ class WriteRoutes:
                    "card_id": (res or {}).get("card_id"),
                    "behind": (res or {}).get("behind") or {}}
         return 200, payload, {}
+
+    def _resume_leader_action(self, room: dict, rec: dict, rid: str, body: dict):
+        """``resume_leader`` — «Продолжить» для остановившегося руководителя (Д32).
+
+        Сервер САМ решает, остановлен ли руководитель (корень в `triage`/`blocked`,
+        живого запуска и живой работы детей нет) — интерфейсу не надо угадывать.
+        Запуск идёт штатным механизмом движка (`svod_live.resume_leader` →
+        `engine_write.resume_card` → `kanban_atomic.resume`): своего SQL нет.
+        Если руководитель не остановлен — честный `409 not_stopped`, а не «ок».
+        """
+        detail = self._detail(room, rid, rec.get("extra_cards"), rec.get("critic"),
+                              rec.get("answers")) or {}
+        with self.engine():
+            res = self.mod("svod_live").resume_leader(self.cfg, room, detail)
+        res = res if isinstance(res, dict) else {}
+        if not res.get("ok"):
+            raise err(409, res.get("text") or "Руководитель не остановлен",
+                      code="not_stopped", rid=rid, leader=res.get("leader") or {})
+        payload = {"ok": True, "action": "resume_leader", "card_id": res.get("card_id"),
+                   "text": res.get("text"), "steps": list(res.get("steps") or []),
+                   "leader": res.get("leader") or {}}
+        payload["request"] = self._summary_or_local(
+            room, rid, rec.get("text") or "", rec.get("title") or "",
+            bool(rec.get("critic")), rec.get("mode") or "auto", rec.get("answers"))
+        return 200, payload, {"Cache-Control": "no-store"}
 
     def _answers_resend(self, room: dict, rec: dict, rid: str):
         """«Отправить руководителю накопленные ответы» — одно действие по клику.
@@ -1498,8 +1561,26 @@ class WriteRoutes:
                          if isinstance(d, dict) and str(d.get("id")) == decision_id), None)
         if decision is None:
             raise err(404, "Решение не найдено", decision_id=decision_id)
-        at = int(time.time())
-        mark = answers_mod.decision_comment(outcome, decision_id, decision.get("text") or "", text)
+        # W32-A1 §3 (Д50): двойное нажатие по тому же решению — ОДНА запись. Повтор в
+        # окне 120 с не пишет ни метку в ветку, ни карточку руководителю, ни реестр.
+        answers_now = rec.get("answers") if isinstance(rec.get("answers"), dict) else {}
+        previous = answers_now.get(decision_id) if isinstance(answers_now.get(decision_id), dict) else {}
+        moment = int(time.time())
+        if str(previous.get("action") or "") == outcome \
+                and moment - int(previous.get("at") or 0) <= 120:
+            view = answers_mod.apply_decision(dict(decision), previous, None)
+            payload = {"ok": True, "action": "decision", "decision_id": decision_id,
+                       "decision": view, "duplicate": True,
+                       "message": previous.get("text") or answers_mod.DECISION_ACTION_RU[outcome],
+                       "action_label": answers_mod.DECISION_ACTION_RU[outcome],
+                       "answer_label": view.get("answer_label"),
+                       "pending_label": answers_mod.PENDING_RU}
+            payload["request"] = self._summary_or_local(
+                room, rid, rec.get("text") or "", rec.get("title") or "",
+                bool(rec.get("critic")), rec.get("mode") or "auto", answers_now)
+            return 200, payload, {}
+        at = moment
+
         record = {"kind": "decision", "decision_id": decision_id,
                   "decision_text": str(decision.get("text") or ""),
                   "action": outcome,
@@ -1509,6 +1590,7 @@ class WriteRoutes:
                   "user_text": text or None,
                   "at": at, "answered": True, "status": "sent",
                   "decision_status_at_answer": str(decision.get("status") or "proposed")}
+        mark = answers_mod.decision_comment(outcome, decision_id, decision.get("text") or "", text)
         answers = dict(rec.get("answers") or {})
         answers[decision_id] = record
         self._save_answers(room, rid, answers)
@@ -1528,8 +1610,10 @@ class WriteRoutes:
         note: dict = {}
         try:
             note = self.call("thread", "post_decision_note",
-                             ((self.cfg, room, rid, dict(decision), outcome, text), {}),
-                             ((self.cfg, room, rid, dict(decision), outcome, text), {})) or {}
+                             ((self.cfg, room, rid, dict(decision), outcome, text),
+                              {"quiet_merge": True}),
+                             ((self.cfg, room, rid, dict(decision), outcome, text),
+                              {"quiet_merge": True})) or {}
         except Exception as exc:  # noqa: BLE001 - карточка не важнее ответа
             self.log.warning("карточка-решение %s: %s" % (rid, exc))
         view = answers_mod.apply_decision(dict(decision), record, None)
@@ -2285,7 +2369,8 @@ class WriteRoutes:
                               ((room, text, slug, self.cfg), {"attach": attach}))
         with self.engine():
             res = self.call("engine_write", "create_request",
-                            ((self.cfg, room, slug, title, body_text), {"brief": bool(brief)}),
+                            ((self.cfg, room, slug, title, body_text),
+                             {"brief": bool(brief), "leader_ready": True}),   # W32-A2 (Д34)
                             ((self.cfg, room, slug, title, body_text), {}))
         res = res if isinstance(res, dict) else {}
         root_id = res.get("root_id") or res.get("id")
@@ -2522,6 +2607,13 @@ class WriteRoutes:
             raise err(status_code, exc.message_ru, exc.code, **dict(exc.detail or {})) from exc
         payload = {"ok": True, "action": "accept"}
         payload.update(res if isinstance(res, dict) else {})
+        # W32-A2 §5: серия «Принять» подряд (окно 60 с) — ОДНА реакция руководителя и
+        # одно обновление свода на серию. Здесь только отметка серии; свод её соблюдает
+        # в `svod_live.tick` (`reason="accept_series"`).
+        try:
+            payload["series"] = self.mod("svod_live").accept_series(self.cfg, room, rid)
+        except Exception as exc:  # noqa: BLE001 — отметка серии вторична для принятия
+            self.log.warning("серия «Принять» %s: %s" % (rid, exc))
         payload["board_stage"] = "done"
         payload["board_column"] = "done"
         payload["allowed_moves"] = ["working"]

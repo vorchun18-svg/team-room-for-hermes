@@ -71,11 +71,31 @@ function btn(label, opts = {}) {
     title: o.title || null,
     disabled: o.disabled ? 'disabled' : null,
   }, o.icon ? icon(o.icon, { size: 13 }) : null, h('span', null, label));
+  // Д49: обработчик, переданный в opts, раньше терялся — кнопки «Скопировать» и
+  // «Добавить расшифровку в задачу» были мёртвыми (нажатие не делало ничего).
+  if (typeof o.onclick === 'function') node.addEventListener('click', o.onclick);
   return node;
 }
 
-async function copyText(text) {
+/**
+ * Скопировать текст в буфер обмена (Д49).
+ *
+ * Две дороги: штатный Clipboard API и запасное скрытое поле. Первое в окне
+ * приложения отвечает отказом, если нет разрешения `clipboard-write` или у
+ * документа нет фокуса, поэтому отказ не считается ошибкой — идём дальше.
+ *
+ * Запасное поле кладём в ТОТ ЖЕ контейнер, где стоит кнопка (обычно `<dialog>`),
+ * а не в `document.body`: пока открыт модальный диалог, тело документа инертно,
+ * `focus()`/`select()` там не срабатывают, и `execCommand('copy')` копирует
+ * пустоту. Это и было второй причиной «Скопировать не копирует».
+ *
+ * @param {string} text что копируем
+ * @param {Element} [host] узел рядом с местом нажатия (для поиска диалога)
+ * @returns {Promise<boolean>}
+ */
+export async function copyText(text, host) {
   const value = String(text || '');
+  if (!value) return false;
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(value);
@@ -83,13 +103,26 @@ async function copyText(text) {
     }
   } catch { /* ниже — запасной путь */ }
   try {
-    const area = h('textarea', { class: 'ap-clip', readonly: 'readonly' });
+    let parent = null;
+    try {
+      if (host && typeof host.closest === 'function') {
+        // Окно приложения — не <dialog>, а .dialog с role="dialog": пробуем оба.
+        parent = host.closest('.dialog') || host.closest('[role="dialog"]') || host.closest('dialog');
+      }
+    } catch { parent = null; }
+    if (!parent) parent = document.body;
+    const area = h('textarea', {
+      class: 'ap-clip', readonly: 'readonly', 'aria-hidden': 'true', tabindex: '-1',
+    });
     area.value = value;
-    document.body.appendChild(area);
+    parent.appendChild(area);
+    try { area.focus({ preventScroll: true }); } catch { area.focus(); }
     area.select();
-    const ok = document.execCommand && document.execCommand('copy');
-    document.body.removeChild(area);
-    return Boolean(ok);
+    if (typeof area.setSelectionRange === 'function') area.setSelectionRange(0, value.length);
+    const ok = Boolean(document.execCommand && document.execCommand('copy'));
+    if (typeof area.remove === 'function') area.remove();
+    else if (area.parentNode) area.parentNode.removeChild(area);
+    return ok;
   } catch {
     return false;
   }
@@ -165,6 +198,7 @@ export async function openAttachPreview(opts = {}) {
   const say = (text, bad) => {
     status.textContent = String(text || '');
     status.classList.toggle('ap-status--bad', Boolean(bad));
+    status.classList.toggle('ap-status--ok', !bad && Boolean(String(text || '').trim()));
   };
 
   /** «Добавить в запрос»: у страницы запроса — сообщением, иначе через onInsert. */
@@ -188,8 +222,8 @@ export async function openAttachPreview(opts = {}) {
         return;
       }
     }
-    const ok = await copyText(value);
-    say(ok ? 'Текст скопирован — вставьте его в задачу' : 'Не удалось скопировать текст', !ok);
+    const ok = await copyText(value, status);
+    say(ok ? 'Текст скопирован — вставьте его в задачу' : 'Не удалось скопировать: выделите текст и нажмите Ctrl+C', !ok);
   };
 
   const transcriptBox = (text, extra) => {
@@ -201,7 +235,14 @@ export async function openAttachPreview(opts = {}) {
       }),
       btn('Скопировать', {
         icon: 'copy', variant: 'ghost',
-        onclick: async () => { say(await copyText(text) ? 'Текст скопирован' : 'Не удалось скопировать', false); },
+        onclick: async (ev) => {
+          const host = (ev && ev.currentTarget) || null;
+          const ok = await copyText(text, host);
+          say(ok ? 'Текст скопирован — вставьте его в задачу' : 'Не удалось скопировать: выделите текст и нажмите Ctrl+C', !ok);
+          if (ok && status && typeof status.scrollIntoView === 'function') {
+            try { status.scrollIntoView({ block: 'nearest' }); } catch { /* не критично */ }
+          }
+        },
       }));
     return h('div', { class: 'ap-block' },
       h('h3', { class: 'ap-block__title' },

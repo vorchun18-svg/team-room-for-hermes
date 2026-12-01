@@ -103,7 +103,7 @@ test('wrapLabel: длинная русская подпись ≤ 3 строк �
 
 test('nodeBox: размер растёт от подписи и size', () => {
   const small = nodeBox({ id: 'a', label: 'Суфле' });
-  const big = nodeBox({ id: 'b', label: 'Договор с поставщиком суфле в Сан-Паулу', size: 1.4 });
+  const big = nodeBox({ id: 'b', label: 'Договор с поставщиком суфле в Санкт-Петербург', size: 1.4 });
   assert.ok(big.w >= small.w);
   assert.ok(big.h >= small.h);
   assert.ok(big.lines.length <= 3);

@@ -116,11 +116,80 @@ export function buildSvodBar(opts = {}) {
   // без `synthesis.live`) прежней пометкой — дубль в одной строке не нужен.
   const noteText = liveWord ? '' : note;
   const liveState = String((synthesisOf(detail).live || {}).state || 'fresh');
+  let barEl = null;
+  // Строка-сообщение панели: видна, когда кнопки карточки сейчас нет (Д56).
+  const missing = h('span', {
+    class: 'req-bar__missing', hidden: true, role: 'status', 'aria-live': 'polite',
+  });
+
+  /**
+   * Кнопка карточки свода — ищем В МОМЕНТ НАЖАТИЯ в живом документе (Д56).
+   *
+   * Дефект 56: панель держала ссылку на прежнюю версию страницы, а карточка
+   * перерисовывалась — кнопка была отключена от документа (`isConnected` false),
+   * `click()` уходил в пустоту и человек не видел ничего. Поэтому сначала
+   * пробуем свежий корень страницы, затем сам документ, и только живые кнопки.
+   *
+   * @param {string} action `data-action` карточки
+   * @returns {HTMLElement|null}
+   */
+  const findCardButton = (action) => {
+    const selectors = [
+      `.req-answer__foot [data-action="${action}"]`,
+      `[data-action="${action}"]`,
+    ];
+    const scopes = [];
+    if (root && root.isConnected !== false && typeof root.querySelectorAll === 'function') {
+      scopes.push(root);
+    }
+    const doc = (typeof document !== 'undefined') ? document : null;
+    if (doc && typeof doc.querySelectorAll === 'function') scopes.push(doc);
+    // Панель уже в документе, а её корень — нет: ищем от ближайшей живой страницы.
+    if (barEl && barEl.isConnected && typeof barEl.closest === 'function') {
+      const live = barEl.closest('.req') || barEl.ownerDocument || null;
+      if (live && typeof live.querySelectorAll === 'function') scopes.unshift(live);
+    }
+    for (const scope of scopes) {
+      for (const selector of selectors) {
+        let list = [];
+        try {
+          list = scope.querySelectorAll(selector);
+        } catch (err) {
+          list = [];
+        }
+        for (const node of list) {
+          if (!node || node.disabled) continue;
+          if (node.isConnected === false) continue;
+          return node;
+        }
+      }
+    }
+    return null;
+  };
+
+  /** Понятное сообщение, когда кнопки карточки сейчас нет (правило «без тупиков»). */
+  const sayMissing = (what) => {
+    const text = `Кнопка «${what}» сейчас недоступна: карточка свода не найдена. `
+      + 'Обновите страницу и попробуйте снова.';
+    if (typeof opts.onMissing === 'function') {
+      try { opts.onMissing(text); return; } catch (err) { /* ниже — обычный путь */ }
+    }
+    if (missing) {
+      missing.textContent = text;
+      missing.hidden = false;
+    }
+    const toast = opts.ctx && typeof opts.ctx.toast === 'function' ? opts.ctx.toast : null;
+    if (toast) toast(text, 'warn');
+  };
 
   /** Нажать кнопку карточки свода: одна реализация действия, два места нажатия. */
-  const press = (action) => () => {
-    const btn = root && root.querySelector ? root.querySelector(`.req-answer__foot [data-action="${action}"]`) : null;
-    if (btn && !btn.disabled) btn.click();
+  const press = (action, what) => () => {
+    const btn = findCardButton(action);
+    if (btn) {
+      btn.click();
+      return;
+    }
+    sayMissing(what);
   };
 
   /** Выбор версии делает страница (то же состояние, что у карточки). */
@@ -154,10 +223,7 @@ export function buildSvodBar(opts = {}) {
     type: 'button', class: 'btn btn--ghost btn--sm req-export__btn req-bar__so-item',
     'data-bar': 'second-opinion',
     title: 'Попросить другую модель проверить свод: только расхождения, свод не меняется',
-    onclick: () => {
-      const btn = root && root.querySelector ? root.querySelector('[data-action="second-opinion"]') : null;
-      if (btn && !btn.disabled) btn.click();
-    },
+    onclick: press('second-opinion', 'Второе мнение'),
   }, icon('shield', { size: 13 }), h('span', null, 'Второе мнение…')));
   if (versions.length > 1 && typeof opts.onVersion === 'function') {
     for (const v of versions) {
@@ -191,19 +257,21 @@ export function buildSvodBar(opts = {}) {
       class: 'req-bar__live', 'data-bar-live': liveState, title: liveTitle,
       role: 'status', 'aria-live': 'polite',
     }, liveWord) : null,
+    missing,
     h('span', { class: 'req-bar__spacer' }),
     h('button', {
       type: 'button', class: 'btn btn--secondary btn--sm req-bar__revise', 'data-bar': 'revise',
       title: 'Руководитель получит задачу, этот свод, ваше замечание и ваши ответы после этой версии',
-      onclick: press('revise'),
+      onclick: press('revise', 'Доработать'),
     }, icon('comment-draft', { size: 13 }), h('span', { class: 'req-bar__btn-text' }, 'Доработать')),
     h('button', {
       type: 'button', class: 'btn btn--secondary btn--sm req-bar__copy', 'data-bar': 'copy',
-      title: 'Скопировать текст свода', onclick: press('copy'),
+      title: 'Скопировать текст свода', onclick: press('copy', 'Копировать'),
     }, icon('copy', { size: 13 }), h('span', { class: 'req-bar__btn-text' }, 'Копировать')),
     h('div', { class: 'req-bar__more' },
       exportGroup(opts.ctx || {}, opts.rid || '', { label: 'Ещё', extra })));
 
+  barEl = bar;
   return bar;
 }
 

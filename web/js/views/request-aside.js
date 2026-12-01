@@ -633,7 +633,9 @@ export function createAside(R) {
    */
   function answerForm(q, state) {
     const key = 'q:' + q.id;
-    const waiting = state === 'waiting_explanation';
+    // Сервер — источник правды: и `answer_state`, и отдельный флаг
+    // `needs_explanation` (переживают перезагрузку страницы).
+    const waiting = state === 'waiting_explanation' || (q && q.needs_explanation === true);
     const ta = h('textarea', {
       class: 'textarea req-q__input', rows: 2, 'data-keep': key,
       'data-hotkey-input': '',
@@ -656,12 +658,22 @@ export function createAside(R) {
     // Короткая кнопка «Пояснить…» вместо длинной подписи у каждого вопроса:
     // объяснение — в общей подсказке блока (answerHintLine) и в title.
     // W21-Q1 (B-44): текст можно не писать — подсказка так и говорит.
+    // P2: состояние — из данных сервера. Уже запрошенное пояснение
+    // (`answer_state = waiting_explanation` / `needs_explanation`) переживает
+    // reload: кнопка неактивна и говорит «Пояснение запрошено».
     const explain = h('button', {
       type: 'button', class: 'btn btn--ghost btn--sm req-q__explain', 'data-action': 'need-explanation',
-      title: ANSWERS_RU.explainTitle,
-      'aria-label': 'Мне нужно пояснение к вопросу: ' + firstLine(q.text, 60),
-    }, icon('comment-discussion', { size: 12 }), 'Пояснить…');
-    explain.addEventListener('click', () => answerQuestion(q, ta, explain, { needExplanation: true }));
+      title: waiting ? 'Пояснение уже запрошено — руководитель объяснит вопрос'
+        : ANSWERS_RU.explainTitle,
+      'aria-label': waiting ? 'Пояснение запрошено: ' + firstLine(q.text, 60)
+        : 'Мне нужно пояснение к вопросу: ' + firstLine(q.text, 60),
+      disabled: waiting ? true : null,
+      'aria-disabled': waiting ? 'true' : null,
+    }, icon('comment-discussion', { size: 12 }), waiting ? 'Пояснение запрошено' : 'Пояснить…');
+    explain.addEventListener('click', () => {
+      if (waiting) return;                    // второй раз не просим
+      answerQuestion(q, ta, explain, { needExplanation: true });
+    });
     const options = buildQuestionOptions(q, {
       onPick: (option, ev) => answerOption(q, option, ev && ev.currentTarget),
     });
@@ -688,7 +700,8 @@ export function createAside(R) {
   function questionToolsRow(q, state) {
     const box = h('div', { class: 'req-q__tools', 'data-key': 'qtools' });
     // «Пояснить ещё» — когда руководитель уже объяснял: просьба понятна без текста.
-    if (state === 'explained' || state === 'waiting_explanation') {
+    // Пока пояснение лишь запрошено (`waiting_explanation`), второй просьбы не надо.
+    if (state === 'explained') {
       const more = h('button', {
         type: 'button', class: 'btn btn--ghost btn--sm req-q__explain-more',
         'data-action': 'explain-more',

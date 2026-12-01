@@ -342,7 +342,7 @@ test('createMic: кнопка в поле, Ctrl+M старт/стоп, текс�
   }
 });
 
-test('Esc во время записи отменяет её и ничего не отправляет', async () => {
+test('Esc во время записи спрашивает подтверждение и отменяет со второго раза', async () => {
   const { d, host } = setupDom();
   const stream = installMedia();
   try {
@@ -354,6 +354,18 @@ test('Esc во время записи отменяет её и ничего н�
     assert.equal(btn.getAttribute('data-state'), 'recording');
 
     const prevented = { value: false };
+    d.dispatch('keydown', {
+      key: 'Escape',
+      preventDefault() { prevented.value = true; },
+      stopPropagation() {},
+    });
+    await tick(20);
+    // Дефект 46: один Esc больше не стирает наговоренное — сначала вопрос.
+    assert.equal(btn.getAttribute('data-state'), 'recording');
+    assert.equal(stream.track.stopped, false);
+    assert.ok(d.body.childNodes.some((node) => String(node.className).includes('mic-panel')),
+      'панель с вопросом «Отменить запись?» открыта');
+
     d.dispatch('keydown', {
       key: 'Escape',
       preventDefault() { prevented.value = true; },

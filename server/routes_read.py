@@ -654,6 +654,7 @@ class ReadRoutes:
         self._approvals_view(room, rec, detail)        # W22-AP1 §2.1: разрешения агентам
         self._model_guard_view(room, rec, detail)      # W23-MG1 §2.5: лента контроля моделей
         self._project_view(room, rid, rec, detail)     # W30-B §2: proposal и подзадачи проекта
+        self._plan_view(room, rid, rec, detail)        # W32-B1: план задачи (пункты, обсуждение)
         return 200, detail, {"ETag": http_util.etag_of(http_util.json_bytes(detail)),
                              "Cache-Control": "no-cache"}
 
@@ -839,11 +840,9 @@ class ReadRoutes:
                                                                    lead=room.get("orchestrator"))
                 if meta_reactions:
                     dec_reactions = mod.merge_reactions(meta_reactions, dec_reactions)
-                detail["decisions"] = [
-                    mod.apply_decision(d, mod.decision_record_for(d, stored),
-                                       mod.reaction_for_question(d, dec_reactions))
-                    for d in detail["decisions"] if isinstance(d, dict)
-                ]
+                detail["decisions"] = mod.reconcile_decisions(
+                    [d for d in detail["decisions"] if isinstance(d, dict)], stored,
+                    lambda row: mod.reaction_for_question(row, dec_reactions))
                 detail["decision_actions"] = {
                     "labels": dict(mod.DECISION_ACTION_RU),
                     "hints": dict(mod.DECISION_ACTION_HINT),
@@ -1167,9 +1166,20 @@ class ReadRoutes:
                                   "Cache-Control": "no-cache"}
         loaded = loaded if isinstance(loaded, dict) else {}
         errors = loaded.get("errors") or []
+        # W32-D (дефект 39): пустой отчёт (0 блоков) — не «не найдено» и не
+        # поломка: свой код и точная причина, чтобы интерфейс объяснил и
+        # предложил построить отчёт из данных задачи.
+        if loaded.get("empty"):
+            raise ApiError(409, "Отчёт пуст — 0 блоков: показывать нечего",
+                           code="report_empty",
+                           detail={"reason": loaded.get("reason") or "в отчёте ноль блоков",
+                                   "blocks": 0, "path": loaded.get("path") or str(path),
+                                   "title": rep.get("title") or key,
+                                   "room": room_id, "key": key})
         if errors:
-            raise ApiError(502, "Отчёт не прошёл проверку",
+            raise ApiError(502, "Отчёт не прошёл проверку: %s" % str(errors[0])[:300],
                            detail={"errors": errors[:50], "room": room_id, "key": key,
+                                   "path": str(path),
                                    "warnings": loaded.get("warnings") or []})
         spec = loaded.get("spec") if "spec" in loaded else loaded
         if not isinstance(spec, dict) or not spec:
@@ -1288,6 +1298,10 @@ class ReadRoutes:
         path = (query.get("path") or [""])[0].strip()
         if not path:
             raise err(400, "Нужен параметр path", field="path")
+        # P2/C1: относительный путь считается от каталога данных — ссылки пакета
+        # (`packages/<room>/<rid>/…`) не выдают раскладку машины и не требуют её знать.
+        if not Path(path).is_absolute() and not re.match(r"^[A-Za-z]:[\\/]", path):
+            path = str(Path(self.cfg.data_dir) / path)
         self._deny_log_file(path)          # D13: журналы — только через /api/logs (с маскировкой)
         room = self._artifact_room((query.get("room") or [""])[0])
         if room is not None:

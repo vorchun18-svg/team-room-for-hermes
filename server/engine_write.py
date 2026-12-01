@@ -52,6 +52,31 @@ DECOMPOSE_TIMEOUT = 180
 MAX_TEXT = 200_000
 CREATED_BY = "Комната команды"
 TENANT_PREFIX = "room:"
+#: W32-A2 (Д34): корень комнаты создаётся СРАЗУ руководителю (без `--triage`) — иначе
+#: карточку разбирает авто-декомпозер Hermes и плодит ветки. Ветки/подзадачи, созданные
+#: не человеком и не после «да», помечаются этим префиксом в теле карточки.
+ROOT_LEADER_RULES = (
+    "КАК РАБОТАТЬ С ЭТОЙ ЗАДАЧЕЙ:\n"
+    "- Сначала изучение и ПРЕДЛОЖЕНИЕ плана: что сделано, что нет, шаги, вопросы.\n"
+    "- Свод — предложение. Слова «готово», «закрыто», «передать» статус задачи не меняют; "
+    "статус «Готово» ставит только человек.\n"
+    "- Новые ветки и подзадачи — предложением с обоснованием. Создавать их можно только "
+    "после «да» человека.\n"
+    "- Ждёшь другую карточку — скажи прямо, чего ждёшь; не блокируй задачу текстом.")
+PROPOSAL_MARK = "ПРЕДЛОЖЕНИЕ (создано не человеком — без «да» работу не начинать)"
+PROPOSAL_LINE = PROPOSAL_MARK + ": "
+
+
+def mark_proposal(body: str, reason: str = "") -> str:
+    """Пометить тело карточки как ПРЕДЛОЖЕНИЕ (Д34): ветка/подзадача ждёт «да».
+
+    Одна метка на тело: повторная пометка не дублируется (идемпотентно).
+    """
+    text = body if isinstance(body, str) else str(body or "")
+    if text.startswith(PROPOSAL_MARK):
+        return text
+    head = PROPOSAL_LINE + (reason.strip() + "\n\n" if reason.strip() else "\n")
+    return head + text
 
 
 _ACTIONS = ("dispatch", "comment", "answer", "unblock", "reassign", "rework", "retry",
@@ -466,7 +491,8 @@ def _push_reasoning(cfg, board: str, card_id: str, reasoning: str) -> list:
 
 def create_request(cfg, room: dict, slug: str, title: str, body: str, *,
                    brief: bool = False, idem_key: str | None = None,
-                   model_profile: str | None = None) -> dict:
+                   model_profile: str | None = None,
+                   leader_ready: bool = True) -> dict:
     """Создать корневую карточку запроса (triage) с телом и вернуть {root_id, warning}.
 
     ``brief=True`` — тело в режиме брифа проекта (WAVE 9, A5); ``idem_key`` — свой ключ
@@ -475,6 +501,11 @@ def create_request(cfg, room: dict, slug: str, title: str, body: str, *,
     модели в корень больше НЕ пишется (W23 §2.2): карточка создаётся в `triage`, где
     исполнителя ещё нет, а «модель руководителя» в корне и была причиной работы на
     чужой модели. Модель профиля исполнителя движок берёт сам.
+
+    ``leader_ready=True`` (W32-A2, Д34, значение по умолчанию) — корень комнаты идёт сразу
+    руководителю (`--assignee`, без `--triage`), иначе его разбирает авто-декомпозер Hermes
+    и плодит ветки без «да». ``leader_ready=False`` — осознанно оставить разбор (нет
+    руководителя или вызывающий код сам разложил работу).
     """
     if not isinstance(room, dict):
         raise EngineWriteError("bad_request", "Не передана комната задачи.")
@@ -491,20 +522,33 @@ def create_request(cfg, room: dict, slug: str, title: str, body: str, *,
         raise EngineWriteError("bad_request", "В заголовке или теле карточки есть NUL-байт.",
                                detail={"field": "title" if "\x00" in title else "body"})
     body = with_context_pack(cfg, room, brief_body(cfg, room, body) if brief else body)   # WAVE 8/9
+    # W32-A2 (Д34): корень, который ставит человек, идёт СРАЗУ руководителю — без `triage`,
+    # иначе его разбирает авто-декомпозер Hermes и создаёт ветки без «да». Правило «ветки
+    # только предложением» сказано в теле: своего поля у доски нет.
+    lead = str((room.get("orchestrator") or "")).strip() if leader_ready else ""
+    if lead:
+        body = body.rstrip() + "\n\n" + ROOT_LEADER_RULES
     # W13-A: руководитель создаёт карточки детей сам — в теле должно быть прямо сказано,
     # какая модель/провайдер выбраны для каждого исполнителя (иначе движок берёт модель
     # профиля: именно так работа уходила на `glm-5.3-flash` вместо выбранной в комнате).
     body = _with_models_block(cfg, room, body)
-    # W23 §2.2: корневая карточка создаётся в `triage` — исполнителя ещё НЕТ, поэтому
-    # переопределение модели не ставится вообще (прежде сюда попадала модель
-    # руководителя и оставалась после назначения исполнителя — так работа `team-local`
-    # ушла на `claude-sonnet-5-5`). Чью модель применять, решит движок по профилю
-    # исполнителя; выбор комнаты закрепит сторож, когда исполнитель появится.
+    # W32-A2 (Д34): `--assignee` руководителя вместо `--triage`. W23 §2.2: модель
+    # руководителя пишем в create так же, как `create_child_card` — иначе до установки
+    # SQL-триггера карточка стартует на модели профиля (W32-критик P1-2).
+    assignee = ""
     model_args: list = []
     settings: dict = {}
+    if lead:
+        try:
+            assignee = assert_profile(cfg, lead, allow_unassign=False, field="assignee")
+        except Exception:                # noqa: BLE001 — нет такого профиля: прежний путь
+            assignee = ""
+    if assignee:
+        model_args, settings = _model_args(cfg, room, assignee)
     path = _write_body(cfg, body, slug)
     try:
-        args = ["create", title, "--triage", opt("tenant", tenant), opt("created-by", CREATED_BY),
+        args = ["create", title, opt("assignee", assignee) if assignee else "--triage",
+                opt("tenant", tenant), opt("created-by", CREATED_BY),
                 *model_args,
                 opt("idempotency-key", str(idem_key or slug)), opt("body-file", path), "--json"]
         data, _ms = _run_json(cfg, board, args)
@@ -533,6 +577,69 @@ def create_request(cfg, room: dict, slug: str, title: str, body: str, *,
                        "message": "Задача создана, но уровень мышления не применился. "
                                   "Проверьте выбор модели в комнате."}
     return {"root_id": root_id, "warning": warning}
+
+
+def create_handover_request(cfg, room: dict, slug: str, title: str, body: str, *,
+                            idem_key: str | None = None) -> dict:
+    """Создать карточку ПЕРЕДАЧИ пакета сразу в `blocked` — работа не идёт.
+
+    Отличие от ``create_request``: по Д34 корень комнаты идёт сразу руководителю, а
+    передача пакета (W32-B2, Д40) работу НЕ запускает. Карточка создаётся СРАЗУ в
+    непрерываемом состоянии ``blocked`` (``--initial-status blocked``): в ``triage``
+    её разобрал бы авто-декомпозер, а ``block`` умеет парковать только
+    ``running``/``ready``. Пока человек в комнате не нажмёт «Продолжить», диспетчер
+    и декомпозер карточку не видят.
+
+    Возвращает ``{root_id, parked, warning}``; ``parked=False`` — отказ передачи
+    (исключение), а не «предупреждение»: молча оставлять карточку в ``triage`` нельзя.
+    """
+    if not isinstance(room, dict):
+        raise EngineWriteError("bad_request", "Не передана комната задачи.")
+    board = (room.get("board") or "").strip()
+    if not board:
+        raise EngineWriteError("bad_request", "У комнаты не указана доска канбана.")
+    if not (slug or "").strip():
+        raise EngineWriteError("bad_request", "Не указан слаг задачи.")
+    tenant = (room.get("tenant") or f"{TENANT_PREFIX}{room.get('id') or ''}").strip()
+    body = body if isinstance(body, str) else str(body or "")
+    title = _title(title, body)
+    if "\x00" in title or "\x00" in body:
+        raise EngineWriteError("bad_request", "В заголовке или теле карточки есть NUL-байт.",
+                               detail={"field": "title" if "\x00" in title else "body"})
+    body = with_context_pack(cfg, room, body)                       # WAVE 8: контекст комнаты
+    body = _with_models_block(cfg, room, body)
+    path = _write_body(cfg, body, slug)
+    try:
+        args = ["create", title, "--initial-status", "blocked",
+                opt("tenant", tenant), opt("created-by", CREATED_BY),
+                opt("idempotency-key", str(idem_key or slug)), opt("body-file", path), "--json"]
+        data, _ms = _run_json(cfg, board, args)
+    finally:
+        try:
+            path.unlink()
+        except Exception:  # noqa: BLE001 - уборка временного тела не должна ронять запись
+            pass
+    root_id = str((data or {}).get("id") or "")
+    if not root_id:
+        raise EngineWriteError("engine_error", "Канбан не вернул id созданной карточки.",
+                               json.dumps(data, ensure_ascii=False)[:600])
+    parked = str((data or {}).get("status") or "") == "blocked"
+    warning = None
+    if not parked:
+        # Движок не принял initial-status: пробуем штатную парковку, но только
+        # ready/running; иначе передача не состоялась — карточку оставлять нельзя.
+        try:
+            card_block(cfg, board, root_id,
+                       reason="Передача пакета: работа не запущена — решает человек",
+                       kind="needs_input")
+            parked = True
+        except Exception as exc:  # noqa: BLE001 - причина нужна человеку
+            raise EngineWriteError(
+                "engine_error",
+                "Передача не удалась: карточка не встала в «ждёт решения» (%s)."
+                % str(exc)[:160],
+                detail={"root_id": root_id, "reason": "park_failed"}) from exc
+    return {"root_id": root_id, "parked": parked, "warning": warning}
 
 
 def create_subtask_request(cfg, room: dict, slug: str, title: str, body: str,
@@ -625,7 +732,7 @@ def _with_models_block(cfg, room: dict, body: str) -> str:
 
 def create_child_card(cfg, room: dict, board: str, parent_id: str, assignee: str,
                       title: str, body: str, kind: str, idem_key: str | None = None,
-                      routine: bool = False) -> str:
+                      routine: bool = False, proposal: bool = False) -> str:
     """Создать карточку-ребёнка (критик/доработка/подзадача) и вернуть её id.
 
     Модель/провайдер участника передаются сразу в `create` (W13-A): раньше карточка
@@ -635,6 +742,10 @@ def create_child_card(cfg, room: dict, board: str, parent_id: str, assignee: str
 
     ``routine=True`` — рутинная карточка (автообновление свода): модель комнаты для
     рутинного сведения, если выбрана, иначе модель исполнителя (W29-Q9).
+
+    ``proposal=True`` (W32-A2, Д34) — карточка создана НЕ человеком и не после «да»:
+    тело помечается :data:`PROPOSAL_MARK`, чтобы руководитель и проверка видели, что
+    это предложение ветки, а не начатая работа.
     """
     if not (assignee or "").strip():
         raise EngineWriteError("bad_request", "Не указан исполнитель новой карточки.")
@@ -644,6 +755,8 @@ def create_child_card(cfg, room: dict, board: str, parent_id: str, assignee: str
     parent_id = assert_task_id(parent_id, "parent_id")
     tenant = (room.get("tenant") or f"{TENANT_PREFIX}{room.get('id') or ''}").strip()
     body = body if isinstance(body, str) else str(body or "")
+    if proposal:
+        body = mark_proposal(body, "ветка предложена, а не создана человеком")
     key = idem_key or f"tr-{kind}-{parent_id}-{hashlib.sha1(body.encode('utf-8')).hexdigest()[:10]}"
     model_args, settings = (_routine_args(cfg, room, assignee) if routine
                             else _model_args(cfg, room, assignee))
@@ -686,6 +799,28 @@ def card_reclaim(cfg, board: str, task_id: str, *, reason: str = "") -> dict:
     _out, ms = _run(cfg, board, ["reclaim", task_id, opt("reason", text)])
     return {"ok": True, "detail": f"Работа с карточки {task_id} снята.", "cmd_ms": ms,
             "task_id": task_id}
+
+
+def resume_card(cfg, board: str, task_id: str, *, reason: str = "") -> dict:
+    """Снять паузу штатным механизмом W23 (`kanban_atomic.resume`) — «Продолжить» (Д32).
+
+    Один путь для корня, который руководитель сам загнал в `blocked`, и для карточки,
+    которую Hermes увёл в `triage` по `block_loop_detected`: своего SQL нет, запуском
+    занимается движок. Возвращает ``{ok, status, steps}`` — ошибки движка летят наверх.
+    """
+    task_id = assert_task_id(task_id, "task_id")
+    try:
+        try:
+            from . import kanban_atomic as atomic
+        except ImportError:              # pragma: no cover - плоский импорт
+            import kanban_atomic as atomic  # type: ignore
+        res = atomic.resume(cfg, board, task_id,
+                            reason=_reason(reason or "продолжаем после остановки")) or {}
+    except EngineWriteError:
+        raise
+    return {"ok": bool((res or {}).get("ok", True)), "task_id": task_id,
+            "status": str((res or {}).get("status") or ""),
+            "steps": [str(step) for step in ((res or {}).get("steps") or [])]}
 
 
 def card_block(cfg, board: str, task_id: str, *, reason: str = "",

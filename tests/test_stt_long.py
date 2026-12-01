@@ -136,6 +136,76 @@ class TestRecordLimit(unittest.TestCase):
         self.assertGreater(float(status["part_seconds"]), 0)
 
 
+def _ebml_id(elem_id: int) -> bytes:
+    """Идентификатор EBML минимальной шириной (как в спецификации)."""
+    width = 1
+    while elem_id >= (1 << (8 * width)) and width < 4:
+        width += 1
+    return elem_id.to_bytes(width, "big")
+
+
+def _ebml_size(size: int) -> bytes:
+    """Размер элемента как EBML-vint (маркер в первом байте)."""
+    for width in range(1, 9):
+        if size < (1 << (7 * width)) - 1:
+            return (size | (1 << (7 * width))).to_bytes(width, "big")
+    raise ValueError(size)
+
+
+def _ebml(elem_id: int, body: bytes) -> bytes:
+    return _ebml_id(elem_id) + _ebml_size(len(body)) + body
+
+
+def _opus_packet() -> bytes:
+    """Пакет Opus на 20 мс: TOC config 31 (CELT FB, 20 мс), один кадр."""
+    return bytes([0xF8, 0x00, 0x00])
+
+
+def _webm_with_frames(count: int, step_ms: int = 20, cluster_ms: int = 0) -> bytes:
+    """Минимальный WebM: один кластер с `count` блоками по одному кадру Opus."""
+    body = _ebml(0xE7, cluster_ms.to_bytes(2, "big"))
+    for index in range(count):
+        rel = index * step_ms
+        block = b"\x81" + int(rel).to_bytes(2, "big", signed=True) + b"\x80" + _opus_packet()
+        body += _ebml(0xA3, block)
+    return _ebml(0x18538067, _ebml(0x1F43B675, body))
+
+
+def _media_recorder_part(count: int, *, header: bool = True, per_cluster: int = 50,
+                         step_ms: int = 20, payload: int = 250, target_size: int = 0) -> bytes:
+    """Часть MediaRecorder: таймкоды КАЖДОГО кластера начинаются с нуля.
+
+    Так браузер отдаёт куски длинной записи: без EBML-заголовка (``header=False``)
+    и с перезапуском относительных меток. Сумма кадров — правда, последняя
+    метка — нет. ``target_size`` добивает файл EBML Void до точного размера.
+    """
+    clusters = b""
+    sent = 0
+    while sent < count:
+        chunk = min(per_cluster, count - sent)
+        body = _ebml(0xE7, (0).to_bytes(2, "big"))       # таймкод кластера — с нуля
+        for index in range(chunk):
+            rel = index * step_ms
+            packet = _opus_packet() + b"\x00" * max(0, payload - len(_opus_packet()))
+            block = b"\x81" + int(rel).to_bytes(2, "big", signed=True) + b"\x80" + packet
+            body += _ebml(0xA3, block)
+        clusters += _ebml(0x1F43B675, body)
+        sent += chunk
+    segment = _ebml(0x18538067, clusters)
+    head = _ebml(0x1A45DFA3, b"\x42\x86\x81\x01\x42\xF7\x81\x01") if header else b""
+    data = head + segment
+    if target_size and len(data) < target_size:
+        pad = target_size - len(data)                    # Void: парсер пропускает
+        for _ in range(4):
+            void = _ebml(0xEC, b"\x00" * max(0, pad))
+            total = len(data) + len(void)
+            if total == target_size:
+                data += void
+                break
+            pad -= total - target_size
+    return data
+
+
 class TestRecordingStorage(unittest.TestCase):
     """Части записи на диске: сохранить, найти, прочитать, убрать."""
 
@@ -151,14 +221,17 @@ class TestRecordingStorage(unittest.TestCase):
         first = stt.save_part(self.cfg, self.rid, 1, b"a" * 3000, "audio/webm")
         second = stt.save_part(self.cfg, self.rid, 2, b"b" * 6000, "audio/webm")
         self.assertEqual(first["part"], 1)
-        self.assertAlmostEqual(first["seconds_est"], 1.0, places=2)
+        # Не webm (мусор) — считаем по реальной скорости записи 16,1 КБ/с,
+        # а не «размер / 3000» (дефект 54).
+        self.assertAlmostEqual(first["seconds_est"], round(3000 / 16100.0, 2), places=2)
+        self.assertEqual(first["seconds_source"], "rate")
         self.assertEqual(second["parts_total"], 2)
 
         view = stt.recording_view(self.cfg, self.rid)
         self.assertEqual(view["parts_total"], 2)
         self.assertEqual([row["n"] for row in view["parts"]], [1, 2])
         self.assertEqual(view["bytes"], 9000)
-        self.assertGreater(view["seconds_est"], 2.9)
+        self.assertAlmostEqual(view["seconds_est"], round(9000 / 16100.0, 2), places=2)
 
         payload, ctype = stt.read_part(self.cfg, self.rid, 2)
         self.assertEqual(payload, b"b" * 6000)
@@ -168,12 +241,76 @@ class TestRecordingStorage(unittest.TestCase):
         self.assertFalse(stt.recordings_root(self.cfg).joinpath(self.rid).exists())
         self.assertFalse(stt.drop_recording(self.cfg, self.rid))
 
+    def test_duration_from_opus_frames(self):
+        """Длительность — по кадрам Opus, а не по размеру файла (дефект 54)."""
+        data = _webm_with_frames(50)                 # 50 кадров по 20 мс = 1,0 с
+        seconds, source = stt._duration_detail(len(data), ".webm", data)
+        self.assertEqual(source, "frames")
+        self.assertAlmostEqual(seconds, 1.0, places=2)
+        # Тот же файл «по размеру» дал бы совсем другое число — старый расчёт врал.
+        self.assertNotAlmostEqual(seconds, len(data) / 3000.0, places=2)
+
+        saved = stt.save_part(self.cfg, self.rid, 1, data, "audio/webm")
+        self.assertEqual(saved["seconds_source"], "frames")
+        self.assertAlmostEqual(saved["seconds_est"], 1.0, places=2)
+
+    def test_duration_of_media_recorder_part_sums_frames_not_last_timecode(self):
+        """Части MediaRecorder: таймкоды перезапускаются — длина = сумма кадров.
+
+        Файл ровно 908 115 байт ≈ 56,3 с: 2816 кадров по 20 мс. Последняя метка
+        (каждый кластер с нуля) дала бы ~1 с — прежний дефект 1,02 с вместо 20 с.
+        """
+        data = _media_recorder_part(2816, target_size=908115)
+        self.assertEqual(len(data), 908115)
+        seconds, source = stt._duration_detail(len(data), ".webm", data)
+        self.assertEqual(source, "frames")
+        self.assertAlmostEqual(seconds, 56.32, delta=0.1)
+
+        # Обрезанная часть той же записи — без EBML-заголовка, с теми же
+        # перезапусками: 704 кадра по 20 мс = 14,08 с (а не 1 с последней метки).
+        part = _media_recorder_part(704, header=False)
+        seconds, source = stt._duration_detail(len(part), ".webm", part)
+        self.assertEqual(source, "frames")
+        self.assertAlmostEqual(seconds, 14.08, delta=0.1)
+
+    def test_duration_uses_real_recording_rate(self):
+        """Не webm — запасная оценка по реальной скорости записи: 908 115 байт ≈ 56,3 с."""
+        seconds, source = stt._duration_detail(908115, ".webm", b"\x00" * 16)
+        self.assertEqual(source, "rate")
+        self.assertAlmostEqual(seconds, 56.3, delta=0.5)
+        # Прежняя константа 3000 байт/с давала 302 с — в шесть раз больше.
+        self.assertLess(seconds, 302.0 / 4)
+
+    def test_recording_active_file(self):
+        """Идёт запись — общий файл «recording-active.json» свежий (контракт с сторожем)."""
+        path = stt.recording_active_path(self.cfg)
+        self.assertFalse(path.exists(), "до первой части файла нет — это норма")
+        stt.save_part(self.cfg, self.rid, 1, b"a" * 1000, "audio/webm")
+        self.assertTrue(path.is_file())
+        state = stt.read_recording_active(self.cfg)
+        self.assertTrue(state["fresh"], "свежая отметка — сервер не перезапускать")
+        self.assertLess(state["age_s"], 120)
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertGreater(int(saved["updated_at"]), 0)
+        stt.drop_recording(self.cfg, self.rid)
+        self.assertTrue(path.is_file(), "файл остаётся: устареет сам")
+
     def test_same_part_is_replaced_not_duplicated(self):
         stt.save_part(self.cfg, self.rid, 1, b"a" * 1000, "audio/webm")
         stt.save_part(self.cfg, self.rid, 1, b"a" * 2000, "audio/webm")
         view = stt.recording_view(self.cfg, self.rid)
         self.assertEqual(view["parts_total"], 1)
         self.assertEqual(view["bytes"], 2000)
+
+    # P2: короткий запоздавший снимок не затирает полную часть с тем же номером
+    def test_short_late_snapshot_does_not_overwrite_longer_part(self):
+        stt.save_part(self.cfg, self.rid, 1, b"a" * 4000, "audio/webm")
+        saved = stt.save_part(self.cfg, self.rid, 1, b"a" * 200, "audio/webm")
+        self.assertTrue(saved.get("skipped"))
+        view = stt.recording_view(self.cfg, self.rid)
+        self.assertEqual(view["bytes"], 4000, "полная часть затёрта коротким снимком")
+        path = Path(stt.list_parts(self.cfg, self.rid)[0]["path"])
+        self.assertEqual(path.stat().st_size, 4000)
 
     def test_invalid_ids_and_numbers(self):
         for rid in ("", "x", "../hermes", "R_ПРИВЕТ", "a" * 60):

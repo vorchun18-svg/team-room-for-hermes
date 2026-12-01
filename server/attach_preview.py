@@ -163,14 +163,71 @@ def _under(path: Path, root: Path) -> bool:
         return False
 
 
+#: Каталоги ВНУТРИ `data_dir`, которые остаются закрытыми (Д47): состояние,
+#: журналы и служебные прогоны приложения — там секреты из argv/stderr.
+DATA_FORBIDDEN_SEGMENTS = frozenset({"state", "logs", "log", "run", "runs",
+                                     "backups", "secrets", "tmp"})
+#: Имена файлов-настроек внутри `data_dir`: их тоже не показываем.
+DATA_FORBIDDEN_FILE = re.compile(r"(?i)^(?:config|settings|secret|secrets|credentials|token)"
+                                 r"[^\\/]*\.(?:ya?ml|json|ini|toml|env|cfg|conf)$")
+
+
+def _data_path(cfg) -> Path | None:
+    """Разрешённый каталог данных приложения (или None)."""
+    value = getattr(cfg, "data_dir", None)
+    if not value:
+        return None
+    try:
+        return Path(value).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _data_guard(cfg, target: Path) -> str:
+    """Можно ли показывать файл из `data_dir` и его подкаталогов (Д47).
+
+    Дефект 47: `_forbidden_dirs` запрещает каталог программы целиком, а исключён
+    был только сам `data_dir` — его подкаталоги (`stt-recordings`, отчёты,
+    материалы) отвечали 403. Каталог данных и его подкаталоги показываем,
+    кроме состояния, конфигов, журналов и служебных прогонов.
+
+    * ``"na"`` — файл вне `data_dir`, решает общий список запретов;
+    * ``"allow"`` — внутри каталога данных и не служебный;
+    * ``"deny"`` — внутри каталога данных, но служебный.
+    """
+    data_path = _data_path(cfg)
+    if data_path is None or not _under(target, data_path):
+        return "na"
+    try:
+        rel = target.relative_to(data_path)
+    except ValueError:                                            # pragma: no cover
+        return "na"
+    if any(part.lower() in DATA_FORBIDDEN_SEGMENTS for part in rel.parts[:-1]):
+        return "deny"
+    if DATA_FORBIDDEN_FILE.match(target.name):
+        return "deny"
+    for attr in ("state_dir", "log_dir"):
+        value = getattr(cfg, attr, None)
+        if not value:
+            continue
+        try:
+            extra = Path(value).resolve()
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if _under(target, extra):
+            return "deny"
+    return "allow"
+
+
 def _forbidden_dirs(cfg) -> list:
     """Каталоги, из которых предпросмотр не показываем никогда.
 
     Системные каталоги Windows, конфиги Hermes и профили, каталог программы,
     журналы и состояние приложения: там секреты из argv/stderr и служебные файлы.
     Отдельно добавляем то, что уже запрещено показу файлов (`project_dir`
-    `_forbidden_roots`). Сам `data_dir` не запрещён — в нём лежат отчёты и
-    материалы, которые показывать как раз нужно.
+    `_forbidden_roots`). Сам `data_dir` и его подкаталоги не запрещены — в нём
+    лежат отчёты, записи диктовки и материалы, которые показывать нужно (Д47);
+    служебное внутри каталога данных отсекает `_data_guard`.
     """
     out = []
     candidates: list = []
@@ -228,11 +285,20 @@ def resolve_file(cfg, path, roots=None) -> Path:
     if target.suffix.lower() == ".pem" or config_mod.is_denied_name(target.name):
         raise AttachError("secret", "Файл похож на секрет (ключ или пароль) — предпросмотр не показываем.",
                           403, path=raw)
-    for forbidden in _forbidden_dirs(cfg):
-        if _under(target, forbidden):
-            raise AttachError("forbidden_dir",
-                              "Файл лежит в служебном каталоге приложения или Hermes — "
-                              "предпросмотр не показываем.", 403, path=raw)
+    # Д47: каталог данных приложения и его подкаталоги показываем — здесь лежат
+    # записи диктовки, отчёты и материалы задач. Служебное внутри него (state,
+    # конфиги, журналы, прогоны) остаётся закрытым.
+    data_state = _data_guard(cfg, target)
+    if data_state == "deny":
+        raise AttachError("forbidden_dir",
+                          "Файл лежит в служебной папке приложения (состояние, настройки, "
+                          "журналы) — предпросмотр не показываем.", 403, path=raw)
+    if data_state != "allow":
+        for forbidden in _forbidden_dirs(cfg):
+            if _under(target, forbidden):
+                raise AttachError("forbidden_dir",
+                                  "Файл лежит в служебном каталоге приложения или Hermes — "
+                                  "предпросмотр не показываем.", 403, path=raw)
     # Символическая ссылка не должна уводить за пределы выбранного файла:
     # если исходный путь был внутри разрешённого корня, цель обязана быть там же.
     allowed = [Path(r).resolve() for r in (roots if roots is not None else cfg.allowed_roots)

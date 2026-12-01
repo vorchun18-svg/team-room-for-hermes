@@ -95,9 +95,16 @@ test('старт: явный «дом» #/ НЕ перекидывается н�
 });
 
 test('старт: пустой адрес — стартовая страница из настроек', () => {
+  // E (дефект 53): «Сегодня» больше не выкидывает из запомненного места —
+  // после перезагрузки окна открывается карточка, где человек остановился.
   const today = planStart({ urlHash: '', startPref: START_TODAY, stored: STORED, roomIds: ROOMS, tabIds: TABS });
-  assert.equal(today.hash, '#/today');
-  assert.equal(today.why, 'pref-today');
+  assert.equal(today.hash, '#/room/cafe/request/t_9f3c2a10', 'запомненное место сильнее «Сегодня»');
+  assert.equal(today.why, 'remembered');
+
+  // Первый запуск: места ещё нет — открывается «Сегодня».
+  const first = planStart({ urlHash: '', startPref: START_TODAY, stored: null, roomIds: ROOMS, tabIds: TABS });
+  assert.equal(first.hash, '#/today');
+  assert.equal(first.why, 'pref-today');
 
   const rooms = planStart({ urlHash: '', startPref: START_ROOMS, stored: STORED, roomIds: ROOMS, tabIds: TABS });
   assert.equal(rooms.hash, '#/');
@@ -130,10 +137,16 @@ test('старт: явный адрес в строке сильнее наст�
 });
 
 test('старт: «Сегодня» без списка комнат — ждём, адрес не выдумываем', () => {
-  const plan = planStart({ urlHash: '', startPref: START_TODAY, stored: STORED, roomIds: null, tabIds: TABS });
+  // Памяти нет — решать «Сегодня» нечем: ждём /api/rooms под заглушкой.
+  const plan = planStart({ urlHash: '', startPref: START_TODAY, stored: null, roomIds: null, tabIds: TABS });
   assert.equal(plan.ready, false);
   assert.equal(plan.hash, '');
   assert.equal(plan.why, 'wait-rooms');
+  // Есть запомненное место — ждать нечего (дефект 53: то же место после перезагрузки).
+  const kept = planStart({ urlHash: '', startPref: START_TODAY, stored: STORED, roomIds: null, tabIds: TABS });
+  assert.equal(kept.ready, true);
+  assert.equal(kept.hash, '#/room/cafe/request/t_9f3c2a10');
+  assert.equal(kept.why, 'remembered');
   // Список пришёл и он пуст — открываем «Комнаты» (пустой свод бессмыслен).
   const empty = planStart({ urlHash: '', startPref: START_TODAY, stored: STORED, roomIds: [], tabIds: TABS });
   assert.equal(empty.hash, '#/');

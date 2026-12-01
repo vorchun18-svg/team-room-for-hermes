@@ -174,6 +174,13 @@ export function liveLineText(live) {
   const behind = liveCountsText(l.behind);
   if (state === 'updating') return version ? `Обновляется… версия ${version + 1}` : 'Обновляется…';
   // W21-S2 (B-46): ждём карточки команды — не «отстаём», а ждём; текст сервера важнее.
+  // W32-A2 (Д32): руководитель остановился — человеку нужно решение, а не «ещё в работе».
+  if (state === 'leader_stopped') {
+    const leader = l.leader && typeof l.leader === 'object' ? l.leader : {};
+    const hint = String(leader.hint || '').trim();
+    return hint ? `Руководитель остановился — нужно ваше решение · ${hint}`
+      : 'Руководитель остановился — нужно ваше решение';
+  }
   if (state === 'waiting_cards') return 'Обновится после завершения работы команды';
   if (state === 'pending') {
     return behind ? `Не учтено: ${behind} — свод обновится сам` : 'Отстаёт — свод обновится сам';
@@ -688,6 +695,29 @@ export function createAnswer(R) {
   }
 
   /**
+   * «Продолжить» для остановившегося руководителя (Д32): действие из
+   * `synthesis.live.actions`; запуск — тот же штатный механизм, что у сервера.
+   */
+  async function resumeLeader(btn) {
+    if (svodBusy) return;
+    if (!rid || !ctx || !ctx.api || typeof ctx.api.post !== 'function') return;
+    svodBusy = true;
+    if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
+    try {
+      await ctx.api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
+                         { action: 'resume_leader' });
+      ctx.toast('Руководитель возвращён в работу — свод обновится сам', 'ok');
+    } catch (err) {
+      const msg = String((err && err.message) || '').trim();
+      ctx.toast(msg || 'Не удалось вернуть руководителя в работу', 'danger');
+    } finally {
+      svodBusy = false;
+      if (btn) { btn.disabled = false; btn.classList.remove('is-busy'); }
+      try { await R.refresh({ force: true }); } catch { /* страница обновится опросом */ }
+    }
+  }
+
+  /**
    * Строка «Актуально на … · версия N · учтено: …» / «Обновляется…» / «Отстаёт…»
    * с кнопкой «Обновить сейчас». Заменяет прежнюю плашку «в своде не учтено».
    * @param {object} d detail
@@ -701,6 +731,11 @@ export function createAnswer(R) {
     const text = liveLineText(live);
     const busy = state === 'updating';
     const canRefresh = !busy && state !== 'off' && !(d && d.archived);
+    // W32-критик P1-3: кнопка «Продолжить» рисуется из live.actions, иначе
+    // «руководитель остановился» — тупик без рабочей кнопки.
+    const actions = Array.isArray(live.actions) ? live.actions : [];
+    const canResume = state === 'leader_stopped' && !(d && d.archived)
+      && actions.some((a) => a && String(a.id || '') === 'resume_leader');
     // W24-N1 (§2.4): главная кнопка одна и по состоянию. Когда свод отстаёт —
     // это «Обновить сейчас» (вид primary), когда актуален — тихая пересборка.
     const leading = ['pending', 'stale', 'waiting_cards'].includes(state);
@@ -714,6 +749,13 @@ export function createAnswer(R) {
       : icon(LIVE_ICON[state] || 'info', { size: 12 }),
     h('span', { class: 'req-answer__live-text' }, text),
     h('div', { class: 'spacer' }),
+    canResume ? h('button', {
+      type: 'button',
+      class: 'btn btn--sm btn--primary req-answer__live-btn',
+      'data-action': 'resume-leader',
+      title: 'Вернуть руководителя в работу штатным механизмом',
+      onclick: (e) => resumeLeader(e && e.currentTarget),
+    }, icon('play', { size: 12 }), 'Продолжить') : null,
     canRefresh ? h('button', {
       type: 'button',
       class: 'btn btn--sm req-answer__live-btn ' + (leading ? 'btn--primary' : 'btn--ghost'),

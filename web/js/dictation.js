@@ -43,8 +43,10 @@ export const MAX_RECORD_MS = 10 * 60 * 1000;
 /** Меньше этого лимит не опускаем, даже если в Hermes стоит 120 секунд. */
 export const MIN_RECORD_MS = 10 * 60 * 1000;
 /** Длина части записи по умолчанию (сервер присылает свою: `part_seconds`). */
-export const DEFAULT_PART_MS = 2 * 60 * 1000;
+export const DEFAULT_PART_MS = 20 * 1000;
 const PART_MIN_MS = 10 * 1000;
+/** Ниже этого уровня (RMS) часть считается тишиной — говорим об этом ДО распознавания. */
+const SILENT_LEVEL = 0.004;
 
 const WARN_BEFORE_MS = 30 * 1000;          // за 30 с — подсказка
 const TICK_MS = 250;
@@ -54,6 +56,7 @@ const TRANS_URL = '/api/stt/transcribe';
 const STATUS_URL = '/api/stt/status';
 const REC_URL = '/api/stt/recordings';
 const SETTINGS_TTL_MS = 60 * 1000;
+const SERVER_TTL_MS = 15 * 1000;          // как часто перечитываем записи с сервера
 
 const ERR_PERMISSION = 'Разрешите микрофон: значок замка рядом с адресом → Микрофон → Разрешить. Пока можно печатать вручную.';
 const ERR_NO_MIC = 'Микрофон не найден. Подключите его и попробуйте снова — пока можно печатать вручную.';
@@ -64,6 +67,7 @@ const ERR_EMPTY = 'Речь не обнаружена. Попробуйте ещ
 const ERR_NET = 'Не удалось отправить запись. Текст не пропал — нажмите «Распознать ещё раз».';
 const ERR_KEPT = 'Запись сохранена — нажмите «Распознать ещё раз», текст не пропадёт.';
 const MSG_LOADING = 'Загружаю распознавание речи… первый раз — до минуты';
+const SILENCE_HINT = 'Одна часть без речи — текста из неё не будет, остальное придёт.';
 const HINT_REC = 'Говорите — текст встанет туда, где курсор.';
 const HINT_KEEP = 'Поле не заблокировано — можно печатать.';
 
@@ -309,6 +313,31 @@ function onPageHide() {
   }
 }
 
+/** Вкладка скрылась: сохранить текущий кусок, запись не прерывать (дефект 48). */
+function onDocVisibility() {
+  const d = globalThis.document;
+  if (!d || String(d.visibilityState) !== 'hidden') return;
+  for (const mic of instances) {
+    try { mic.saveSnapshot(); } catch (err) { warn('visibilitychange', err); }
+  }
+}
+
+/** Закрытие страницы во время записи: предупредить и успеть сохранить кусок. */
+function onBeforeUnload(ev) {
+  let busy = null;
+  for (const mic of instances) {
+    if (!mic.isRecording()) continue;
+    busy = mic;
+    try { mic.saveSnapshot(); } catch (err) { warn('beforeunload', err); }
+  }
+  if (!busy || !ev) return;
+  // Браузер покажет своё подтверждение — «идёт запись, не закрывайте окно».
+  try {
+    ev.preventDefault();
+    ev.returnValue = '';
+  } catch { /* старый webview */ }
+}
+
 function bindDoc() {
   const d = globalThis.document;
   if (!d || typeof d.addEventListener !== 'function') return;
@@ -316,13 +345,17 @@ function bindDoc() {
     if (boundDoc && typeof boundDoc.removeEventListener === 'function') {
       boundDoc.removeEventListener('keydown', onDocKeydown, true);
       boundDoc.removeEventListener('submit', onDocSubmit, true);
+      boundDoc.removeEventListener('visibilitychange', onDocVisibility);
     }
     d.addEventListener('keydown', onDocKeydown, true);
     d.addEventListener('submit', onDocSubmit, true);
+    // Скрытие страницы: сохранить текущий кусок записи (дефект 48).
+    d.addEventListener('visibilitychange', onDocVisibility);
     boundDoc = d;
   }
   if (!boundWindow && globalThis.addEventListener) {
     globalThis.addEventListener('pagehide', onPageHide);
+    globalThis.addEventListener('beforeunload', onBeforeUnload);
     boundWindow = true;
   }
 }
@@ -332,10 +365,12 @@ function unbindDoc() {
   if (boundDoc && typeof boundDoc.removeEventListener === 'function') {
     boundDoc.removeEventListener('keydown', onDocKeydown, true);
     boundDoc.removeEventListener('submit', onDocSubmit, true);
+    boundDoc.removeEventListener('visibilitychange', onDocVisibility);
   }
   boundDoc = null;
   if (boundWindow && globalThis.removeEventListener) {
     globalThis.removeEventListener('pagehide', onPageHide);
+    globalThis.removeEventListener('beforeunload', onBeforeUnload);
     boundWindow = false;
   }
 }
@@ -406,7 +441,8 @@ export function createMic(target, opts = {}) {
     rid: '', partNo: 0, parts: [], pumping: false, store: true, dropped: false,
     discard: false, slow: false, rotTimer: null, track: null, micLost: false,
     timer: null, meter: null, levelBuf: null, audioCtx: null, analyser: null,
-    learn: null, destroyed: false,
+    learn: null, destroyed: false, peak: 0, confirmAt: 0, serverPending: null,
+    serverAt: 0,
   };
 
   // Один вид на всё приложение (docs/DESIGN-NOTES.md, «Единые компоненты»):
@@ -507,7 +543,11 @@ export function createMic(target, opts = {}) {
       }
       return st.slow ? MSG_LOADING : HINT_REC;
     }
-    if (st.phase === 'transcribing') return st.slow ? MSG_LOADING : HINT_KEEP;
+    if (st.phase === 'transcribing') {
+      // Тихий кусок (дефект 46, поправка): предупреждаем ДО расшифровки.
+      if (st.parts.some((job) => job.silent)) return SILENCE_HINT;
+      return st.slow ? MSG_LOADING : HINT_KEEP;
+    }
     if (st.phase === 'error') return partsHint() || 'Поле не заблокировано — можно печатать.';
     return undefined;
   }
@@ -521,7 +561,7 @@ export function createMic(target, opts = {}) {
       timeText: st.phase === 'recording'
         ? formatClock(Date.now() - st.startedAt) + ' / ' + formatClock(st.maxMs) : '',
       hint: panelHint(),
-      progress: st.phase === 'transcribing' ? progressText() : '',
+      progress: progressText(),
       error: st.error,
       canRetry: Boolean(st.blob) || failed || st.parts.some((job) => job.state === 'new'),
       retryLabel: 'Распознать ещё раз',
@@ -534,30 +574,85 @@ export function createMic(target, opts = {}) {
     refreshRecover();
   }
 
-  /** Строка «есть нерасшифрованная запись» — из локального списка. */
+  /**
+   * Список незаконченных записей с СЕРВЕРА (дефект 46): он живёт трое суток и
+   * переживает и браузер, и переустановку окна. Локальный список — только след;
+   * правду о том, что реально лежит на диске, знает сервер.
+   */
+  async function loadServerPending() {
+    if (st.serverPending && (Date.now() - Number(st.serverAt || 0)) < SERVER_TTL_MS) {
+      return st.serverPending;
+    }
+    try {
+      const res = await fetch(REC_URL + '?limit=20', { credentials: 'same-origin' });
+      if (!res.ok) return st.serverPending || [];
+      const data = await res.json();
+      const rows = Array.isArray(data && data.items) ? data.items : [];
+      st.serverPending = rows
+        .filter((row) => row && row.rid && Number(row.parts_total) > 0)
+        .map((row) => ({
+          rid: String(row.rid),
+          parts: Number(row.parts_total) || 1,
+          // Длительность сервер считает по кадрам Opus, а не по размеру (дефект 54).
+          seconds: Number(row.seconds_est) || 0,
+          at: Number(row.updated_at || row.created_at || 0) * 1000,
+          remote: true,
+        }));
+      st.serverAt = Date.now();
+    } catch (err) {
+      warn('список записей с сервера', err);
+    }
+    return st.serverPending || [];
+  }
+
+  /** Локальный след + серверный список: одна запись — одна строка. */
+  function mergedPending() {
+    const local = store.listPending();
+    const out = local.map((item) => ({ ...item }));
+    const byId = new Map(out.map((item) => [String(item.rid), item]));
+    for (const item of st.serverPending || []) {
+      const same = byId.get(String(item.rid));
+      if (same) {
+        if (item.seconds > 0) same.seconds = item.seconds;
+        same.parts = Math.max(Number(same.parts) || 1, Number(item.parts) || 1);
+        continue;
+      }
+      out.push({ ...item });
+      byId.set(String(item.rid), item);
+    }
+    out.sort((a, b) => Number(b.at || 0) - Number(a.at || 0));
+    return out;
+  }
+
+  /**
+   * Строка «есть нерасшифрованная запись» — из локального следа и с сервера.
+   * Показывается ВСЕГДА, в том числе во время записи: «Надиктовать» не прячет
+   * и не стирает прежние записи (дефект 46).
+   */
   function refreshRecover() {
     if (!panel.isOpen()) return;
-    // Пока где-то идёт запись, показывать «распознать» нечего: её части ещё
-    // пишутся, и вторая панель не должна предлагать их расшифровать.
-    if (activeSession && activeSession !== api && activeSession.isRecording()) {
-      panel.setRecover(null);
-      return;
-    }
-    const items = store.listPending().filter((item) => item.rid !== st.rid
+    const items = mergedPending().filter((item) => String(item.rid) !== String(st.rid)
       || (st.phase === 'idle' && !st.parts.length));
+    // Сервер мог не ответить в первый раз — спросим ещё и перерисуем строку.
+    if (!st.serverPending) {
+      void loadServerPending().then((rows) => { if (rows.length) refreshRecover(); });
+    }
     if (!items.length) { panel.setRecover(null); return; }
     // Панель открыта только ради нерасшифрованной записи — нужен заголовок.
     if (st.phase === 'idle') panel.setTitle('Диктовка');
     const totalS = items.reduce((sum, item) => sum + (Number(item.seconds) || 0), 0);
     const one = items.length === 1 ? items[0] : null;
     const clock = totalS > 0 ? ' · ' + formatClock(totalS * 1000) : '';
+    const busy = Boolean(activeSession && activeSession.isRecording());
     panel.setRecover({
       text: one
         ? 'Есть нерасшифрованная запись' + clock
         : 'Есть нерасшифрованные записи: ' + items.length + clock,
-      hint: one
-        ? 'Наговоренное сохранено — можно распознать и вставить в это поле.'
-        : 'Наговоренное сохранено. Распознаём по одной — начнём с последней.',
+      hint: busy
+        ? 'Она сохранена — можно распознать после «Стоп»: идёт другая запись.'
+        : (one
+          ? 'Наговоренное сохранено — можно распознать и вставить в это поле.'
+          : 'Наговоренное сохранено. Распознаём по одной — начнём с последней.'),
       onRecover: () => { void recoverItem(items[0]); },
       // «Убрать» = убрать ВСЁ, что сейчас показано: иначе при следующем
       // открытии панели вылезала бы следующая запись — «убрал, а оно снова висит».
@@ -685,6 +780,7 @@ export function createMic(target, opts = {}) {
           let sum = 0;
           for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
           const rms = Math.sqrt(sum / buf.length);
+          st.peak = Math.max(Number(st.peak) || 0, rms);
           panel.setLevel(Math.sqrt(rms) * 240);
         } catch { /* уровень не критичен */ }
       };
@@ -841,11 +937,14 @@ export function createMic(target, opts = {}) {
     const n = st.partNo + 1;
     st.partNo = n;
     const job = { n, blob, state: 'new', error: '', text: '', seconds: st.partMs / 1000,
-                  saved: false };
+                  saved: false, silent: Boolean(st.meter) && Number(st.peak) < SILENT_LEVEL };
+    st.peak = 0;                  // уровень следующей части считается заново
     st.parts.push(job);
     try { void store.putPart(st.rid, n, blob); } catch (err) { warn('indexeddb', err); }
     // На диск сервера — сразу, не дожидаясь стопа: обрыв окна не унесёт часть.
-    void savePartOnServer(job);
+    // Обещание храним: очередь распознавания дождётся ЭТОЙ отправки и не пошлёт
+    // ту же часть второй раз (иначе «каждая часть ушла» становится «дважды»).
+    job.savePromise = savePartOnServer(job);
     try {
       store.rememberPending(st.rid, {
         parts: n, seconds: Math.max(0, (Date.now() - (st.startedAt || Date.now())) / 1000),
@@ -953,9 +1052,8 @@ export function createMic(target, opts = {}) {
     }
   }
 
-  /** Пора распознавать? Пока идёт запись — нет; очередь занята — попросим ещё круг. */
+  /** Пора распознавать? Идёт запись — распознаём уже закрытые части (дефект 46). */
   function maybePump() {
-    if (st.phase === 'recording') return;
     if (st.pumping) { st.repump = true; return; }
     if (!st.parts.some((job) => job.state === 'new')) {
       if (st.phase === 'transcribing') allPartsDone();   // распознавать нечего
@@ -1002,7 +1100,8 @@ export function createMic(target, opts = {}) {
 
   /** Часть: сохранить на сервере и распознать (одна повторная попытка на сети). */
   async function sendPart(job) {
-    await savePartOnServer(job);
+    if (job.savePromise) await job.savePromise;
+    else await savePartOnServer(job);
     let attempt = 0;
     for (;;) {
       try {
@@ -1021,6 +1120,9 @@ export function createMic(target, opts = {}) {
 
   /** Все части обработаны: закрыть панель или честно сказать, что осталось. */
   function allPartsDone() {
+    // Запись ещё идёт: закрывать панель нельзя — распознаём закрытые части
+    // по ходу записи, а решение принимает «Стоп» (дефект 46).
+    if (st.phase === 'recording') return;
     if (st.pumping || st.dropped) return;
     if (!st.parts.length) {
       if (st.phase === 'transcribing') {
@@ -1114,7 +1216,17 @@ export function createMic(target, opts = {}) {
   /** Распознать сохранённую запись и вставить текст в это поле. */
   async function recoverItem(item) {
     if (!item || !item.rid) return;
-    if (st.phase === 'recording' || st.phase === 'arming' || st.pumping) return;
+    if (st.phase === 'recording' || st.phase === 'arming') {
+      // Распознавать нечего, пока идёт другая запись, — но человеку это надо сказать.
+      say('Сначала остановите запись — сохранённое распознаем сразу после «Стоп».', 'warn');
+      return;
+    }
+    // Запись может идти в ДРУГОМ поле (одна запись на всё приложение).
+    if (activeSession && activeSession !== api && activeSession.isRecording()) {
+      say('Сначала остановите запись — сохранённое распознаем сразу после «Стоп».', 'warn');
+      return;
+    }
+    if (st.pumping) return;
     const rid = String(item.rid);
     st.parts = [];
     st.partNo = 0;
@@ -1317,40 +1429,62 @@ export function createMic(target, opts = {}) {
   }
 
   /**
+   * Сохранить ТЕКУЩИЙ (недописанный) кусок записи: на сервер маячком, в IndexedDB
+   * и в список незаконченных. Ничего не выбрасываем и не ждём ответа — окно может
+   * исчезнуть мгновенно (дефект 48: так пропали последние 65 секунд).
+   * @returns {boolean} удалось ли отдать кусок
+   */
+  function snapshotCurrentPart() {
+    if (st.phase !== 'recording' && st.phase !== 'arming') return false;
+    const rid = st.rid;
+    if (!rid) return false;
+    const chunks = st.chunks || [];
+    let blob = null;
+    try { blob = new Blob(chunks, { type: (st.rec && st.rec.mimeType) || 'audio/webm' }); }
+    catch { blob = null; }
+    const hasAudio = Boolean(blob && blob.size);
+    // Номер части тот же, что возьмёт закрытие рекордера: полная часть перезапишет
+    // снимок своим содержимым, дубля не будет.
+    const n = st.partNo + 1;
+    try {
+      store.rememberPending(rid, {
+        parts: hasAudio ? n : st.partNo,
+        seconds: Math.max(0, (Date.now() - (st.startedAt || Date.now())) / 1000),
+      });
+    } catch (err) { warn('pending', err); }
+    if (!hasAudio) return false;
+    const nav = globalThis.navigator;
+    const beacon = nav && nav.sendBeacon;
+    try {
+      if (typeof beacon === 'function') {
+        beacon.call(nav, REC_URL + '/' + rid + '/parts/' + n, blob);
+      } else {
+        void fetch(REC_URL + '/' + rid + '/parts/' + n, {
+          method: 'PUT', headers: { 'Content-Type': blob.type || 'audio/webm' },
+          body: blob, credentials: 'same-origin', keepalive: true,
+        }).catch(() => null);
+      }
+    } catch (err) { warn('beacon', err); }
+    try { void store.putPart(rid, n, blob); } catch (err) { warn('indexeddb', err); }
+    return true;
+  }
+
+  /**
+   * Вкладка скрылась (свернули окно, ушли на другой экран): сохраняем текущий
+   * кусок, но запись НЕ останавливаем — человек вернётся и продолжит.
+   * @returns {boolean} был ли отправлен кусок
+   */
+  function saveSnapshot() {
+    return snapshotCurrentPart();
+  }
+
+  /**
    * Страница закрывается: сохранить текущую часть на сервер маячком и в список.
    * Ничего не выбрасываем и не ждём ответа — окно может исчезнуть мгновенно.
    */
   function flushOnHide() {
     if (st.phase !== 'recording' && st.phase !== 'arming') return;
-    const chunks = st.chunks || [];
-    let blob = null;
-    try { blob = new Blob(chunks, { type: (st.rec && st.rec.mimeType) || 'audio/webm' }); }
-    catch { blob = null; }
-    const rid = st.rid;
-    const n = st.partNo + 1;
-    if (rid) {
-      try {
-        store.rememberPending(rid, {
-          parts: blob && blob.size ? n : st.partNo,
-          seconds: Math.max(0, (Date.now() - (st.startedAt || Date.now())) / 1000),
-        });
-      } catch (err) { warn('pending', err); }
-      if (blob && blob.size) {
-        const nav = globalThis.navigator;
-        const beacon = nav && nav.sendBeacon;
-        try {
-          if (typeof beacon === 'function') {
-            beacon.call(nav, REC_URL + '/' + rid + '/parts/' + n, blob);
-          } else {
-            void fetch(REC_URL + '/' + rid + '/parts/' + n, {
-              method: 'PUT', headers: { 'Content-Type': blob.type || 'audio/webm' },
-              body: blob, credentials: 'same-origin', keepalive: true,
-            }).catch(() => null);
-          }
-        } catch (err) { warn('beacon', err); }
-        try { void store.putPart(rid, n, blob); } catch (err) { warn('indexeddb', err); }
-      }
-    }
+    snapshotCurrentPart();
     st.discard = false;
     st.dropped = true;
     releaseMedia();
@@ -1358,6 +1492,45 @@ export function createMic(target, opts = {}) {
     if (activeSession === api) activeSession = null;
     panel.close();
     render();
+  }
+
+  /**
+   * Esc во время записи: сначала вопрос, и только повторное нажатие (или кнопка)
+   * убирает запись. Раньше один Esc молча стирал наговоренное (дефект 46).
+   */
+  function askCancel() {
+    if (st.phase !== 'recording' && st.phase !== 'arming') { cancel(); return; }
+    const now = Date.now();
+    if (st.confirmAt && now - Number(st.confirmAt) < 8000) {
+      st.confirmAt = 0;
+      try { panel.setConfirm(null); } catch { /* панели нет */ }
+      cancel();
+      return;
+    }
+    st.confirmAt = now;
+    openPanel();
+    panel.setConfirm({
+      text: 'Отменить запись? Наговоренное удалится.',
+      hint: 'Нажмите Esc ещё раз, чтобы отменить, — или «Продолжить».',
+      yesLabel: 'Отменить запись',
+      noLabel: 'Продолжить',
+      onYes: () => {
+        st.confirmAt = 0;
+        try { panel.setConfirm(null); } catch { /* панели нет */ }
+        cancel();
+      },
+      onNo: () => {
+        st.confirmAt = 0;
+        try { panel.setConfirm(null); } catch { /* панели нет */ }
+        render();
+      },
+    });
+    setTimeout(() => {
+      if (st.confirmAt !== now || st.destroyed) return;
+      st.confirmAt = 0;
+      try { panel.setConfirm(null); } catch { /* панели нет */ }
+      render();
+    }, 8000);
   }
 
   /* ── «запомнить исправление» ── */
@@ -1408,13 +1581,16 @@ export function createMic(target, opts = {}) {
     retry: () => retryParts(),
     recover: (item) => recoverItem(item),
     pending: () => store.listPending(),
+    serverPending: () => (st.serverPending || []).slice(),
     flushOnHide,
+    saveSnapshot,
     openPanel,
     flash() { btn.classList.add('mic-btn--flash'); setTimeout(() => btn.classList.remove('mic-btn--flash'), 900); },
     cancelFromKey(ev) {
       if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
       if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
-      cancel();
+      // Esc во время записи спрашивает подтверждение (дефект 46).
+      askCancel();
     },
     stopNow() { if (st.phase === 'recording' || st.phase === 'arming') cancel(); },
     destroy() {

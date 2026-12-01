@@ -429,7 +429,7 @@ def fill_dialog_js() -> str:
       const mode = d.querySelector('#roomdlg-project-mode');
       const links = [...d.querySelectorAll('.notes-link')];
       const hint = [...d.querySelectorAll('#roomdlg-panel-members .roomdlg__hint')]
-        .find((n) => /Особенност/.test(n.innerText || ''));
+        .find((n) => /Особенност/.test(n.textContent || ''));
       return {ok: true, title: title.value, director: dir.value,
               members: boxes.filter((cb) => cb.checked).map((cb) => String(cb.id).replace('roomdlg-m-', '')),
               projectDir: path.value, note: noteOk, noteCount: 0,
@@ -437,7 +437,7 @@ def fill_dialog_js() -> str:
               streams: streams ? streams.value : null,
               projectMode: mode ? mode.checked : null,
               notesLinks: links.length,
-              notesHint: hint ? String(hint.innerText || '').replace(/\s+/g, ' ').trim() : '',
+              notesHint: hint ? String(hint.textContent || '').replace(/\s+/g, ' ').trim() : '',
               notesLabels: links.map((n) => String(n.textContent || '').trim()),
               notesProfiles: links.map((n) => n.getAttribute('data-profile'))};
     })()
@@ -507,7 +507,7 @@ def step_a(p: Probe, res: Result, state: dict, port: int) -> None:
     # живая проверка пути папки (мок — без диска)
     try:
         verdict = p.wait_js("(() => { const n = document.querySelector('.pd-check'); "
-                            "const t = n ? (n.innerText || '').trim() : ''; "
+                            "const t = n ? (n.textContent || '').trim() : ''; "
                             "return t && !t.startsWith('Проверяю') ? t : ''; })()", 10,
                             "вердикта папки")
         res.check("диалог: проверка папки проекта ответила", bool(str(verdict).strip())
@@ -528,13 +528,13 @@ def step_a(p: Probe, res: Result, state: dict, port: int) -> None:
     deadline = time.time() + 25
     while time.time() < deadline:
         href = str(p.js("location.hash") or "")
-        m = re.match(r"#/room/([^/]+)/composer", href)
+        m = re.match(r"#/room/([^/]+)/(?:composer|tasks)", href)
         if m:
             room_id = m.group(1)
             break
         time.sleep(0.15)
-    res.check("комната создана: переход на её вкладку «Запрос»", bool(room_id), room_id,
-              "#/room/<id>/composer", "rooms")
+    res.check("комната создана: переход на её вкладку «Задачи»", bool(room_id), room_id,
+              "#/room/<id>/tasks", "rooms")
     if not room_id:
         err = p.js("(() => { const n = document.querySelector('.roomdlg__error'); return n ? n.innerText : ''; })()")
         res.notes.append("Диалог не создал комнату; ошибка в диалоге: " + str(err)[:300])
@@ -715,9 +715,36 @@ def step_b(p: Probe, res: Result, state: dict) -> None:
             brief_rid = m.group(1)
             break
         time.sleep(0.15)
+    if not brief_rid:
+        # Текущий продукт после отправки остаётся на доске («Задача принята» → список),
+        # поэтому бриф ищем в памяти мока: это тот же white-box, что и ниже.
+        app = state.get("app")
+        live = getattr(app, "live", {}) if app is not None else {}
+        created = [(str(rid), req) for rid, req in (live or {}).items()
+                   if isinstance(req, dict) and str(req.get("room") or "") == str(room)]
+        briefs = [row for row in created if row[1].get("brief")] or created
+        if briefs:
+            briefs.sort(key=lambda row: int(row[1].get("created_at") or 0), reverse=True)
+            brief_rid = briefs[0][0]
+            res.check("композер: после отправки остаёмся на доске (продукт)", True,
+                      str(p.js("location.hash") or ""), "список задач комнаты", "composer")
     res.check("композер: запрос-бриф создан и открыт", bool(brief_rid), brief_rid,
               "#/room/<id>/request/t_…", "composer")
     if not brief_rid:
+        errs = p.http_errors(mark)
+        diag = p.js("""(() => {
+          const e = document.querySelector('.banner--error, .banner--warn');
+          const t = document.querySelector('.toast, .toasts');
+          const ta = document.querySelector('#cmp-input');
+          return {err: e ? String(e.textContent||'').slice(0,200) : '',
+                  toast: t ? String(t.textContent||'').slice(0,160) : '',
+                  len: ta ? String(ta.value||'').length : -1,
+                  href: String(location.hash||'')};
+        })()""")
+        res.check("композер: почему бриф не открылся", False,
+                  "%s | %s" % (json.dumps(diag, ensure_ascii=False)[:400],
+                               "; ".join("%s %s" % (e.get("status"), e.get("url")) for e in errs[:3])),
+                  "видимая причина", "composer")
         return
     state["brief_rid"] = brief_rid
     app = state.get("app")

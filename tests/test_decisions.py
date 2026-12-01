@@ -233,6 +233,18 @@ class DecisionActionsTests(_Base):
         self.assertEqual([d["id"] for d in after["decisions"] if d["open"]], [second])
         self.assertEqual(payload["request"]["id"], rid)
 
+    def test_accept_writes_once_even_with_open_note(self):
+        """Д50: «Принять» пишется один раз — в корень, без копии в «Уточнении»."""
+        rid = self.rid()
+        first = self.decision_ids(rid)[0]
+        self.sa.card("Уточнение от Михаила", LEAD, status="todo",
+                     body="Уточнение по запросу %s" % rid)
+        status, payload, _ = self.decide(rid, first, "accept", "Согласен")
+        self.assertEqual(status, 200, payload)
+        marks = self.shim.comment_texts()
+        self.assertEqual(len(marks), 1, marks)
+        self.assertTrue(marks[0].startswith(answers_mod.DECISION_MARK) and first in marks[0], marks)
+
     def test_reject_and_discuss(self):
         rid = self.rid()
         first, second = self.decision_ids(rid)

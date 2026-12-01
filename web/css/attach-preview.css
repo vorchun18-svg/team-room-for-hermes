@@ -71,6 +71,12 @@
   color: var(--danger, #c0392b);
 }
 
+/* Д49: удачное копирование должно быть заметно, а не серым шёпотом. */
+.ap-status--ok {
+  color: var(--success, #1e7f4f);
+  font-weight: 500;
+}
+
 .ap-note {
   border: 1px solid var(--border, #d9d9d9);
   border-radius: 8px;

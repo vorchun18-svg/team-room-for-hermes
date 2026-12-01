@@ -296,7 +296,7 @@ test('<webview> создаётся императивно, без partition, в�
   const views = tree.querySelectorAll('webview')
   assert.equal(views.length, 1)
   const view = views[0]
-  assert.match(view.attrs.src, /^http:\/\/127\.0\.0\.1:8777\/\?theme=(light|dark)$/)
+  assert.match(view.attrs.src, /^http:\/\/127\.0\.0\.1:8777\/\?theme=(light|dark)&why=first-open$/)
   assert.equal(view.getAttribute('partition'), null, 'partition ломает права на микрофон')
   assert.match(view.style.cssText, /border:0/)
   assert.match(view.style.cssText, /height:100%/)
@@ -396,7 +396,7 @@ test('B-16: возврат «на все комнаты» забывает пр�
   for (const handler of again.listeners.click || []) handler({ currentTarget: again })
   await settle()
   const views = tree.querySelectorAll('webview')
-  assert.match(views[0].attrs.src, /\?theme=(light|dark)$/, 'дома хэш не нужен: ' + views[0].attrs.src)
+  assert.match(views[0].attrs.src, /\?theme=(light|dark)&why=first-open$/, 'дома хэш не нужен: ' + views[0].attrs.src)
 })
 
 test('без поддержки <webview> — запасной <iframe> с микрофоном', async () => {

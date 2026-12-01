@@ -21,7 +21,7 @@ import * as SDK from '@hermes/plugin-sdk'
 import * as ReactNS from 'react'
 import * as JSXNS from 'react/jsx-runtime'
 
-export const PLUGIN_VERSION = '1.8.0'
+export const PLUGIN_VERSION = '1.9.0'
 
 const ID = 'team-room'
 const NAME = 'Командные комнаты'
@@ -99,15 +99,48 @@ function detectTheme() {
 
 function frameUrl() {
   // B-16: при пересоздании webview открываем ТОТ ЖЕ маршрут, а не «дом».
-  return BASE_URL + '?theme=' + detectTheme() + (lastHash ? lastHash : '')
+  // E (дефект 53): маршрут берём из хранилища ХОСТА — память окна умирает
+  // вместе с окном, а после перезагрузки человек ждёт своё место.
+  const hash = lastHash || readStoredRoute()
+  lastHash = hash
+  // `why` — причина открытия для журнала сервера (дефект 51/55).
+  return BASE_URL + '?theme=' + detectTheme() + '&why=' + (hash ? 'host-recreate' : 'first-open')
+    + (hash ? hash : '')
 }
 
 // ── Память маршрута (B-16) ──────────────────────────────────────────────────
 /* Страница сообщает маршрут: `postMessage({type:'team-room:route', hash})`.
    В браузере и в <iframe> это доходит до хозяина напрямую; в <webview> между
    процессами postMessage не ходит, поэтому там же читаем адрес гостя
-   (`did-navigate-in-page` + `location.hash`) — источник правды один: адрес. */
-let lastHash = ''
+   (`did-navigate-in-page` + `location.hash`) — источник правды один: адрес.
+   E (дефект 53): маршрут хранится в localStorage ХОСТА, а не только в памяти
+   окна: после перезагрузки окна плагин открывает то же место. */
+const ROUTE_STORE_KEY = 'hermes.team-room.lastRoute'
+
+/** Маршрут из хранилища хоста ('' — нет или не наш). */
+function readStoredRoute() {
+  try {
+    const store = typeof localStorage !== 'undefined' ? localStorage : null
+    if (!store) return ''
+    return hashOf(store.getItem(ROUTE_STORE_KEY) || '')
+  } catch {
+    return ''
+  }
+}
+
+/** Запомнить маршрут вне памяти окна (пустой — «дом», запись убираем). */
+function writeStoredRoute(hash) {
+  try {
+    const store = typeof localStorage !== 'undefined' ? localStorage : null
+    if (!store) return
+    if (hash) store.setItem(ROUTE_STORE_KEY, hash)
+    else store.removeItem(ROUTE_STORE_KEY)
+  } catch {
+    // приватный режим / запрет хранилища — работаем как раньше, без памяти
+  }
+}
+
+let lastHash = readStoredRoute()
 
 /** Хэш из строки вида `#/room/…` или полного адреса. '' — не наш маршрут. */
 function hashOf(value) {
@@ -132,9 +165,13 @@ function rememberRoute(value) {
   if (!hash) return lastHash
   if (hash === '#' || hash === '#/') {
     lastHash = ''
+    writeStoredRoute('')
     return lastHash
   }
-  if (hash.charAt(0) === '#' && hash.charAt(1) === '/') lastHash = hash
+  if (hash.charAt(0) === '#' && hash.charAt(1) === '/') {
+    if (hash !== lastHash) writeStoredRoute(hash)
+    lastHash = hash
+  }
   return lastHash
 }
 

@@ -174,5 +174,68 @@ class BoardGuardInWatchersTests(Base):
         self.assertEqual("ready", self.status(cid), "сторож тронул доску в песочнице")
 
 
+class FinishedCardParkTests(Base):
+    """A3 W32: завершённую карточку сторож не паркует; статус сверяется ПЕРЕД паузой."""
+
+    def park(self, cid: str, snapshot_status: str = "running") -> bool:
+        """`_park` как его зовёт тик: снимок карточки мог устареть."""
+        card = {"id": cid, "assignee": WORKER, "status": snapshot_status,
+                "provider": "prov-b", "model": "model-b", "started_at": int(time.time())}
+        room = {"id": ROOM, "board": "team"}
+        con = self.sa.connect()
+        try:
+            return guard._park(
+                self.cfg, room, card, room_id=ROOM, root_id=cid, profile=WORKER,
+                expected={"provider": EXPECTED[0], "model": EXPECTED[1]},
+                actual={"provider": "prov-b", "model": "model-b"},
+                gmode="enforce", con=con)
+        finally:
+            con.close()
+
+    def test_done_card_is_not_parked(self):
+        cid = self.card(assignee=WORKER, status="done")
+        self.assertFalse(self.park(cid, "running"), "завершённую карточку запарковали")
+        self.assertEqual("done", self.status(cid))
+        self.assertNotIn(cid, list(self.states().get("park_once") or {}),
+                         "память парковки записана для завершённой карточки")
+        self.assertNotIn("parked", [i.get("kind") for i in guard.incidents(self.cfg, ROOM)])
+
+    def test_status_is_rechecked_not_taken_from_snapshot(self):
+        """Снимок тика говорил «running», а карточка уже done — парковки нет."""
+        cid = self.card(assignee=WORKER, status="running")
+        con = self.sa.connect()
+        try:
+            con.execute("UPDATE tasks SET status='done' WHERE id=?", (cid,))
+            con.commit()
+        finally:
+            con.close()
+        self.assertFalse(self.park(cid, "running"))
+        self.assertEqual("done", self.status(cid))
+        self.assertEqual({}, dict(self.states().get("park_once") or {}))
+
+    def test_working_card_is_still_parked(self):
+        """Ложного запрета нет: идущую карточку сторож паркует как раньше."""
+        cid = self.card(assignee=WORKER, status="running")
+        self.assertTrue(self.park(cid, "running"))
+        self.assertIn(cid, list(self.states().get("park_once") or {}))
+
+
+class IncidentRotationTests(Base):
+    """A3 W32: журнал инцидентов не копит записи старше 7 суток."""
+
+    def test_old_incidents_are_rotated(self):
+        old = int(time.time()) - (guard.INCIDENT_WINDOW + 60)
+        fresh = int(time.time()) - 5
+
+        def change(data):
+            data["incidents"] = [{"at": old, "kind": "parked"}, {"at": fresh, "kind": "held"}]
+
+        guard._mutate(self.cfg, ROOM, change)
+        kinds = [item.get("kind") for item in
+                 (guard.read_state(self.cfg, ROOM).get("incidents") or [])]
+        self.assertEqual(kinds, ["held"], "старый инцидент остался в журнале")
+        self.assertEqual(guard.incidents_count(self.cfg, ROOM), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

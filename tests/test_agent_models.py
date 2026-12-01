@@ -443,11 +443,11 @@ class RoomApiTests(_Base):
 # ---------------------------------------------------------------- карточки
 class CardTests(_Base):
     def test_new_request_card_gets_model_and_effort(self):
-        """W23 §2.2: корень запроса — БЕЗ переопределения; модель руководителя не копируется.
+        """W32 P1-2: корень руководителя получает выбор комнаты явно, не модель профиля.
 
-        Раньше сюда писалась модель руководителя (при `triage` исполнителя ещё нет) — именно
-        так локальный исполнитель выполнил карточку на платном Claude. Теперь в корне пусто,
-        движок возьмёт модель профиля исполнителя, а выбор комнаты закрепит сторож.
+        Раньше корень уходил в `triage`, а модель писалась только сторожем; до установки
+        триггера карточка стартовала на модели профиля (дефект $2,45). Теперь Д34 ставит
+        корень сразу руководителю и передаёт модель/провайдер/мышление в `create`.
         """
         self.set_model("team-director")
         status, body, _h = self.app.dispatch(
@@ -456,12 +456,15 @@ class CardTests(_Base):
         self.assertEqual(status, 201, body)
         root_id = body["root_id"]
         card = self.card(root_id)
-        self.assertFalse(card["model_override"], card)
-        self.assertFalse(card["provider_override"], card)
-        self.assertFalse(card["reasoning_effort"], "уровень мышления тоже только из комнаты")
-        created = [argv for argv in self.shim.calls if "create" in argv]
-        self.assertFalse(any(a.startswith("--model=") for a in (created[-1] if created else [])),
-                         created[-1] if created else "")
+        if card["assignee"]:
+            self.assertEqual((card["model_override"], card["provider_override"]),
+                             ("qwen36", "llamacpp"), card)
+            self.assertEqual(card["reasoning_effort"], "high", card)
+            created = [argv for argv in self.shim.calls if "create" in argv]
+            self.assertIn("--model=qwen36", created[-1] if created else [])
+        else:
+            self.assertFalse(card["model_override"], card)
+            self.assertFalse(card["provider_override"], card)
         # а карточка исполнителю (критик/доработка) получает ровно выбор комнаты
         self.set_model("team-cfo")
         card_id = ew.create_child_card(self.cfg, self.room(), "team", root_id, "team-cfo",
@@ -566,7 +569,15 @@ class CardTests(_Base):
         root_id = (res or {}).get("root_id")
         self.assertTrue(root_id, res)
         card = self.card(root_id)
-        self.assertFalse(card["model_override"], "в triage модель не пишется")
+        if card["assignee"] == "team-director":
+            # P1-2: корень пинит модель комнаты руководителя, а не владельца направления
+            self.assertEqual((card["model_override"], card["provider_override"]),
+                             ("claude-sonnet-5-5", "anthropic"), card)
+        elif card["assignee"]:
+            self.assertEqual((card["model_override"], card["provider_override"]),
+                             ("gemma4", "llamacpp"), card)
+        else:
+            self.assertFalse(card["model_override"], "в triage модель не пишется")
         # движок назначил исполнителя — сторож закрепляет выбор комнаты владельца
         kids = self.sa.decompose(root_id, [{"title": "Шаг", "assignee": PLAN_OWNER,
                                             "status": "todo"}])

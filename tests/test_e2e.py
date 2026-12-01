@@ -515,12 +515,18 @@ class E2ETest(unittest.TestCase):
 
 
 class RealBoardAdoptTest(unittest.TestCase):
-    """Реальная доска — ТОЛЬКО ЧТЕНИЕ: adopt legacy-карточки и ingest в временное здание.
+    """Живая доска — источник, работа — на КОПИИ: карточки в живой доске не появляются.
 
-    Проверяем на живом ``t_605613e0`` (настоящие данные): adopt работает без записи
-    в доску, tenant не меняется, roadmap/backlog заполняются из legacy-metadata,
-    watcher не создаёт карточек критика (adopted → critic=false), а слепок
-    реальной kanban.db до/после совпадает.
+    Слепок реальной ``kanban.db`` берётся ТОЛЬКО НА ЧТЕНИЕ (``mode=ro``), сама доска
+    копируется в песочницу через ``sqlite3.backup`` (источник тоже ``mode=ro``) —
+    приложение работает с копией (``HERMES_KANBAN_HOME``), поэтому ни adopt, ни
+    ingest, ни тик сторожа физически не могут оставить в живой доске новую карточку
+    (было: ``282 != 281``).
+
+    Проверяем: adopt работает без записи в доску, tenant не меняется,
+    roadmap/backlog заполняются из legacy-metadata, watcher не создаёт карточек
+    критика (adopted → critic=false), число карточек КОПИИ до/после совпадает,
+    а в живой доске нет карточек с нашей меткой создателя.
     """
 
     RID = "t_605613e0"
@@ -530,13 +536,17 @@ class RealBoardAdoptTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         import tempfile
+        from tests.helpers import real_db_path
         cls.before = snapshot_real_db()
         if not cls.before.get("exists"):
             raise unittest.SkipTest("реальная kanban.db не найдена")
         cls.tmp = Path(tempfile.mkdtemp(prefix="tr-real-", dir=str(_outside_tmp())))
+        cls.board_home = cls.tmp / "board-home"
         cls.saved = {key: os.environ.get(key) for key in cls.ENV_KEYS}
-        for key in ("TEAMROOM_HERMES_HOME", "HERMES_KANBAN_HOME"):
-            os.environ.pop(key, None)                  # читаем РЕАЛЬНЫЙ kanban_home
+        os.environ.pop("TEAMROOM_HERMES_HOME", None)       # не песочница флага (см. ниже)
+        cls.board_db = cls.board_home / "kanban" / "boards" / "team" / "kanban.db"
+        _copy_board_ro(real_db_path(), cls.board_db)
+        os.environ["HERMES_KANBAN_HOME"] = str(cls.board_home)
         os.environ["TEAMROOM_DATA"] = str(cls.tmp / "data")
         os.environ["TEAMROOM_VAULT_DIR"] = str(cls.tmp / "vault")
         import server.config as config_mod
@@ -566,11 +576,23 @@ class RealBoardAdoptTest(unittest.TestCase):
             after = assert_real_untouched(cls.before)
             if after["ours"] != cls.before["ours"]:
                 raise AssertionError("наш код оставил карточки в живой доске")
+            # Живая доска меняется и вне теста (работа пользователя в приложении),
+            # поэтому число карточек сравниваем у КОПИИ — в тесте, а здесь только
+            # показываем факт для отчёта.
+            print("\n[живая доска] карточек до=%s после=%s (наша метка: %d → %d)"
+                  % (cls.before.get("tasks_count"), after.get("tasks_count"),
+                     len(cls.before["ours"]), len(after["ours"])))
 
     def test_real_legacy_adopt_and_ingest(self):
         self.assertFalse(self.cfg.sandbox)
         self.assertTrue(str(self.cfg.kanban_db("team")).lower().endswith("kanban.db"))
+        # работаем на КОПИИ живой доски: путь обязан быть внутри песочницы теста
+        self.assertEqual(Path(self.cfg.kanban_db("team")).resolve(), self.board_db.resolve(),
+                         "тест целится в живую доску — так нельзя, нужна копия")
         tasks_before = int(self.before["tasks_count"])
+        tasks_before_copy = self.copy_tasks_count()
+        self.assertEqual(tasks_before_copy, tasks_before,
+                         "копия живой доски не совпала по числу карточек")
 
         status, _h, adopted, raw = self.api.post("/api/adopt", {"room": "cafe", "task_id": self.RID})
         self.assertEqual(status, 200, raw[:300])
@@ -622,7 +644,7 @@ class RealBoardAdoptTest(unittest.TestCase):
         self.assertTrue(mirror.is_file(), list(Path(self.cfg.vault_dir).rglob("*.md")))
         self.assertRegex(mirror.read_text(encoding="utf-8"), r"[А-Яа-яЁё]{4,}")
 
-        # доска не выросла и слепок не изменился
+        # копия доски не выросла: карточек столько же, tenant не тронут
         con = self.sb_connect()
         try:
             tasks_after = int(con.execute("SELECT count(*) FROM tasks").fetchone()[0])
@@ -630,8 +652,13 @@ class RealBoardAdoptTest(unittest.TestCase):
                                                 (self.RID,))]
         finally:
             con.close()
-        self.assertEqual(tasks_after, tasks_before)
+        self.assertEqual(tasks_after, tasks_before_copy,
+                         "adopt/ingest добавил карточку в доску")
         self.assertEqual(tenants, [None])
+        # и живая доска по-прежнему без нашей метки создателя
+        live = snapshot_real_db()
+        self.assertEqual(live["ours"], self.before["ours"],
+                         "наш код оставил карточки в живой доске")
 
     # --- помощники ---------------------------------------------------------
     def ok(self, method: str, path: str, body=None):
@@ -640,12 +667,39 @@ class RealBoardAdoptTest(unittest.TestCase):
         return data
 
     def sb_connect(self):
+        """Соединение с КОПИЕЙ доски (mode=ro): живой kanban.db тест не открывает."""
         import sqlite3
-        from tests.helpers import real_db_path
-        db = real_db_path(self.cfg)
+        db = Path(self.cfg.kanban_db("team"))
         con = sqlite3.connect("file:%s?mode=ro" % db.as_posix(), uri=True, timeout=10)
         con.row_factory = sqlite3.Row
         return con
+
+    def copy_tasks_count(self) -> int:
+        con = self.sb_connect()
+        try:
+            return int(con.execute("SELECT count(*) FROM tasks").fetchone()[0])
+        finally:
+            con.close()
+
+
+def _copy_board_ro(source_db: Path, target_db: Path) -> None:
+    """Копия доски через ``sqlite3.backup``: источник открыт ТОЛЬКО на чтение.
+
+    ``shutil.copy2`` на живой базе может поймать половину журнала; ``backup`` у
+    SQLite читает согласованный снимок и не берёт блокировку на запись. Живая
+    доска после копии не меняется — это проверяет ``snapshot_real_db``.
+    """
+    import sqlite3
+    target_db.parent.mkdir(parents=True, exist_ok=True)
+    source = sqlite3.connect("file:%s?mode=ro" % source_db.as_posix(), uri=True, timeout=10)
+    try:
+        target = sqlite3.connect(str(target_db), timeout=10)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+    finally:
+        source.close()
 
 
 def _outside_tmp() -> Path:

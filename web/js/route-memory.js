@@ -145,6 +145,15 @@ export function planStart(opts = {}) {
       why: 'pref-last',
     };
   }
+  // 3b. Пустой адрес и «Сегодня»: если место уже запомнено — открываем ЕГО,
+  // а не свод. Иначе перезагрузка окна выбрасывала человека из карточки на
+  // «Сегодня» (дефект 53). «Сегодня» остаётся для первого запуска: пока места
+  // нет, решать больше нечем. Явный `#/today` в адресе сильнее (правило 1).
+  const remembered = parseStored(o.stored).hash;
+  if (isRouteHash(remembered) && !(roomIds && !roomIds.length)) {
+    const pick = chooseHash(Object.assign({}, base, { urlHash: '' }));
+    if (pick && pick !== '#/') return { hash: pick, ready: true, why: 'remembered' };
+  }
   // 4. «Сегодня»: без списка комнат решение неполное (пустой свод бессмыслен).
   if (!roomIds) return { hash: '', ready: false, why: 'wait-rooms' };
   if (!roomIds.length) return { hash: '#/', ready: true, why: 'pref-today-no-rooms' };

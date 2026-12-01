@@ -11,6 +11,7 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -246,6 +247,46 @@ class AttachPreviewTest(unittest.TestCase):
             with self.assertRaises(ap.AttachError) as err3:
                 ap.resolve_file(self.cfg, str(app_file))
             self.assertEqual(err3.exception.code, "forbidden_dir")
+
+    def test_data_subdirs_allowed_except_service(self) -> None:
+        """Д47: `data/` и его подкаталоги показываем, служебное внутри — нет."""
+        base = Path(self.sb.root) / "app-sim"
+        data = base / "data"
+        clip_dir = data / "stt-recordings" / "r_0001"
+        clip_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("state", "logs"):
+            (data / name).mkdir(parents=True, exist_ok=True)
+        clip = clip_dir / "part-0001.webm"
+        clip.write_bytes(b"\x1aE\xdf\xa3")
+        service = {
+            "state": data / "state" / "recording.json",
+            "logs": data / "logs" / "app.log",
+            "config": data / "config.yaml",
+        }
+        for path in service.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}", encoding="utf-8")
+        cfg = SimpleNamespace(
+            data_dir=str(data), app_dir=str(base), state_dir=str(data / "state"),
+            log_dir=str(data / "logs"), hermes_home=str(base / "hermes"),
+            allowed_roots=[], project_dir=None,
+        )
+        self.assertEqual(ap.kind_of(str(clip)), "audio")
+        self.assertEqual(ap.resolve_file(cfg, str(clip)), clip.resolve())
+        report = data / "reports" / "итог.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("# Итог\n", encoding="utf-8")
+        self.assertEqual(ap.resolve_file(cfg, str(report)), report.resolve())
+        for what, path in service.items():
+            with self.assertRaises(ap.AttachError) as err:
+                ap.resolve_file(cfg, str(path))
+            self.assertEqual(err.exception.code, "forbidden_dir", what)
+        program = base / "server" / "app.py"
+        program.parent.mkdir(parents=True, exist_ok=True)
+        program.write_text("x = 1\n", encoding="utf-8")
+        with self.assertRaises(ap.AttachError) as err2:
+            ap.resolve_file(cfg, str(program))
+        self.assertEqual(err2.exception.code, "forbidden_dir")
 
     def test_symlink_escape_not_followed(self) -> None:
         root = self.folder / "root"

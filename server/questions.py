@@ -633,6 +633,51 @@ def raw_text(question) -> str:
     return str(question.get("text_raw") or question.get("text") or "")
 
 
+def answer_text(question) -> str:
+    """Текст ответа человека по вопросу; пусто — ответа нет (Д37).
+
+    Отвеченным считается только вопрос с состоянием ответа и НЕПУСТЫМ текстом:
+    снятый («это не вопрос») и отложенный ответом не являются, иначе новый вопрос
+    той же темы закрылся бы пустотой — человек остался бы без ответа.
+    """
+    if not isinstance(question, dict):
+        return ""
+    if question.get("dismissed") or not question.get("answered"):
+        return ""
+    for key in ("answer", "answer_text"):
+        value = norm(question.get(key))
+        if value:
+            return value
+    closed = question.get("closed_by_answer")
+    if isinstance(closed, dict):
+        return norm(closed.get("text"))
+    return ""
+
+
+def close_by_answer(question: dict, answered: dict) -> dict:
+    """Закрыть вопрос ответом, который человек уже дал по ТОЙ ЖЕ теме (Д37).
+
+    Правило продукта: «ответ не переспрашивается». Руководитель задаёт тот же
+    вопрос второй раз (другими словами или с новым ``q_id``) — человек не должен
+    отвечать заново: вопрос получает ``answered``, текст прежнего ответа и
+    ссылку ``closed_by_answer`` на вопрос, ответивший на тему.
+    """
+    question = question if isinstance(question, dict) else {}
+    answer = answer_text(answered)
+    if not answer:
+        return question
+    twin_id = str(answered.get("id") or "")
+    question["answered"] = True
+    question["answer_state"] = "answered"
+    question["answer"] = norm(question.get("answer")) or answer
+    question["answered_at"] = answered.get("answered_at") or answered.get("at")
+    question["closed_by_answer"] = {"question_id": twin_id, "text": clip(answer, 300),
+                                    "at": answered.get("answered_at") or None}
+    question["auto_closed"] = "topic_answered"
+    question["needs_answer"] = False
+    return question
+
+
 def dedupe(questions, closed_topics=None) -> tuple[list, list]:
     """Схлопнуть смысловые дубли: ``(видимые, скрытые)``.
 
@@ -677,12 +722,26 @@ def dedupe(questions, closed_topics=None) -> tuple[list, list]:
         # 2) такой же вопрос уже показан выше
         if found is None:
             for kept in visible:
-                if waiting and not _is_waiting(kept):
-                    continue          # отвеченный близнец не прячет живой вопрос
-                if is_same_topic(text, raw_text(kept)):
-                    found = (str(kept.get("id") or ""), "duplicate",
-                             str(kept.get("topic_key") or key))
+                kept_id = str(kept.get("id") or "")
+                # Д37: один вопрос — одна тема. Сначала q_id: руководитель переписал
+                # текст вопроса, но это ТОТ ЖЕ вопрос (тот же id) — второй карточки нет.
+                if own_id and kept_id and own_id == kept_id:
+                    found = (kept_id, "duplicate", str(kept.get("topic_key") or key))
                     break
+                if not is_same_topic(text, raw_text(kept)):
+                    continue
+                if not waiting or _is_waiting(kept):
+                    found = (kept_id, "duplicate", str(kept.get("topic_key") or key))
+                    break
+                # Д37: тема уже отвечена — ответ не переспрашивается. Живой вопрос
+                # закрывается прежним ответом (не прячется молча: у него есть
+                # `closed_by_answer` с текстом ответа).
+                if not answer_text(kept):
+                    continue          # снятый/отложенный близнец живого вопроса не прячет
+                close_by_answer(question, kept)
+                waiting = False
+                found = (kept_id, "answered_topic", str(kept.get("topic_key") or key))
+                break
         if found is None:
             question["topic_key"] = key or ("q_" + str(question.get("id") or ""))
             question.pop("duplicate_of", None)
@@ -775,7 +834,13 @@ def summary(questions, hidden=None, closed_topics=None) -> dict:
             # раньше именно оно красило в «плохие» читаемые вопросы (41 из 41 в Лето).
             "plain_bad": len([item for item in visible if item.get("plain_ok") is False]),
             "plain_incomplete": len([item for item in visible if item.get("plain_form_ok") is False]),
-            "rewritten": len([item for item in visible if item.get("text_rewritten")])}
+            "rewritten": len([item for item in visible if item.get("text_rewritten")]),
+            # Д37: вопросы, закрытые прежним ответом по той же теме (второй раз не спрашиваем)
+            "closed_by_answer": len([item for item in visible
+                                     if item.get("auto_closed") == "topic_answered"])
+                                + len([item for item in hidden or []
+                                       if isinstance(item, dict)
+                                       and item.get("auto_closed") == "topic_answered"])}
 
 
 # ------------------------------------------------------------ закрытые темы ---
@@ -1035,7 +1100,8 @@ __all__ = ["MAX_BLOCKING", "MAX_TEXT", "MAX_WHY", "MAX_CONTEXT", "MAX_CONSEQUENC
            "SIM_MIN", "TOPICS_FILE", "CLOSED_LINE_MAX", "GLOSSARY",
            "norm", "clip", "code_issues", "soft_issues", "plain_check", "plain_form_ok",
            "stems", "stems_in_order", "ids",
-           "signature", "humanize", "source_line", "raw_text", "card_title_of",
+           "signature", "humanize", "source_line", "raw_text", "answer_text", "close_by_answer",
+           "card_title_of",
            "topic_key", "similarity", "is_same_topic", "dedupe", "cap_blocking",
            "blocking_count", "open_count", "summary", "decorate", "shape", "option_answer",
            "topics_path", "read_topics", "close_topic", "reopen_topic", "closed_line"]
