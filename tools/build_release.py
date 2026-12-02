@@ -92,6 +92,7 @@ COPY_TOOLS = (
     "mock_ac1.py", "mock_batchb.py", "mock_recipes.py", "mock_storage.py",   # части мока (mock_read/mock_write/mock_server импортируют)
     "team_room_guard.py",
     "stop_team_room.py",
+    "deploy_live.py",              # W34-G: безопасный перенос на боевой (тишина, эталон, откат)
     "e2e_ui.py",
     "check_conformance.py",
     "check_desktop_module.py",
@@ -163,7 +164,7 @@ COPY_TOOLS = (
     "mock_w32plan.py",
     "mock_w33report.py",             # W33-R: отчёт задачи (K5) — клиент и песочница
     # W33-C1: ТЗ и план задачи (K1); W33-C2: картина свода и обсуждение (K2/K3).
-    "mock_w33spec.py", "mock_w33svod.py",
+    "mock_w33spec.py", "mock_w33svod.py", "mock_w34delivery.py", "mock_w34usage.py",
 )
 
 COPY_DOCS = (

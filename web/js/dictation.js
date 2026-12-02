@@ -31,7 +31,7 @@
  * одна запись на всё приложение, поле во время расшифровки НЕ блокируется.
  */
 
-import { h, uid } from './util.js';
+import { h, uid, plural } from './util.js';
 import { createPanel } from './dictation-panel.js';
 import { enhanceAll, attachMic, startAutoEnhance, stopAutoEnhance } from './dictation-auto.js';
 import * as store from './dictation-store.js';
@@ -442,7 +442,7 @@ export function createMic(target, opts = {}) {
     discard: false, slow: false, rotTimer: null, track: null, micLost: false,
     timer: null, meter: null, levelBuf: null, audioCtx: null, analyser: null,
     learn: null, destroyed: false, peak: 0, confirmAt: 0, serverPending: null,
-    serverAt: 0,
+    serverAt: 0, insertedChars: 0,
   };
 
   // Один вид на всё приложение (docs/DESIGN-NOTES.md, «Единые компоненты»):
@@ -469,6 +469,21 @@ export function createMic(target, opts = {}) {
     onRetry: () => retryParts(),
     onClose: () => { st.error = ''; st.phase = 'idle'; render(); panel.close(); },
   });
+  // Волна 34 (D1): панель записи — ПОД полем, в потоке, а не поверх текста.
+  if (o.panelHost) { try { panel.dockTo(o.panelHost); } catch (err) { warn('приют панели', err); } }
+
+  /** Волна 34 (D1): наружу — состояние диктовки (счётчик и строка под полем). */
+  function notifyState() {
+    if (typeof o.onState !== 'function') return;
+    try {
+      o.onState({
+        phase: st.phase,
+        elapsed: st.phase === 'recording' ? Date.now() - st.startedAt : 0,
+        inserted: Number(st.insertedChars) || 0,
+        error: st.error,
+      });
+    } catch (err) { warn('onState', err); }
+  }
 
   /* ── отрисовка ── */
 
@@ -513,6 +528,7 @@ export function createMic(target, opts = {}) {
     else if (btn.childNodes) { btn.textContent = ''; for (const k of kids) btn.appendChild(k); }
 
     renderPanel();
+    notifyState();
   }
 
   /** «Распознано 2 из 7 минут» — прогресс по частям записи. */
@@ -803,6 +819,7 @@ export function createMic(target, opts = {}) {
     // Таймер записи виден и в широкой кнопке, и в компактной — одинаково.
     const clock = btn.querySelector ? btn.querySelector('.mic-btn__time') : null;
     if (clock) clock.textContent = formatClock(elapsed);
+    if (st.phase === 'recording') notifyState();
     // Достигли лимита — не выбрасываем запись, а отправляем на распознавание.
     if (shouldAutoStop(elapsed, st.maxMs)) { stop(false); return; }
     // Сторож микрофона: бывает, что событие «дорожка закончилась» не приходит
@@ -1043,6 +1060,8 @@ export function createMic(target, opts = {}) {
     const el = liveField();
     const res = insertAtCursor(el, job.text);
     if (!res.inserted) return;
+    st.insertedChars = (Number(st.insertedChars) || 0) + String(res.raw || '').length;
+    notifyState();
     st.learn = {
       raw: String(el.value === null || el.value === undefined ? '' : el.value),
       el,
@@ -1639,6 +1658,369 @@ export function createMic(target, opts = {}) {
   return btn;
 }
 
+/* ────────────────────────── общий компонент «поле + диктовка» (D1, W34) ── */
+
+/** Текст состояния диктовки — одна формула на все поля (счётчик и строка). */
+export function fieldStatusText(state = {}, inserted = 0) {
+  const st = state || {};
+  const phase = String(st.phase || 'idle');
+  const n = Math.max(0, Number(st.inserted) || Number(inserted) || 0);
+  const said = n > 0 ? 'распознано ' + n + ' ' + plural(n, ['знак', 'знака', 'знаков']) : '';
+  if (phase === 'recording') return 'диктовка идёт · ' + formatClock(Number(st.elapsed) || 0);
+  if (phase === 'arming') return 'ждём разрешение на микрофон';
+  if (phase === 'transcribing') return said ? said + ' · распознаю дальше' : 'распознаю запись…';
+  if (phase === 'error') return 'не распознано — нажмите «Повторить»';
+  return said ? 'диктовка завершена · ' + said : '';
+}
+
+/** «12 знаков» — счётчик, одинаковый во всех полях. */
+export function countText(n) {
+  const v = Math.max(0, Number(n) || 0);
+  return v.toLocaleString('ru-RU') + ' ' + plural(v, ['знак', 'знака', 'знаков']);
+}
+
+/** Предел роста поля: доля окна, но не меньше 120 px. */
+function maxFieldHeight(o) {
+  if (Number(o && o.maxHeight) > 0) return Number(o.maxHeight);
+  const vh = Number(globalThis.innerHeight) || 900;
+  return Math.max(120, Math.round(vh * 0.45));
+}
+
+/** Держать поле у конца текста (диктовка вставляет в курсор, курсор в конце). */
+function scrollToEnd(el) {
+  if (!el) return;
+  try { el.scrollTop = el.scrollHeight; } catch { /* мини-DOM */ }
+}
+
+/**
+ * После роста поля держать в виду ВСЁ поле вместе с нижней панелью
+ * (микрофон, счётчик, «Отправить»). Иначе в окне 800 px длинное поле,
+ * стоящее у нижнего края, выталкивает панель за экран: человек диктует,
+ * а кнопки не видит. Подкручиваем БЛИЖАЙШИЙ прокручиваемый предок ровно
+ * на столько, чтобы низ компонента стал виден (страницу целиком не трогаем).
+ * @param {HTMLElement} el поле
+ */
+function keepFieldInView(el) {
+  if (!el || typeof el.getBoundingClientRect !== 'function') return;
+  const box = el.closest ? el.closest('.mic-field') : null;
+  let rect;
+  try { rect = (box || el).getBoundingClientRect(); } catch { return; }
+  if (!rect || !(Number(rect.height) > 0)) return;
+  const vh = Number(globalThis.innerHeight) || 0;
+  const bottom = Number(rect.bottom) || 0;
+  if (!vh || bottom <= vh - 6) return;
+  const cs = globalThis.getComputedStyle;
+  let n = el.parentElement;
+  while (n && n.nodeType === 1) {
+    const s = typeof cs === 'function' ? cs(n) : null;
+    if (s && /(auto|scroll)/.test(String(s.overflowY || ''))) {
+      let nr;
+      try { nr = n.getBoundingClientRect(); } catch { return; }
+      const limit = Math.min(vh, Number(nr.bottom) || vh);
+      const delta = bottom - limit + 8;
+      if (delta > 0) { try { n.scrollTop += delta; } catch { /* нет прокрутки */ } }
+      return;
+    }
+    n = n.parentElement;
+  }
+}
+
+/**
+ * Автовысота: растёт до предела, дальше — свой скролл (колесом и полосой).
+ * @param {HTMLElement} el
+ * @param {object} [o]
+ * @param {Function} [after] — что сделать после пересчёта (держать панель в виду)
+ * @returns {Function} пересчитать
+ */
+function bindAutosize(el, o = {}, after) {
+  if (!el || String(el.tagName || '').toUpperCase() !== 'TEXTAREA') return () => {};
+  if (o.autosize === false) return () => {};
+  const max = maxFieldHeight(o);
+  const fit = () => {
+    if (!el.style) return;
+    el.style.height = 'auto';
+    const full = Number(el.scrollHeight) || 0;
+    const next = Math.min(full + 2, max);
+    el.style.height = next + 'px';
+    el.style.overflowY = full > max ? 'auto' : 'hidden';
+    if (typeof after === 'function') { try { after(); } catch { /* вид не критичен */ } }
+  };
+  el.addEventListener('input', fit);
+  // Первый расчёт — после вставки в документ (в мини-DOM высот нет).
+  const raf = globalThis.requestAnimationFrame;
+  if (typeof raf === 'function') raf(fit); else setTimeout(fit, 0);
+  return fit;
+}
+
+/**
+ * Дооборудовать ГОТОВОЕ поле: общая нижняя панель (микрофон, состояние,
+ * счётчик), панель записи ПОД полем. Одна правка — все места.
+ *
+ * @param {HTMLTextAreaElement|HTMLInputElement} field
+ * @param {object} [opts] см. docs/status/w34-d1-api.md
+ * @returns {object} ctl
+ */
+const DECORATED = new WeakMap();
+
+export function decorateField(field, opts = {}) {
+  const o = opts || {};
+  if (!field) throw new TypeError('decorateField: нужно поле ввода');
+  // Одно поле — ОДИН компонент: повторная установка (автоподстановка после
+  // явного equipField, перерисовка вьюхи) возвращает уже собранный компонент,
+  // а не второй микрофон/панель/счётчик.
+  const prev = DECORATED.get(field);
+  if (prev && !prev.destroyed) return prev;
+  useStyles();
+  const d = globalThis.document;
+  const tag = String(field.tagName || '').toUpperCase();
+  const isArea = tag === 'TEXTAREA';
+  if (!field.id) { try { field.id = uid('dct'); } catch { /* поле без id */ } }
+
+  let root = o.box === false ? null : (field.parentNode && field.parentNode.classList
+    && field.parentNode.classList.contains('mic-field') ? field.parentNode : null);
+  let ownRoot = false;
+  let ownBar = false;
+  let bar = o.footer || null;
+  let row = null;
+
+  if (!root && o.box !== false) {
+    root = h('div', { class: 'mic-field ' + (isArea ? 'mic-field--area' : 'mic-field--input'), 'data-mic-wrap': 'field' });
+    ownRoot = true;
+    const parent = field.parentNode;
+    row = h('div', { class: 'mic-field__box' });
+    if (parent) {
+      // Рамка встаёт ровно на место поля (вставка может быть не во всех DOM).
+      let placed = false;
+      if (typeof parent.insertBefore === 'function') {
+        try { parent.insertBefore(root, field); placed = true; } catch { placed = false; }
+      }
+      row.appendChild(field);
+      root.appendChild(row);
+      if (!placed && parent.appendChild) parent.appendChild(root);
+    } else {
+      row.appendChild(field);
+      root.appendChild(row);
+    }
+  } else if (!root) {
+    row = field.parentNode || null;
+  }
+
+  if (!bar) {
+    bar = h('div', { class: 'mic-bar' });
+    ownBar = true;
+    if (root) root.appendChild(bar);
+  }
+  const status = h('span', { class: 'mic-bar__status', role: 'status', 'aria-live': 'polite' });
+  const counts = h('span', { class: 'mic-bar__count tnum', 'aria-live': 'off' });
+
+  // Микрофон: одна кнопка на всё приложение; панель — ПОД полем.
+  const panelHost = o.panelHost || (bar.parentNode && bar.parentNode !== field.parentNode ? bar.parentNode : null);
+  let mic = null;
+  if (o.mic !== false) {
+    try {
+      mic = createMic(field, {
+        label: o.micLabel === undefined ? true : o.micLabel,
+        className: 'mic-btn--action',
+        panelHost,
+        toast: o.toast,
+        onState: (state) => {
+          const text = fieldStatusText(state, state && state.inserted);
+          status.textContent = text;
+          status.classList.toggle('hidden', !text);
+          if (state && state.phase === 'recording') scrollToEnd(field);
+          if (typeof o.onState === 'function') { try { o.onState(state); } catch (err) { warn('onState', err); } }
+        },
+      });
+    } catch (err) { warn('микрофон', err); mic = null; }
+  }
+
+  // Порядок в панели: [микрофон] [состояние] … [счётчик] [отправка].
+  const sendBtn = o.sendBtn || (o.send && typeof o.send === 'object'
+    ? h('button', {
+      type: o.send.type || 'button',
+      class: 'btn btn--primary btn--sm mic-bar__send',
+      title: o.send.title || o.send.label || 'Отправить',
+      onclick: (ev) => {
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+        if (typeof o.send.onClick === 'function') o.send.onClick(ctlValue());
+      },
+    }, String(o.send.label || 'Отправить'))
+    : null);
+
+  if (mic) {
+    // Однострочное поле: микрофон — в ТОЙ ЖЕ строке, справа от текста,
+    // отдельным элементом (не поверх букв, не добавляет высоты).
+    if (!isArea && root && row) row.appendChild(mic);
+    else bar.appendChild(mic);
+  }
+  bar.appendChild(status);
+  const spacer = h('span', { class: 'mic-bar__spacer' });
+  bar.appendChild(spacer);
+  const counter = o.counter === false ? null : (o.counter && o.counter.nodeType === 1 ? o.counter : counts);
+  if (counter) bar.appendChild(counter);
+  if (sendBtn && !sendBtn.parentNode) bar.appendChild(sendBtn);
+  // У однострочного поля панель нужна только ради счётчика/отправки.
+  if (!isArea && !counter && !sendBtn) bar.classList.add('is-empty');
+
+  // Подпись «куда уйдёт текст» (C2) — своей подписи C2 не добавляет.
+  let hintEl = null;
+  if (o.hint) {
+    hintEl = h('div', { class: 'mic-field__hint' });
+    if (o.hint.nodeType === 1) hintEl.appendChild(o.hint); else hintEl.textContent = String(o.hint);
+    (root || bar.parentNode).appendChild(hintEl);
+  }
+
+  function ctlValue() { return String(field.value === null || field.value === undefined ? '' : field.value); }
+
+  function refresh() {
+    if (counter && counter.textContent !== undefined) counter.textContent = countText(ctlValue().length);
+  }
+
+  /** Вставка в курсор — тот же путь, что у диктовки (D2 использует его). */
+  function insert(text) {
+    const res = insertAtCursor(field, text);
+    if (res.inserted) { scrollToEnd(field); refresh(); }
+    return res;
+  }
+
+  const onInput = () => {
+    refresh();
+    if (typeof o.onInput === 'function') { try { o.onInput(ctlValue()); } catch (err) { warn('onInput', err); } }
+  };
+  const onKeydown = (ev) => {
+    if (!ev || !(ev.ctrlKey || ev.metaKey) || String(ev.key || '').toLowerCase() !== 'enter') return;
+    if (typeof ev.preventDefault === 'function') ev.preventDefault();
+    if (sendBtn) {
+      if (typeof sendBtn.click === 'function') sendBtn.click();
+      else if (typeof sendBtn.dispatchEvent === 'function') sendBtn.dispatchEvent({ type: 'click' });
+      return;
+    }
+    if (typeof o.onSubmit === 'function') o.onSubmit(ctlValue());
+  };
+  field.addEventListener('input', onInput);
+  field.addEventListener('keydown', onKeydown);
+
+  const markTouched = () => { field.__micTouched = true; };
+  field.addEventListener('focus', markTouched);
+  field.addEventListener('input', markTouched);
+  const fit = bindAutosize(field, o, () => {
+    // W34-fix: держим панель в виду только для поля, с которым РАБОТАЮТ.
+    // Иначе автовысота при отрисовке страницы прокручивала бы список к
+    // последнему полю (на «От вас нужно» их 23) ещё до действий человека.
+    if (field.__micTouched) keepFieldInView(field);
+  });
+  refresh();
+
+  const ctl = {
+    field, el: root || (bar.parentNode || field), bar, mic, counter, status, sendBtn,
+    // D2 (installPasteAttach): всё необязательное, но нужное для загрузки.
+    api: o.api || null, picker: o.picker || null, room: o.room || '', rid: o.rid || '',
+    toast: typeof o.toast === 'function' ? o.toast : null,
+    onChange: typeof o.onChange === 'function' ? o.onChange : null,
+    statusHost: bar,
+    count: () => ctlValue().length,
+    value: ctlValue,
+    setValue: (v) => { field.value = String(v === null || v === undefined ? '' : v); refresh(); fit(); },
+    insert,
+    focus: () => { try { field.focus(); } catch { /* нет фокуса */ } },
+    setHint: (text) => {
+      if (!hintEl) {
+        hintEl = h('div', { class: 'mic-field__hint' });
+        (root || bar.parentNode).appendChild(hintEl);
+      }
+      if (text && text.nodeType === 1) hintEl.replaceChildren(text);
+      else hintEl.textContent = String(text || '');
+    },
+    setStatus: (text) => {
+      status.textContent = String(text || '');
+      status.classList.toggle('is-hidden', !text);
+    },
+    refresh, scrollToEnd: () => scrollToEnd(field), fit,
+    /** Снять компонент: микрофон, вставку, слушатели и созданную рамку. */
+    destroy() {
+      try { if (mic && typeof mic.destroy === 'function') mic.destroy(); } catch { /* уже снят */ }
+      try {
+        if (attachHandle && typeof attachHandle.destroy === 'function') attachHandle.destroy();
+      } catch { /* уже снят */ }
+      try {
+        field.removeEventListener('input', onInput);
+        field.removeEventListener('keydown', onKeydown);
+        field.removeEventListener('focus', markTouched);
+        field.removeEventListener('input', markTouched);
+        if (typeof fit === 'function') field.removeEventListener('input', fit);
+      } catch { /* нет DOM */ }
+      try {
+        if (ownRoot && root) {
+          if (root.parentNode) root.parentNode.insertBefore(field, root);
+          if (typeof root.remove === 'function') root.remove();
+        } else if (ownBar && bar && typeof bar.remove === 'function') {
+          bar.remove();
+        }
+        if (hintEl && typeof hintEl.remove === 'function') hintEl.remove();
+      } catch { /* нет DOM */ }
+      ctl.destroyed = true;
+      DECORATED.delete(field);
+    },
+  };
+
+  // D2: вставка картинок/файлов — лениво; без api/picker вставлять некуда.
+  const wantAttach = o.attach === true || (o.attach !== false && Boolean(o.api || o.picker));
+  let attachHandle = null;
+  if (wantAttach && d) {
+    void (async () => {
+      try {
+        const mod = await import('./paste-attach.js');
+        if (mod && typeof mod.installPasteAttach === 'function') {
+          attachHandle = mod.installPasteAttach(field, ctl);
+        }
+      } catch { /* D2 ещё не сдан — поле живёт без вставки */ }
+    })();
+  }
+  // Поле занято явным компонентом: автоподстановка (dictation-auto) его больше
+  // не трогает — иначе она навесила бы второй микрофон и вторую панель.
+  try {
+    if (o.mic !== false && !field.getAttribute('data-mic')) field.setAttribute('data-mic', 'manual');
+  } catch { /* поле без атрибутов */ }
+  DECORATED.set(field, ctl);
+  return ctl;
+}
+
+/**
+ * Единственный способ построить поле с диктовкой (K5): рамка, нижняя панель
+ * с микрофоном, счётчик, состояние, одна кнопка отправки, панель ПОД полем.
+ * @param {object} [opts] см. docs/status/w34-d1-api.md
+ * @returns {object} { el, field, bar, mic, counter, status, ctl }
+ */
+export function dictationField(opts = {}) {
+  const o = opts || {};
+  useStyles();
+  const multiline = o.multiline !== false && o.rows !== 1;
+  const field = multiline
+    ? h('textarea', {
+      id: o.id, class: o.className || 'input mic-field__input', rows: String(o.rows || 3),
+      placeholder: o.placeholder, 'aria-label': o.ariaLabel || o.label,
+      spellcheck: o.spellcheck === undefined ? 'false' : o.spellcheck,
+      'data-mic': 'manual',
+    }, String(o.value || ''))
+    : h('input', {
+      id: o.id, type: o.type || 'text', class: o.className || 'input mic-field__input',
+      placeholder: o.placeholder, 'aria-label': o.ariaLabel || o.label,
+      'data-mic': 'manual',
+    });
+  if (o.value !== undefined) field.value = String(o.value);
+  const ctl = decorateField(field, Object.assign({}, o, { box: o.box !== false }));
+  return Object.assign({ el: ctl.el, field, bar: ctl.bar, mic: ctl.mic,
+    counter: ctl.counter, status: ctl.status, ctl }, ctl);
+}
+
+/**
+ * Дооборудовать готовое поле (композер, ответ в ленте): та же панель, счётчик,
+ * состояние и приют панели записи. Разметку вьюхи не перестраивает.
+ */
+export function equipField(field, opts = {}) {
+  return decorateField(field, Object.assign({ box: false, micLabel: true }, opts || {}));
+}
+
 /* ─────────────────────────────────────────── автоподключение к полям */
 
 // Поиск полей и расстановка кнопок — в dictation-auto.js; здесь реэкспорт:
@@ -1646,4 +2028,5 @@ export function createMic(target, opts = {}) {
 export { enhanceAll, attachMic, startAutoEnhance, stopAutoEnhance };
 
 export default { createMic, enhanceAll, startAutoEnhance, stopAutoEnhance, attachMic,
+                 dictationField, equipField, decorateField, fieldStatusText, countText,
                  insertAtCursor, settingsFromStatus, recordSettings, resetSettings };

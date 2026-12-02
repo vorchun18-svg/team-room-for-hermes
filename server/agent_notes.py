@@ -78,7 +78,7 @@ STALE_DAYS = 30                 # неиспользованное старше 
 MAX_ENTRY_HINT = 1000           # мягкая подсказка: длинную запись лучше разбить
 MAX_LOG = 200                   # событий журнала комнаты (старые вытесняются)
 SOURCES = ("user", "leader", "auto")
-SOURCE_RU = {"user": "Михаил", "leader": "руководитель комнаты", "auto": "автоматически"}
+SOURCE_RU = {"user": "владелец", "leader": "руководитель комнаты", "auto": "автоматически"}
 ACTION_RU = {"add": "добавлено", "update": "изменено", "remove": "удалено",
              "merge": "объединено", "review": "переоценка", "replace": "заменено",
              "rollback": "откат", "pinned": "закреплено", "unpin": "снято закрепление",
@@ -1094,7 +1094,7 @@ def remove_entry(cfg, room_id, profile, entry_id, *, why: str = "", actor: str =
         raise NotesError("Запись не найдена — возможно, её уже убрали", "not_found",
                          {"field": "entry_id", "entry_id": str(entry_id)})
     if target.get("pinned") and not force:
-        raise NotesError("Запись закреплена: её добавил Михаил — руководитель её не удаляет",
+        raise NotesError("Запись закреплена: её добавил владелец — руководитель её не удаляет",
                          "conflict", {"field": "entry_id", "entry_id": target["id"],
                                       "reason": "pinned"})
     before = [dict(one) for one in entries]

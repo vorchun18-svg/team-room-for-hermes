@@ -450,12 +450,57 @@ export async function mount(el, ctx) {
     return String((item && (item.source_request || item.request_id)) || '').trim();
   }
 
+  /** W34-B (Д78, K2): «скрыто повторов: N» — с раскрытием списка тем. */
+  function repeatsRow(info) {
+    const count = Number(info && info.hidden_count) || 0;
+    if (!count) return null;
+    const items = Array.isArray(info && info.items) ? info.items.slice(0, 20) : [];
+    // W34-G3 (P1-5): у каждого повтора видно, ЧЕЙ это ответ, и есть рабочая
+    // кнопка «Вернуть в список» — человек решает, повтор это или нет.
+    const unrepeat = async (it, btn) => {
+      const raw = String((it && it.id) || '');
+      const rid = String((it && it.request_id) || raw.split(':')[0] || '').trim();
+      const qid = String((it && it.question_id) || raw.split(':')[1] || raw).trim();
+      if (!rid || !qid) {
+        toast('У повтора нет идентификатора задачи — вернуть нельзя', 'danger');
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        await api.post(`/api/requests/${encodeURIComponent(rid)}/actions`, {
+          action: 'question_unrepeat', question_id: qid,
+        });
+        toast('Вопрос вернулся в список: это не повтор', 'ok');
+      } catch (err) {
+        toast(err && err.message ? err.message : 'Не удалось вернуть вопрос', 'danger');
+      } finally {
+        if (btn) btn.disabled = false;
+        await load({ silent: true });
+      }
+    };
+    return h('details', {
+      class: 'backlog__repeats small muted', 'data-repeat-questions': String(count),
+      title: 'Эти вопросы повторяют темы, на которые вы уже ответили. Ответ окончательный.',
+    },
+    h('summary', null, icon('info', { size: 12 }),
+      h('span', null, ' Скрыто повторов: ' + count + ' — вы на это уже ответили')),
+    items.length
+      ? h('ul', { class: 'backlog__repeats-list' }, items.map((it) => {
+        const ref = String((it && it.answered_ref) || '');
+        return h('li', { 'data-repeat-id': String((it && it.id) || '') },
+          h('span', null, String(it && it.text || '')),
+          ref ? h('span', { class: 'muted' }, ' · отвечено ранее: ' + ref) : null,
+          h('button', {
+            type: 'button', class: 'btn btn--ghost btn--sm', 'data-act': 'repeat-undo',
+            title: 'Это не повтор: вернуть вопрос в список открытых',
+            onclick: (e) => unrepeat(it, e && e.currentTarget),
+          }, 'Вернуть в список'));
+      }))
+      : null);
+  }
+
   /**
-   * Д58: хвосты закрытых задач — одной спокойной строкой, вне общего числа.
-   * Принятая задача снимает свои вопросы и решения; то, что осталось в файле
-   * комнаты (`backlog`), показываем отдельно: «из закрытых задач: N · закрыть
-   * как неактуальные». Кнопка снимает пункты штатным действием `dismiss`
-   * (target {kind, id}) — второго механизма не заводим.
+   * Строка «из закрытых задач: N · закрыть как неактуальные» (Д58).
    *
    * Поле `closed_leftovers {count, items}` приходит от сервера (A1, Д58). Пока
    * его нет — строки нет: выдумывать число из файла комнаты нельзя.
@@ -526,6 +571,16 @@ export async function mount(el, ctx) {
     // Д58: хвосты закрытых задач — отдельной строкой, в общее число не входят.
     const leftovers = state.data && state.data.closed_leftovers;
     const leftoverCount = Number(leftovers && leftovers.count) || 0;
+    // W34-G3 (P1-5): «Скрыто повторов» — та же цифра, что в детали задачи
+    // (сервер складывает повторы задач комнаты тем же кодом `questions.shape`).
+    const repeatSource = state.data && state.data.questions_repeat;
+    const repeatItems = ((repeatSource && repeatSource.items) || []).filter((it) => !state.requestFilter
+      || String(it.request_id) === state.requestFilter);
+    const repeatInfo = repeatSource
+      ? { hidden_count: state.requestFilter ? repeatItems.length : (Number(repeatSource.hidden_count) || 0),
+        items: repeatItems }
+      : null;
+    const repeatCount = Number(repeatInfo && repeatInfo.hidden_count) || 0;
     const total = inboxCount({ questions, decisions, blocked, approvals })
       + (proposalItem ? 1 : 0) + (roadmapOffer ? 1 : 0);
 
@@ -593,10 +648,29 @@ export async function mount(el, ctx) {
 
     // B-7 (фронт): одна карточка на вопрос. Состояние — только из полей API
     // (`status`, `state_label`, `answer_state`), близнецы уже схлопнуты моделью.
+    // W34 (C-13): отложенный вопрос («не знаю») остаётся здесь с явной пометкой
+    // и двумя кнопками — «Ответить позже» и «Решить сейчас» (новых экранов нет).
+    const postponedAction = async (item, body, okText) => {
+      const qid = backlogQuestionId(item.id);
+      const rid = String(item.source_request || '').trim();
+      if (!qid || !rid) {
+        toast('У вопроса нет идентификатора — ответить нельзя', 'danger');
+        return;
+      }
+      try {
+        await api.post(`/api/requests/${encodeURIComponent(rid)}/actions`, body);
+        toast(okText, 'ok');
+      } catch (err) {
+        toast(err && err.message ? err.message : 'Не удалось выполнить действие', 'danger');
+      } finally {
+        await load({ silent: true });
+      }
+    };
     const rowsQuestions = questions.map((item) => {
       const st = questionStateOf(item);
       const qid = backlogQuestionId(item.id);
       const rid = String(item.source_request || '').trim();
+      const postponed = st.state === 'postponed';
       const label = 'Ответ на вопрос: ' + String(item.text || '').slice(0, 80);
       const send = async (text, mode) => {
         if (!qid || !rid) {
@@ -622,12 +696,19 @@ export async function mount(el, ctx) {
           return;
         }
         try {
-          await api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
+          const res = await api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
             { action: 'answer', question_id: qid, task_id: rid, text });
-          // Сразу: карточка исчезает, счётчики вкладки и сайдбара пересчитаны —
-          // без перезагрузки страницы и без ожидания опроса (B-7).
-          markAnswered(item);
-          toast('Ответ отправлен — вопрос убран из списка', 'ok');
+          // W34 (C-13): «не знаю» — не ответ: вопрос отложен и ОСТАЁТСЯ в списке.
+          // Решает сервер (`answer.state`), клиент не угадывает по словам.
+          const state = String((res && res.answer && res.answer.state) || '');
+          if (state === 'postponed') {
+            toast('Вы ответили «не знаю» — вопрос отложен и остался в списке', 'ok');
+          } else {
+            // Сразу: карточка исчезает, счётчики вкладки и сайдбара пересчитаны —
+            // без перезагрузки страницы и без ожидания опроса (B-7).
+            markAnswered(item);
+            toast('Ответ отправлен — вопрос убран из списка', 'ok');
+          }
         } catch (err) {
           toast(err && err.message ? err.message : 'Не удалось отправить ответ', 'danger');
         } finally {
@@ -644,11 +725,31 @@ export async function mount(el, ctx) {
           : null,
         source: sourceLink(roomId, item.source_request, item.source_title),
         due: item.due,
-        actions: h('span', {
-          class: 'qstate qstate--' + st.state,
-          title: 'Статус вопроса берётся из реестра ответов',
-        }, st.label),
-        form: buildQuestionForm({
+        actions: postponed
+          ? h('div', { class: 'row row--tight row--wrap' },
+            h('span', {
+              class: 'qstate qstate--postponed',
+              title: 'Вопрос отложен: ответ «не знаю» — не решение, он остаётся открытым',
+            }, st.label),
+            h('button', {
+              type: 'button', class: 'btn btn--ghost btn--sm', 'data-action': 'question-later',
+              title: 'Оставить вопрос отложенным — он вернётся позже, отвечать сейчас не нужно',
+              onclick: () => postponedAction(item,
+                { action: 'postpone', question_id: qid, hours: 24 },
+                'Вопрос оставлен отложенным — вернётесь к нему позже'),
+            }, icon('clock', { size: 11 }), 'Ответить позже'),
+            h('button', {
+              type: 'button', class: 'btn btn--primary btn--sm', 'data-action': 'question-solve',
+              title: 'Вернуть вопрос в работу и ответить сейчас',
+              onclick: () => postponedAction(item,
+                { action: 'restore', target: { kind: 'question', id: qid } },
+                'Вопрос снова ждёт вашего ответа'),
+            }, 'Решить сейчас'))
+          : h('span', {
+            class: 'qstate qstate--' + st.state,
+            title: 'Статус вопроса берётся из реестра ответов',
+          }, st.label),
+        form: postponed ? null : buildQuestionForm({
           question: { id: qid || item.id },
           label,
           waiting: st.state === 'explanation',
@@ -696,7 +797,7 @@ export async function mount(el, ctx) {
     ].filter(Boolean);
 
     const stepsCount = partitionBacklog(visibleItems()).steps.length;
-    const body = total === 0 && !pauses.length && !leftoverCount
+    const body = total === 0 && !pauses.length && !leftoverCount && !repeatCount
       ? emptyState({
         icon: 'pass-filled',
         title: 'Ничего не ждёт вашего решения',
@@ -708,6 +809,8 @@ export async function mount(el, ctx) {
       : h('div', null,
         // Д58: хвосты закрытых задач — до списка групп, спокойной строкой.
         leftoverCount ? leftoversRow(leftovers) : null,
+        // W34-B (Д78, K2): повторы уже отвеченных тем — счётчик с раскрытием.
+        repeatsRow(repeatInfo),
         // Одна общая подсказка на весь список вместо повтора ×N (B15).
         questions.length
           ? h('div', { class: 'qa-note small muted' }, icon('info', { size: 11 }),
@@ -753,6 +856,7 @@ export async function mount(el, ctx) {
       + [...state.answered].sort().join(',') + [...state.busy].sort().join(',')
       + '#' + parts.steps.length + '|p' + (proposal ? String(proposal.updated_at || proposal.count || 1) : '')
       + '|l' + String(((state.data || {}).closed_leftovers || {}).count || 0)
+      + '|r' + String((((state.data || {}).questions_repeat) || {}).hidden_count || 0)
       + String(state.proposalBusy);
     paint('inbox', inboxHost, buildInbox(), signature);
   }

@@ -133,6 +133,9 @@ def question_state(item: dict) -> str:
     # W30-A §1: «Отложить» — человек увидел вопрос и попросил вернуться позже.
     # Это не «ждёт вас сейчас» и не ответ: пункт живёт до срока, затем снова open.
     if answer == "postponed":
+        # W34 (C-13): «не знаю» — отложено без срока, пока человек не решит.
+        if item.get("answer_unknown"):
+            return "postponed"
         until = item.get("postpone_until")
         try:
             until = int(until) if until else 0

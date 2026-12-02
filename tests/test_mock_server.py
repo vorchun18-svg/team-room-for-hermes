@@ -1037,7 +1037,9 @@ class MockServerTest(unittest.TestCase):
         self.assertEqual([i["at"] for i in items], sorted(i["at"] for i in items))
         self.assertEqual(items[0]["author_kind"], "mikhail")
         labels = [i["author_label"] for i in items]
-        self.assertIn("Михаил", labels)
+        # W34-C1 (Д79): подпись человека в демо — из настройки владельца («Вы» по умолчанию),
+        # внутренний id автора остаётся `mikhail`.
+        self.assertIn("Вы", labels)
         self.assertIn("Глеб · руководитель комнаты", labels)     # не «директор»
         self.assertIn("system", [i["author_kind"] for i in items])
         self.assertTrue(any("Принял; передал" in i["text"] for i in items))
@@ -1206,16 +1208,24 @@ class MockServerTest(unittest.TestCase):
     def test_backlog_has_questions_and_decisions(self):
         data = self.json("/api/rooms/cafe/backlog")[2]
         ids = {i["id"] for i in data["items"]}
-        self.assertIn("t_5c8e4a02:oq_1", ids)      # вопрос Михаилу
+        # W34-B (Д78): oq_1 — тот же ОТКРЫТЫЙ вопрос, что q_1 из фикстуры
+        # («Подача в Роспатент…»): строка одна, второй пункт не показывается.
+        self.assertIn("t_5c8e4a02:q_1", ids)      # вопрос Михаилу
+        self.assertNotIn("t_5c8e4a02:oq_1", ids, "дубль темы не показывается вторым пунктом")
+        repeat = data.get("questions_repeat") or {}
+        self.assertIn("questions_repeat", data, "K2: счётчик повторов есть и в моке")
+        self.assertEqual(repeat.get("hidden_count"), len(repeat.get("items") or []))
         self.assertIn("t_a1b2c3d4:d_1", ids)      # решение
         self.assertIn("t_a1b2c3d4:d_2", ids)
         fn_ids = {i["id"] for i in self.json("/api/rooms/fn/backlog")[2]["items"]}
         self.assertIn("t_4e91c7b2:fq_1", fn_ids)  # вопрос «на будущее» комнаты FN
         self.assertEqual(data["counts"]["total"], len(data["items"]))
         by_id = {i["id"]: i for i in data["items"]}
-        self.assertEqual(by_id["t_5c8e4a02:oq_1"]["status"], "open")
+        self.assertEqual(by_id["t_5c8e4a02:q_1"]["status"], "open")
+        self.assertIn("t_5c8e4a02:oq_1", by_id["t_5c8e4a02:q_1"].get("aliases") or [],
+                      "скрытый дубль назван в aliases — не потерян молча")
         self.assertEqual(by_id["t_a1b2c3d4:d_1"]["status"], "done")
-        status, _, res = self.json("/api/rooms/cafe/backlog/%s" % quote("t_5c8e4a02:oq_1", safe=""),
+        status, _, res = self.json("/api/rooms/cafe/backlog/%s" % quote("t_5c8e4a02:q_1", safe=""),
                                    "POST", {"status": "dismissed"})
         self.assertEqual(status, 200)
         self.assertEqual(res["item"]["status"], "dismissed")

@@ -112,7 +112,8 @@ class IcsTest(unittest.TestCase):
         self.assertEqual(one(ev, "SUMMARY"), "Согласовать цену 220 ₽")
         self.assertEqual(one(ev, "DTSTART;VALUE=DATE"), "20261105")
         self.assertEqual(one(ev, "DTEND;VALUE=DATE"), "20261106")
-        self.assertIn("Кто: Михаил", one(ev, "DESCRIPTION"))
+        # Волна 34 (K3): «Кто» — подпись владельца из настройки, по умолчанию «Вы».
+        self.assertIn("Кто: Вы", one(ev, "DESCRIPTION"))
         self.assertIn("Статус: открыт", one(ev, "DESCRIPTION"))
         # R1 (W30): единица работы в выгрузках называется «Задача» (слова «запрос»
         # в видимых строках больше нет); поле в календаре — то же самое.

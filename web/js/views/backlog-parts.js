@@ -13,13 +13,14 @@
 import { h } from '../util.js';
 import { icon } from '../icons.js';
 import { dueChipLabel, icsItemUrl } from './backlog-model.js';
+import { ownerNameOf } from '../participant-label.js';
 
 export const STEP_HINT = 'План руководителя: выполнение он отмечает сам. Нажмите на шаг, чтобы согласовать, убрать или поправить';
 
-/** 'mikhail' — человек, остальное — профиль агента. */
+/** 'mikhail' — человек (подпись из настройки), остальное — профиль агента. */
 export function ownerName(owner) {
   if (!owner) return '';
-  return owner === 'mikhail' ? 'Михаил' : String(owner);
+  return owner === 'mikhail' ? ownerNameOf(owner) : String(owner);
 }
 
 export function requestHref(roomId, rid) {
@@ -55,10 +56,10 @@ export function ownerChip(owner) {
   if (!owner) return h('span', { class: 'chip chip--muted' }, 'без владельца');
   return h('span', {
     class: 'chip chip--outline owner-chip',
-    title: owner === 'mikhail' ? 'Решение за Михаилом' : 'Исполнитель: ' + owner,
+    title: owner === 'mikhail' ? 'Решение за вами' : 'Исполнитель: ' + owner,
   }, icon('person', { size: 11 }), h('span', {
     class: 'owner-chip__text truncate',
-    title: owner === 'mikhail' ? 'Решение за Михаилом' : 'Исполнитель: ' + ownerName(owner),
+    title: owner === 'mikhail' ? 'Решение за вами' : 'Исполнитель: ' + ownerName(owner),
   }, ownerName(owner)));
 }
 

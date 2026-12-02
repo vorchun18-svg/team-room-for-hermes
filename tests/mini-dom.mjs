@@ -152,6 +152,9 @@ export class MiniEl {
     for (const fn of [...(this.listeners[type] || [])]) fn({ type, target: this, ...event });
   }
 
+  /** Как в браузере: `el.click()` — тот же путь, что у человека (W34-G1). */
+  click() { this.dispatch('click', { target: this }); }
+
   focus() { DOC.activeElement = this; }
   blur() { if (DOC.activeElement === this) DOC.activeElement = null; }
   scrollIntoView() { this.scrolledIntoView = true; }

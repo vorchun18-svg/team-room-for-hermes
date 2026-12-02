@@ -350,18 +350,10 @@ def usage(cfg, room, rid: str, detail=None, rec=None, state_dir=None) -> dict:
     totals = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0}
     for event in events:
         if event["kind"] in RECLAIMED_KINDS:
-            payload["mismatched"]["attempts"] += 1
-            if event["task_id"] not in payload["mismatched"]["cards"]:
-                payload["mismatched"]["cards"].append(event["task_id"])
-            wasted["attempts"] += 1
-            if event["task_id"] not in wasted["cards"]:
-                wasted["cards"].append(event["task_id"])
-            # Цена «зря» — только реальная сессия попытки, если Hermes её записал.
-            row = session_usage(event["db"], event["session_id"]) if event["session_id"] else None
-            if row:
-                wasted["cost_usd"] = round(wasted["cost_usd"] + float(row["cost_usd"] or 0), 6)
-                wasted["tokens"] += sum(int(row[k] or 0) for k in
-                                        ("input", "cache_read", "cache_write", "output"))
+            # W34-A1: событие «сняли/переставили модель» само по себе НЕ значит «не на ту
+            # модель». Раньше здесь росло «Попыток не на той модели: N» (живые данные:
+            # 953 reclaimed + 44 model_override_set в одном дереве). Теперь счётчик берём
+            # из единственного источника — `thread_usage` (в конце функции).
             continue
         session_id = event["session_id"]
         if not session_id or session_id in seen:
@@ -392,11 +384,6 @@ def usage(cfg, room, rid: str, detail=None, rec=None, state_dir=None) -> dict:
                               ("input", "cache_read", "cache_write", "output"))
         if model not in card["models"]:
             card["models"].append(model)
-        # «не та модель»: попытка шла на модели, отличной от первой в запросе
-        first = payload["models"][0]["model"] if payload["models"] else model
-        if model != first and event["task_id"] not in payload["mismatched"]["cards"]:
-            payload["mismatched"]["attempts"] += 1
-            payload["mismatched"]["cards"].append(event["task_id"])
     if payload["calls"] or totals["cache_read"] or totals["input"]:
         payload["tokens"] = totals
         payload["cost_usd"] = round(payload["cost_usd"], 6)
@@ -413,21 +400,33 @@ def usage(cfg, room, rid: str, detail=None, rec=None, state_dir=None) -> dict:
         payload["by_card"] = sorted(per_card.values(),
                                     key=lambda c: (-float(c.get("cost_usd") or 0),
                                                    str(c.get("task_id") or "")))
-        # Счётчик «зря» = все попытки «не на той модели» (reclaimed и смена модели),
-        # а цена — только у тех, чью сессию Hermes реально записал.
-        for cid in payload["mismatched"]["cards"]:
-            if cid not in wasted["cards"]:
-                wasted["cards"].append(cid)
-        wasted["attempts"] = max(int(wasted["attempts"] or 0),
-                                 int(payload["mismatched"]["attempts"] or 0))
-        wasted["cost_usd"] = round(float(wasted["cost_usd"] or 0), 6)
-        if wasted["attempts"]:
-            wasted["text"] = ("Потрачено зря: %d %s на %d %s ≈ $%.3f."
-                              % (wasted["attempts"],
-                                 _plural(wasted["attempts"], "попытка", "попытки", "попыток"),
-                                 len(wasted["cards"]),
-                                 _plural(len(wasted["cards"]), "карточке", "карточках", "карточках"),
-                                 float(wasted["cost_usd"] or 0)))
+        # W34-A1 (K1): «не на ту модель» и «зря» — из ЕДИНСТВЕННОГО источника
+        # `thread_usage` (те же цифры, что в детали задачи, health и таблице расхода).
+        wrong = {}
+        try:
+            try:
+                from . import thread_usage as thread
+            except ImportError:              # pragma: no cover - плоский импорт
+                import thread_usage as thread     # type: ignore
+            wrong = (thread.summarize(cfg, room, ids).get("wrong_model") or {})
+        except Exception:                    # noqa: BLE001 - счётчик не валит расход
+            wrong = {}
+        payload["mismatched"] = {"attempts": int(wrong.get("count") or 0),
+                                 "cards": sorted({i["card_id"] for i in (wrong.get("items") or [])
+                                                  if i.get("verdict") != "label_only"}),
+                                 "tokens": int(wrong.get("tokens") or 0),
+                                 "wrong": int(wrong.get("wrong") or 0),
+                                 "restarts": int(wrong.get("restarts") or 0),
+                                 "text": str(wrong.get("text") or "")}
+        payload["label_only"] = [i for i in (wrong.get("items") or [])
+                                 if i.get("verdict") == "label_only"]
+        payload["restart_waste"] = [i for i in (wrong.get("items") or [])
+                                    if i.get("verdict") == "restart_waste"]
+        wasted["attempts"] = int(wrong.get("count") or 0)
+        wasted["cards"] = list(payload["mismatched"]["cards"])
+        wasted["cost_usd"] = round(float(wrong.get("cost_usd") or 0), 6)
+        wasted["tokens"] = int(wrong.get("tokens") or 0)
+        wasted["text"] = str(wrong.get("text") or "Ошибочных запусков не было")
         payload["source"] = "state.db"
         payload["line"] = line_of(payload)
         payload["models"].sort(key=lambda m: (-m["cost_usd"], m["model"]))

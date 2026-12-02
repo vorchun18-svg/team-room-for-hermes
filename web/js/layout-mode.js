@@ -138,6 +138,14 @@ export function installLayoutMode(opts = {}) {
   let width = 0;
   let density = readDensity(storage);
   let observers = [];
+  // W34-G1 (P1-1): первый `apply()` идёт ДО того, как вызывающий получил ручку
+  // (`layoutMode = installLayoutMode(...)` ещё не выполнено). Раньше `onMode`
+  // звался синхронно и падал у вызывающего на `layoutMode.width` — TypeError в
+  // консоли и пропущенная первичная настройка оболочки. Поэтому первое
+  // уведомление отдаём после возврата ручки (микрозадача): данные `data-*`
+  // выставлены сразу, а подписчик получает состояние, когда объект уже есть.
+  let installed = false;
+  let pendingMode = null;
 
   const readWidth = () => Math.round(
     (view && view.clientWidth) || (app.clientWidth ? app.clientWidth : 0),
@@ -166,10 +174,14 @@ export function installLayoutMode(opts = {}) {
     mode = nextMode;
     aside = nextAside;
     if (changed && onMode) {
-      try {
-        onMode({ mode, aside, width });
-      } catch (err) {
-        console.warn('[layout-mode] onMode:', err);
+      if (installed) {
+        try {
+          onMode({ mode, aside, width });
+        } catch (err) {
+          console.warn('[layout-mode] onMode:', err);
+        }
+      } else {
+        pendingMode = { mode, aside, width };
       }
     }
     if (changed && win && typeof win.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
@@ -192,6 +204,16 @@ export function installLayoutMode(opts = {}) {
   }
 
   apply();
+  installed = true;
+  if (pendingMode && onMode) {
+    const first = pendingMode;
+    pendingMode = null;
+    const fire = () => {
+      try { onMode(first); } catch (err) { console.warn('[layout-mode] onMode:', err); }
+    };
+    if (typeof queueMicrotask === 'function') queueMicrotask(fire);
+    else setTimeout(fire, 0);
+  }
 
   return {
     apply,

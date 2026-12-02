@@ -228,13 +228,24 @@ class IncidentRotationTests(Base):
         fresh = int(time.time()) - 5
 
         def change(data):
-            data["incidents"] = [{"at": old, "kind": "parked"}, {"at": fresh, "kind": "held"}]
+            data["incidents"] = [{"at": old, "kind": "fixed"}, {"at": fresh, "kind": "held"}]
 
         guard._mutate(self.cfg, ROOM, change)
         kinds = [item.get("kind") for item in
                  (guard.read_state(self.cfg, ROOM).get("incidents") or [])]
         self.assertEqual(kinds, ["held"], "старый инцидент остался в журнале")
-        self.assertEqual(guard.incidents_count(self.cfg, ROOM), 1)
+        # W34-A1: в счётчик «вмешательств» входят только реальные вмешательства
+        # (`fixed`/`stopped`/`reclaimed`); удержание (`held`) — собственная работа
+        # сторожа, она раздувала 353 и в счётчик не входит (см. model_guard.INCIDENT_KINDS).
+        self.assertEqual(guard.incidents_count(self.cfg, ROOM), 0,
+                         "удержание не считается вмешательством")
+
+        def change_fixed(data):
+            data.setdefault("incidents", []).append({"at": fresh, "kind": "fixed"})
+
+        guard._mutate(self.cfg, ROOM, change_fixed)
+        self.assertEqual(guard.incidents_count(self.cfg, ROOM), 1,
+                         "реальное исправление модели считается")
 
 
 if __name__ == "__main__":

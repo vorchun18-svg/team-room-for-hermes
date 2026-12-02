@@ -93,6 +93,12 @@ function actionBtn(label, cls, onclick) {
 export function createPanel(handlers = {}) {
   const on = handlers || {};
   const d = globalThis.document;
+  /**
+   * Панель ПОД полем (волна 34, D1): когда задан приют (`dockTo`), панель
+   * встаёт в поток сразу под полем — она не висит над текстом и ничего не
+   * перекрывает. Без приюта остаётся прежнее поведение (fixed у блока).
+   */
+  let dockHost = null;
   let anchorEl = null;
   let anchorKey = '';       // ключ блока (data-mic-anchor) — переживает перерисовку
   let placed = false;       // было ли хоть одно верное место
@@ -171,6 +177,11 @@ export function createPanel(handlers = {}) {
       }
     });
     d.body.appendChild(panel);
+    if (dockHost && dockHost.nodeType === 1 && dockHost.appendChild) {
+      // Панель под полем: в поток, сразу после нижней панели поля.
+      panel.classList.add('mic-panel--dock');
+      dockHost.appendChild(panel);
+    }
     if (globalThis.addEventListener) {
       globalThis.addEventListener('resize', place);
       globalThis.addEventListener('scroll', place, true);
@@ -179,8 +190,25 @@ export function createPanel(handlers = {}) {
     return panel;
   }
 
+  /** Приют панели: элемент поля, под которым она встаёт (null — fixed). */
+  function dockTo(host) {
+    dockHost = host && host.nodeType === 1 ? host : null;
+    if (panel) {
+      // Уже открыта — переставляем на новое место без пересоздания.
+      if (dockHost) {
+        panel.classList.add('mic-panel--dock');
+        dockHost.appendChild(panel);
+      } else if (panel.parentNode && panel.parentNode.removeChild) {
+        panel.parentNode.removeChild(panel);
+        d.body.appendChild(panel);
+        panel.classList.remove('mic-panel--dock');
+      }
+    }
+  }
+
   function place() {
     if (!panel || !panel.style) return;
+    if (dockHost && panel.classList.contains('mic-panel--dock')) return; // в потоке — место не считаем
     // Привязка пересчитывается по ЖИВОМУ узлу: после перерисовки страницы
     // прежняя кнопка выпадает из документа и её прямоугольник обнуляется.
     let rect = rectOf(anchorEl);
@@ -252,7 +280,11 @@ export function createPanel(handlers = {}) {
 
   function close() {
     unwatch();
-    if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
+    if (panel && panel.parentNode) {
+      const host = panel.parentNode;
+      if (typeof host.removeChild === 'function') host.removeChild(panel);
+      else if (typeof panel.remove === 'function') panel.remove();
+    }
     panel = null;
     els = null;
     actionsKey = null;          // новая панель соберёт кнопки заново
@@ -460,6 +492,7 @@ export function createPanel(handlers = {}) {
     open,
     close,
     place,
+    dockTo,
     setLevel,
     setTitle,
     setRecover,

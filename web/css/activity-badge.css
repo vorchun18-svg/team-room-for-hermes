@@ -1,0 +1,110 @@
+/* activity-badge.css — «что сейчас происходит с задачей» (волна 34, пакет C2; Д77).
+   Только токены tokens.css; свои имена — с префиксом .req-act-. */
+
+.req-act {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--ui-stroke-secondary);
+  border-left: 3px solid var(--ui-accent);
+  border-radius: var(--radius-md);
+  background: var(--ui-bg-secondary);
+  min-width: 0;
+}
+
+.req-act--muted { border-left-color: var(--ui-stroke-secondary); background: var(--ui-bg-tertiary); }
+.req-act--info { border-left-color: var(--ui-accent); }
+.req-act--warn { border-left-color: var(--ui-yellow); background: var(--ui-bg-secondary); }
+.req-act--danger { border-left-color: var(--ui-red); background: var(--ui-bg-secondary); }
+
+.req-act__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.req-act__mark { display: inline-flex; color: var(--ui-accent); flex: none; }
+.req-act--muted .req-act__mark { color: var(--ui-text-tertiary); }
+.req-act--warn .req-act__mark { color: var(--ui-yellow); }
+.req-act--danger .req-act__mark { color: var(--ui-red); }
+.req-act__mark.is-spinning svg { animation: req-act-spin 1.6s linear infinite; }
+
+@keyframes req-act-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .req-act__mark.is-spinning svg { animation: none; }
+}
+
+.req-act__label {
+  font-weight: 600;
+  color: var(--ui-text-primary);
+  min-width: 0;
+}
+.req-act__progress { flex: none; }
+
+.req-act__chain {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.req-act__step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ui-text-quaternary);
+  min-width: 0;
+}
+.req-act__step + .req-act__step::before {
+  content: '→';
+  margin-right: 2px;
+  color: var(--ui-text-quaternary);
+}
+.req-act__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.req-act__step--done { color: var(--ui-green); }
+.req-act__step--current { color: var(--ui-accent); font-weight: 600; }
+.req-act__step--wait { color: var(--ui-yellow); font-weight: 600; }
+.req-act__step--todo { color: var(--ui-text-quaternary); }
+
+.req-act__bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ui-bg-quaternary);
+  overflow: hidden;
+}
+.req-act__bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--ui-accent);
+  transition: width 0.3s ease;
+}
+
+.req-act__cards {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.req-act__card { color: var(--ui-text-secondary); }
+
+/* Узкая колонка: цепочка переносится, ничего не обрезается. */
+@media (max-width: 640px) {
+  .req-act__chain { row-gap: 2px; }
+  .req-act__head { align-items: flex-start; }
+}

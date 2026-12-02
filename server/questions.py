@@ -478,17 +478,30 @@ def source_line(task_title="", card_title="", kind="card") -> str:
 
 # ------------------------------------------------------------------- тема ---
 
+#: частые русские окончания: снимаются ДО обрезки, чтобы «цена/цены/цене/цену»
+#: и «срок/сроки/сроков» были одной основой (иначе падеж делал слова разными)
+_RU_ENDINGS = ("иями", "ями", "ами", "ыми", "ими", "ого", "его", "ому", "ему",
+               "ых", "их", "ую", "юю", "ая", "яя", "ое", "ее", "ые", "ие",
+               "ой", "ей", "ий", "ый", "ов", "ев", "ам", "ям", "ах", "ях",
+               "ом", "ем", "ум", "ю", "у", "а", "я", "о", "е", "ы", "и", "ь")
+
+
 def _stem(word: str) -> str:
     """Грубая основа русского слова: «стирку»/«стирки» → «стирк», «обычной» → «обычн».
 
-    Берём 5 знаков у длинных слов и 4 у пятизначных — этого хватает, чтобы
-    падежи одного слова совпали, и мало, чтобы склеить разные темы («курьер» и
-    «курьерский» — та же тема, а «курьер» и «доставка» — нет).
+    Сначала снимаем частое окончание (падеж/род), затем берём 5 знаков у длинных
+    слов. Этого хватает, чтобы формы одного слова совпали, и мало, чтобы склеить
+    разные темы («курьер» и «доставка» — нет).
     """
+    # беглая гласная: «конец»/«конца», «отец»/«отца» → одна основа «конц»/«отц»
+    if len(word) > 4 and word.endswith("ец"):
+        word = word[:-2] + "ц"
+    for ending in _RU_ENDINGS:
+        if len(word) - len(ending) >= 3 and word.endswith(ending):
+            word = word[:-len(ending)]
+            break
     if len(word) > 5:
         return word[:5]
-    if len(word) == 5:
-        return word[:4]
     return word
 
 
@@ -543,6 +556,165 @@ def signature(text) -> tuple[set, set]:
     return ids(text), stems(text)
 
 
+# ---------------------------------------------------- полярность и значения ---
+# Критик волны 34 (C-10): «Доставка на старте бесплатная?» и «…платная?» — НЕ
+# один вопрос. Совпадение темы (доставка+старт) не должно склеивать
+# противоположные по смыслу формулировки. Здесь — признаки, которые меняют
+# ответ: отрицание, антонимы (бесплатно/платно, до/после), разные значения
+# одного признака (карта/наличные, январь/февраль) и разные числа (210/250).
+# Правило «в сомнении — не склеивать»: при конфликте признаков вопрос ДРУГОЙ.
+
+#: отрицания: «включать» и «не включать» — противоположные вопросы. «Нет» сюда
+#: НЕ входит: в утверждении «данных нет» это не полярность вопроса, а факт;
+#: «да/нет» как ответы — отдельная группа значений ниже.
+_NEG_WORDS = frozenset(("не", "ни", "нельзя", "никогда", "никак"))
+#: значения одного признака: (группа, ((метка, префиксы), …)). Разные
+#: НЕПЕРЕСЕКАЮЩИЕСЯ метки одной группы — разные вопросы.
+_VALUE_GROUPS = (
+    ("yes_no", (("yes", ("да",)), ("no", ("нет", "нету")))),
+    ("cost", (("free", ("бесплат", "даром", "безвозмезд")),
+              ("paid", ("платн", "оплачива", "заплат")))),
+    ("handover", (("pickup", ("самовывоз", "самовынос", "выдач")),
+                  ("courier", ("курьер", "почт", "перевозчик")))),
+    ("pay_method", (("card", ("картой", "карта", "карты", "карте", "карту", "карточкой")),
+                    ("cash", ("наличн", "кэш")),
+                    ("transfer", ("перевод", "перечислен")))),
+    ("before_after", (("before", ("до", "раньше", "прежд")),
+                      ("after", ("после", "позже", "поздн", "потом")))),
+    ("include", (("include", ("включ", "входит", "добав")),
+                 ("exclude", ("выключ", "исключ", "убрат")))),
+    ("open_close", (("open", ("открыт", "открыва")),
+                    ("close", ("закрыт", "закрыва")))),
+    ("up_down", (("up", ("увелич", "повыс", "поднят", "выше", "высок")),
+                 ("down", ("уменьш", "сниж", "снизи", "ниже", "низк")))),
+    ("unit", (("kg", ("килограмм", "кг")), ("piece", ("штук", "шт")),
+              ("liter", ("литр", "л")), ("meter", ("метр", "м")))),
+    ("month_edge", (("start", ("начал", "начат", "старт")),
+                    ("middle", ("середин",)),
+                    ("end", ("конец", "конча", "конц", "заверш", "финал")))),
+    ("period", (("jan", ("январ",)), ("feb", ("феврал",)), ("mar", ("март",)),
+                ("apr", ("апрел",)), ("may", ("май", "мае")), ("jun", ("июн",)),
+                ("jul", ("июл",)), ("aug", ("август",)), ("sep", ("сентябр",)),
+                ("oct", ("октябр",)), ("nov", ("ноябр",)), ("dec", ("декабр",)))),
+    ("day", (("today", ("сегодня",)), ("tomorrow", ("завтра",)),
+             ("yesterday", ("вчера",)))),
+)
+#: служебные уточнения («на старте», «первые недели»): сами по себе тему не
+#: подтверждают — иначе «Доставка на старте: самовывоз?» склеивалась бы с любым
+#: вопросом «Доставка на старте…»
+_GENERIC_STEMS = frozenset(("старт", "перв", "недел", "сейча"))
+_RAW_TOKEN_RE = re.compile(r"[0-9a-zA-Zа-яёА-ЯЁ\-]+")
+_ANY_NUMBER_RE = re.compile(r"\d+")
+#: ответ, который НЕ является решением: «не знаю» откладывает вопрос, а не
+#: закрывает тему (критик C-13; поведение — «не повторять до новой версии ТЗ»)
+_UNKNOWN_ANSWERS = ("не знаю", "пока не знаю", "не уверен", "не уверена",
+                    "затрудняюсь ответить", "затрудняюсь", "неизвестно",
+                    "нет данных", "не решил", "не решила", "хз")
+
+
+def _value_hit(token: str, value: str) -> bool:
+    """Слово несёт значение признака: короткие («до», «май») — только целиком."""
+    if len(value) <= 3:
+        return token == value
+    return token.startswith(value)
+
+
+def polarity(text) -> dict:
+    """Признаки, меняющие смысл вопроса: ``{группа: значения}``.
+
+    ``neg`` — есть отрицание (булево); ``numbers`` — числа вопроса; остальные
+    группы — значения признака (``cost``: free/paid, ``period``: январь/февраль…).
+    Пустой словарь — нейтральный вопрос.
+    """
+    value = norm(text).lower().replace("ё", "е")
+    # Внутренние коды (D19, Q3) — метка, а не содержание: их номер не должен
+    # делать «D19: …» и «D20: …» разными вопросами (сам код сравнивает ids).
+    value = _CODE_RE.sub(" ", value)
+    tokens = _RAW_TOKEN_RE.findall(value)
+    out: dict = {}
+    for group, options in _VALUE_GROUPS:
+        found = set()
+        for label, prefixes in options:
+            if any(_value_hit(token, prefix) for token in tokens for prefix in prefixes):
+                found.add(label)
+        if found:
+            out[group] = frozenset(found)
+    numbers = frozenset(_ANY_NUMBER_RE.findall(value))
+    if numbers:
+        out["numbers"] = numbers
+    if any(token in _NEG_WORDS for token in tokens):
+        out["neg"] = frozenset(("neg",))
+    return out
+
+
+def polarity_conflict(left, right) -> bool:
+    """Вопросы противоположны/различны по признаку — склеивать НЕЛЬЗЯ.
+
+    * отрицание есть только с одной стороны — разный смысл («включать»/«не включать»);
+    * у обеих сторон назван один признак, но значения не пересекаются
+      (бесплатно/платно, карта/наличные, январь/февраль, 210/250).
+
+    Если признак назван только с одной стороны — это не спор: «Доставка
+    бесплатная?» и «Доставка на старте — как?» решает совпадение слов.
+    """
+    if not isinstance(left, str) or not isinstance(right, str):
+        return False
+    left_p, right_p = polarity(left), polarity(right)
+    if bool(left_p.get("neg")) != bool(right_p.get("neg")):
+        return True
+    for group in set(left_p) & set(right_p):
+        if group == "neg":
+            continue
+        if not (left_p[group] & right_p[group]):
+            return True
+    return False
+
+
+#: тип вопроса: «когда/срок» (сроки) против «ли/есть/оформлен» (да-нет, статус).
+#: Тип назван у обеих сторон и разный — это РАЗНЫЕ вопросы: «Когда оформляем
+#: ИП?» и «Оформлен ли ИП?» нельзя склеивать (критик C-11: закрытый вопрос о
+#: сроке прятал живой вопрос о статусе).
+_TIMING_RE = re.compile(r"\b(когда|срок[а-я]*|дедлайн[а-я]*|дата|дату|даты)\b", re.IGNORECASE)
+_STATUS_RE = re.compile(r"\b(ли|оформлен[а-я]*|есть|нужен|нужна|нужно|можно|будет|является)\b",
+                        re.IGNORECASE)
+
+
+def question_kind(text) -> frozenset:
+    """Тип вопроса: ``timing`` (сроки) и/или ``status`` (да-нет, состояние).
+
+    Скобки не участвуют: «Оформлен ли ИП (дата, ОКВЭД…)?» — вопрос о статусе,
+    а не о сроке.
+    """
+    value = re.sub(r"\([^()]*\)", " ", norm(text).lower().replace("ё", "е"))
+    out = set()
+    if _TIMING_RE.search(value):
+        out.add("timing")
+    if _STATUS_RE.search(value):
+        out.add("status")
+    return frozenset(out)
+
+
+def question_kind_conflict(left, right) -> bool:
+    """Типы вопросов названы и не пересекаются — склеивать нельзя."""
+    left_kind, right_kind = question_kind(left), question_kind(right)
+    return bool(left_kind and right_kind and not (left_kind & right_kind))
+
+
+def answer_is_unknown(text) -> bool:
+    """Ответ «не знаю»/«не уверен» — не решение: вопрос откладывается (C-13).
+
+    Такой ответ НЕ закрывает тему и не становится прежним ответом для повторов:
+    руководитель не получил решения, и новый вопрос того же смысла должен быть
+    виден человеку (до новой версии ТЗ).
+    """
+    value = norm(text).lower().replace("ё", "е").strip(" .,!?;:…—-")
+    if not value:
+        return False
+    if value in _UNKNOWN_ANSWERS:
+        return True
+    return bool(re.match(r"^(пока\s+)?не\s+зна(ю|ем)\b", value))
+
+
 def stems_in_order(text) -> list:
     """Значимые основы в порядке появления (для выбора темы вопроса)."""
     out: list = []
@@ -585,25 +757,33 @@ def similarity(left, right) -> float:
 
     Правила по старшинству:
 
-    * общий идентификатор (ник, код, номер классификатора) — та же тема;
-    * одинаковое НАЧАЛО вопроса (первые два значимых слова: «Цена за килограмм…»)
-      и хотя бы два общих слова — та же тема: руководитель переписывает вопрос
-      другими словами, а тема та же;
+    * общий называющий объект (ник, код, номер) И хотя бы одно общее значимое
+      слово — та же тема. Один ник/код БЕЗ общего слова — не тема: «Когда платить
+      налог по ИНН за январь?» и «Оформлен ли ИП/ИНН на Женю?» — разные
+      вопросы (критик C-11);
+    * одинаковое НАЧАЛО вопроса и хотя бы два общих НЕслужебных слова («Цена за
+      килограмм…»): руководитель переписывает вопрос другими словами, а тема та же;
     * иначе — минимум три общих слова и доля :data:`SIM_MIN` от меньшего
-      вопроса. Без этого «доставка» и «смена курьера» схлопнулись бы в один.
+      вопроса. Без этого «доставка» и «смена курьера» схлопнулись бы в один;
+    * противоположный смысл (отрицание, бесплатно/платно, до/после, разные
+      числа/месяцы) — не тема вовсе (критик C-10).
     """
     left_ids, left_words = signature(left) if isinstance(left, str) else left
     right_ids, right_words = signature(right) if isinstance(right, str) else right
     if isinstance(left, str) and isinstance(right, str):
+        if polarity_conflict(left, right) or question_kind_conflict(left, right):
+            return 0.0
         left_ids, right_ids = strong_ids(left), strong_ids(right)
     if left_ids and right_ids and left_ids & right_ids:
-        return 1.0
+        if left_words & right_words:
+            return 1.0
+        return 0.0
     if len(left_words) < SIM_MIN_TOKENS or len(right_words) < SIM_MIN_TOKENS:
         return 0.0
     shared = left_words & right_words
     if len(shared) >= 2 and isinstance(left, str) and isinstance(right, str):
         left_head, right_head = _head(left), _head(right)
-        if left_head and left_head == right_head:
+        if left_head and left_head == right_head and len(shared - _GENERIC_STEMS) >= 2:
             return 1.0
     if len(shared) < 3:
         return 0.0
@@ -612,9 +792,218 @@ def similarity(left, right) -> float:
 
 def is_same_topic(left, right) -> bool:
     """Один и тот же вопрос по смыслу (см. :func:`similarity`)."""
+    if isinstance(left, str) and isinstance(right, str) and (
+            polarity_conflict(left, right) or question_kind_conflict(left, right)):
+        return False
     if _text_key(left) and _text_key(left) == _text_key(right):
         return True
     return similarity(left, right) >= SIM_MIN
+
+
+def same_answer_topic(left, right) -> bool:
+    """Один и тот же вопрос по смыслу — для реестра ОТВЕТОВ (Д78, волна 34).
+
+    :func:`is_same_topic` сравнивает темы по значимым словам и не видит вопроса,
+    переписанного с новым уточнением в скобках: «Оформлен ли ИП/ИНН?» и
+    «Оформлен ли ИП (микро-предприниматель)/ИНН (номер юрлица) на Женю (дата,
+    ОКВЭД, контадор)» — один вопрос, но во втором появились новые слова.
+
+    Правила (по старшинству; критик C-10 ужесточил порог):
+
+    * противоположный смысл (отрицание, бесплатно/платно, до/после, карта/
+      наличные, январь/февраль, 210/250) — НЕ один вопрос, даже если слова
+      совпадают;
+    * дословный текст (``text_key``) — та же тема;
+    * общий НАЗЫВАЮЩИЙ объект (ник, код, номер — :func:`ids`, сокращения сферы
+      входят) И не меньше двух общих значимых слов при доле ≥ 0.6 от меньшего
+      вопроса;
+    * ТРИ и больше общих значимых слова при доле ≥ :data:`SIM_MIN` — высокая
+      доля совпадения;
+    * одинаковое ПЕРВОЕ значимое слово И два общих НЕслужебных слова при доле
+      ≥ 0.5 («Канал для проверки спроса…» / «Канал связи…»). Служебные
+      уточнения («на старте», «первые недели») тему не подтверждают: иначе
+      «Доставка на старте: самовывоз?» склеивалась бы с любым вопросом о
+      доставке на старте.
+
+    Голое совпадение сокращения («ИП» в «Какие документы для ИП?» и «Оформлен
+    ли ИП?») без общих слов темой не считается — иначе ответ на один вопрос
+    молча закрывал бы другой.
+    """
+    left_text, right_text = norm(left), norm(right)
+    if not left_text or not right_text:
+        return False
+    # Полярность проверяем ДО точного текста: text_key срезает скобки, и
+    # «Доставка (бесплатная)?» / «Доставка (платная)?» иначе совпали бы.
+    if polarity_conflict(left_text, right_text) or question_kind_conflict(left_text, right_text):
+        return False
+    if _text_key(left_text) and _text_key(left_text) == _text_key(right_text):
+        return True
+    left_named, right_named = ids(left_text), ids(right_text)
+    named = left_named & right_named
+    # Два и больше ОДИНАКОВЫХ называющих объекта и одно начало темы — та же
+    # тема, даже если глагол переписан другой формой: «Можно ли подать запрос в
+    # СЭС до появления ИНН?» / «Можно ли подавать в СЭС до ИНН?» — один
+    # вопрос (закрытая тема не оживает). Голое совпадение одного id сюда НЕ
+    # входит: «Когда платить налог по ИНН…» не прячется (критик C-11).
+    if len(left_named) >= 2 and left_named == right_named:
+        left_head = stems_in_order(left_text)[:1]
+        right_head = stems_in_order(right_text)[:1]
+        if left_head and right_head and left_head[0][:4] == right_head[0][:4]:
+            return True
+    # Слова сравниваем БЕЗ самих идентификаторов и БЕЗ содержимого скобок:
+    # «VAT (налог)» и «ISIC (классификатор)» — расшифровки, а не тема вопроса.
+    # «оквэд» к тому же и id, и слово в stems — голого совпадения id не хватает.
+    def words(value, own_ids, strip_parens: bool):
+        flat = re.sub(r"\([^()]*\)", " ", value) if strip_parens else value
+        return stems(flat) - own_ids
+
+    left_words = words(left_text, left_named, True)
+    right_words = words(right_text, right_named, True)
+    shared = left_words & right_words
+    # Короткий вопрос без уточнений: совпал весь набор значимых слов (порядок и
+    # служебные слова не важны) — это тот же вопрос («Нужна ли предоплата?» /
+    # «Предоплата нужна?»). Полярность уже проверена выше.
+    if left_words and left_words == right_words:
+        return True
+    if not shared:
+        # Один называющий объект без общего значимого слова темой не делает.
+        return False
+    smaller = min(len(left_words), len(right_words)) or 1
+    ratio = len(shared) / float(smaller)
+    if named and len(shared) >= 2 and (ratio >= 0.8 or (ratio >= 0.6 and len(shared) >= 4)):
+        return True
+    if len(shared) >= 3 and ratio >= SIM_MIN:
+        # Три общих слова сами по себе слабы: у двух РАЗНЫХ вопросов одной
+        # комнаты («задачи», «агенты», имя системы) их тоже три. Подтверждение —
+        # одно слово темы в начале, четыре общих слова или вложенность набора
+        # (одна формулировка короче и целиком входит в другую).
+        left_head = stems_in_order(left_text)[:1]
+        right_head = stems_in_order(right_text)[:1]
+        if (left_head and left_head == right_head) or len(shared) >= 4 \
+                or left_words <= right_words or right_words <= left_words:
+            return True
+    # Оба вопроса начинаются с одного слова темы и делят ещё хотя бы одно
+    # НЕслужебное значимое слово: «Канал для проверки спроса: бот, QR или
+    # вручную?» и «Канал связи (бот / QR / вручную)…» — одна тема. Здесь скобки
+    # НЕ срезаем: перечень способов часто и стоит в скобках. Долю ограничиваем,
+    # чтобы длинный хвост не склеивал разные вопросы по общему первому слову.
+    shared_all = words(left_text, left_named, False) & words(right_text, right_named, False)
+    stronger = shared_all - _GENERIC_STEMS
+    if len(shared_all) >= 2 and len(stronger) >= 2:
+        left_head = stems_in_order(left_text)[:1]
+        right_head = stems_in_order(right_text)[:1]
+        smaller_all = min(len(words(left_text, left_named, False)),
+                          len(words(right_text, right_named, False))) or 1
+        if left_head and left_head == right_head and len(shared_all) / float(smaller_all) >= 0.5:
+            return True
+    return False
+
+
+def _answered_entries(questions, stored=None) -> list:
+    """Реестр ОТВЕТОВ по задаче: тема → прежний ответ (Д78, волна 34).
+
+    Два источника, оба только чтение: вопросы текущей детали, у которых уже есть
+    ответ (по ним работает тематическое сравнение), и реестр ответов задачи
+    (``rec["answers"]``) — для вопросов, вернувшихся в новой версии свода. У
+    записи реестра нет надёжной связи «ответ → вопрос», поэтому она закрывает
+    только дословного близнеца; тематическое сравнение — по вопросам детали.
+    """
+    out: list = []
+    seen: set = set()
+
+    def add(question_id, text, answer, at, source: str) -> None:
+        text, answer = norm(text), norm(answer)
+        if not text or not answer:
+            return
+        # «Не знаю» — не решение: такой ответ не закрывает тему и не служит
+        # прежним ответом для новых вопросов (C-13, отложено до новой версии ТЗ).
+        if answer_is_unknown(answer):
+            return
+        key = (str(question_id or ""), _text_key(text))
+        if key in seen:
+            return
+        seen.add(key)
+        out.append({"id": str(question_id or ""), "text": text, "answer": answer,
+                    "answered_at": int(at or 0) or None, "source": source})
+
+    for item in questions or []:
+        if isinstance(item, dict):
+            add(item.get("id"), raw_text(item), answer_text(item), item.get("answered_at"), "question")
+    records = stored if isinstance(stored, dict) else {}
+    for qid, record in records.items():
+        if not isinstance(record, dict):
+            continue
+        state = str(record.get("status") or "").lower()
+        if record.get("dismissed") or state in ("dismissed", "postponed", "waiting_explanation"):
+            continue
+        answer = norm(record.get("text"))
+        text = norm(record.get("question_text") or record.get("question"))
+        if not answer or not text:
+            continue            # старая запись без текста вопроса — сравнивать не с чем
+        add(qid, text, answer, record.get("at"), "record")
+    return out
+
+
+def not_repeat_ids(stored=None) -> set:
+    """Вопросы, про которые человек сказал «это не повтор» (W34-G3, P1-5).
+
+    Отметка живёт в реестре ответов задачи (``rec["answers"][qid]``) и сильнее
+    автоматического правила темы: повтор, который человек вернул в список, больше
+    не прячется и не считается в «Скрыто повторов».
+    """
+    out: set = set()
+    records = stored if isinstance(stored, dict) else {}
+    for qid, record in records.items():
+        if isinstance(record, dict) and record.get("not_repeat"):
+            out.add(str(qid))
+    return out
+
+
+def find_repeat(question, entries) -> dict | None:
+    """Прежний ответ, который закрывает этот вопрос как повтор (или None).
+
+    Свой собственный id повтор не закрывает (это тот же вопрос), и уже снятый
+    человеком вопрос повтором не считается.
+    """
+    if not isinstance(question, dict) or not isinstance(entries, list):
+        return None
+    if question.get("answered") or question.get("dismissed"):
+        return None
+    text = raw_text(question) or norm(question.get("text"))
+    if not text:
+        return None
+    own_id = str(question.get("id") or "")
+    key = _text_key(text)
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        entry_id = str(entry.get("id") or "")
+        if entry_id and entry_id == own_id:
+            continue
+        other = norm(entry.get("text"))
+        if not other or not answer_text({"answered": True, "answer": entry.get("answer")}):
+            continue
+        # «Не знаю» — не решение: такой ответ не делает вопрос повтором (C-13).
+        if answer_is_unknown(entry.get("answer")):
+            continue
+        if key and key == _text_key(other):
+            return entry
+        if entry.get("source") == "record":
+            # Ответ живёт только в реестре записи: там нет надёжной связи «ответ →
+            # вопрос», поэтому закрываем лишь дословного близнеца. Тематический
+            # повтор ищем по вопросам САМОЙ детали — это ответы этой задачи.
+            continue
+        if same_answer_topic(text, other):
+            return entry
+    return None
+
+
+def repeat_item(question) -> dict:
+    """Пункт ``questions_repeat.items`` контракта K2: что скрыто и чей это ответ."""
+    return {"id": str(question.get("id") or ""),
+            "text": norm(question.get("text")) or raw_text(question),
+            "answered_ref": str(question.get("repeat_of") or "") or None,
+            "answered_at": question.get("answered_at") or None}
 
 
 def _is_waiting(question: dict) -> bool:
@@ -654,13 +1043,18 @@ def answer_text(question) -> str:
     return ""
 
 
-def close_by_answer(question: dict, answered: dict) -> dict:
+def close_by_answer(question: dict, answered: dict, repeat: bool = False) -> dict:
     """Закрыть вопрос ответом, который человек уже дал по ТОЙ ЖЕ теме (Д37).
 
     Правило продукта: «ответ не переспрашивается». Руководитель задаёт тот же
     вопрос второй раз (другими словами или с новым ``q_id``) — человек не должен
     отвечать заново: вопрос получает ``answered``, текст прежнего ответа и
     ссылку ``closed_by_answer`` на вопрос, ответивший на тему.
+
+    W34-B (Д78): ``repeat=True`` — это ПОВТОР уже отвеченной темы: вопрос не
+    публикуется вовсе, получает ``repeat_of`` (id прежнего вопроса) и попадает
+    в ``questions_repeat`` (контракт K2). Повтор — окончательный ответ: он не
+    «оживает» при новой версии свода.
     """
     question = question if isinstance(question, dict) else {}
     answer = answer_text(answered)
@@ -672,9 +1066,12 @@ def close_by_answer(question: dict, answered: dict) -> dict:
     question["answer"] = norm(question.get("answer")) or answer
     question["answered_at"] = answered.get("answered_at") or answered.get("at")
     question["closed_by_answer"] = {"question_id": twin_id, "text": clip(answer, 300),
-                                    "at": answered.get("answered_at") or None}
+                                    "at": answered.get("answered_at") or answered.get("at")}
     question["auto_closed"] = "topic_answered"
     question["needs_answer"] = False
+    if repeat:
+        question["repeat_of"] = twin_id or None
+        question["repeat_reason"] = "answered_topic"
     return question
 
 
@@ -704,18 +1101,19 @@ def dedupe(questions, closed_topics=None) -> tuple[list, list]:
         waiting = _is_waiting(question)
         found = None
         # 1) тема уже закрыта человеком — «об этом не спрашивать».
-        #    Свой собственный вопрос (он и закрыл тему) и уже снятый остаются на
-        #    месте: человек должен видеть, что снял, и кнопку «Вернуть».
-        if not question.get("dismissed"):
+        #    W34-F2 (C-11): совпадения ОДНОГО названного объекта НЕДОСТАТОЧНО.
+        #    Закрытый вопрос «Оформлен ли ИП/ИНН на Женю?» не прячет «Когда
+        #    платить налог по ИНН за январь?» и «Какой ОКВЭД указывать при
+        #    регистрации?» — это другие вопросы. Скрываем только тот же вопрос
+        #    по смыслу и полярности (same_answer_topic). История (отвеченные и
+        #    снятые) остаётся видимой — человек должен видеть свой ответ/снятие.
+        if not question.get("answered") and not question.get("dismissed"):
             for entry in closed.values():
                 if not isinstance(entry, dict):
                     continue
                 if own_id and str(entry.get("question_id") or "") == own_id:
                     continue
-                if key and str(entry.get("topic_key") or "") == key:
-                    found = (str(entry.get("question_id") or ""), "closed_topic", key)
-                    break
-                if is_same_topic(text, str(entry.get("text") or "")):
+                if same_answer_topic(text, str(entry.get("text") or "")):
                     found = (str(entry.get("question_id") or ""), "closed_topic",
                              str(entry.get("topic_key") or key))
                     break
@@ -736,9 +1134,10 @@ def dedupe(questions, closed_topics=None) -> tuple[list, list]:
                 # Д37: тема уже отвечена — ответ не переспрашивается. Живой вопрос
                 # закрывается прежним ответом (не прячется молча: у него есть
                 # `closed_by_answer` с текстом ответа).
+                # W34-B (Д78): у повтора есть `repeat_of` — он не публикуется.
                 if not answer_text(kept):
                     continue          # снятый/отложенный близнец живого вопроса не прячет
-                close_by_answer(question, kept)
+                close_by_answer(question, kept, repeat=True)
                 waiting = False
                 found = (kept_id, "answered_topic", str(kept.get("topic_key") or key))
                 break
@@ -1055,6 +1454,8 @@ def shape(detail: dict, room_id: str = "", cfg=None, stored=None) -> dict:
     questions = [item for item in (detail.get("open_questions") or []) if isinstance(item, dict)]
     if not questions:
         detail["questions_summary"] = summary([], [], read_topics(cfg, room_id) if cfg else {})
+        detail["questions_summary"]["repeats"] = 0
+        detail["questions_repeat"] = {"hidden_count": 0, "items": []}
         detail["stage_hint"] = ""
         return detail
     topics = read_topics(cfg, room_id) if (cfg is not None and room_id) else {}
@@ -1069,13 +1470,80 @@ def shape(detail: dict, room_id: str = "", cfg=None, stored=None) -> dict:
                   "card": card_title_of(raw_text(item), titles) if kind == "card" else "",
                   "kind": kind}
         decorated.append(decorate(item, topics, source))
+    # C-13: «не знаю»/«не уверен» — не решение. Вопрос откладывается (не ждёт
+    # ответа и не считается отвеченным), а его тема НЕ закрывает новые вопросы:
+    # спросить ту же тему снова можно в новой версии ТЗ (повтор не склеиваем).
+    for item in decorated:
+        if item.get("answered") and answer_is_unknown(answer_text(item)):
+            item["answered"] = False
+            item["answer_state"] = "postponed"
+            item["answer_unknown"] = True
+            item["needs_answer"] = False
+    # W34-B (Д78): реестр ответов задачи. Вопрос, чья тема уже отвечена (пусть и
+    # под другим id и другими словами), НЕ публикуется: он закрывается прежним
+    # ответом и уходит в `questions_repeat` (контракт K2). Проверка до dedupe —
+    # чтобы ответ, живущий только в реестре записи, тоже закрывал повтор.
+    answered = _answered_entries(decorated, stored)
+    # W34-G3 (P1-5): «Это не повтор, показать» — человек вернул вопрос в список.
+    # Отметка в реестре ответов задачи сильнее автоматического сравнения темы.
+    not_repeat = not_repeat_ids(stored)
+    if answered:
+        for item in decorated:
+            if item.get("answered") or not _is_waiting(item):
+                continue
+            if str(item.get("id") or "") in not_repeat:
+                continue
+            twin = find_repeat(item, answered)
+            if not twin:
+                continue
+            close_by_answer(item, {"id": twin.get("id"), "answered": True,
+                                   "answer": twin.get("answer"),
+                                   "answered_at": twin.get("answered_at")}, repeat=True)
     visible, hidden = dedupe(decorated, topics)
+    # W34-G3 (P1-5): «это не повтор» сильнее и склейки темы в dedupe. Вопрос,
+    # который человек вернул, снова виден; следы автоматического закрытия снимаем.
+    if not_repeat:
+        kept = [it for it in hidden if isinstance(it, dict)
+                and str(it.get("id") or "") in not_repeat]
+        if kept:
+            hidden = [it for it in hidden if it not in kept]
+            for it in kept:
+                for field in ("duplicate_of", "duplicate_reason", "repeat_of",
+                              "repeat_reason", "closed_by_answer", "auto_closed"):
+                    it.pop(field, None)
+                it["answered"] = False
+                it["answer_state"] = "open"
+                it["needs_answer"] = True
+                it.pop("answer", None)
+                it.pop("answered_at", None)
+            visible.extend(kept)
+    repeats: list = []
+    shown: list = []
+    for item in visible:
+        if item.get("repeat_of") and str(item.get("id") or "") not in not_repeat:
+            repeats.append(repeat_item(item))
+            continue
+        shown.append(item)
+    for item in hidden:
+        if isinstance(item, dict) and item.get("repeat_of") \
+                and str(item.get("id") or "") not in not_repeat:
+            repeats.append(repeat_item(item))
+    visible = shown
     cap_blocking(visible)
     detail["open_questions"] = visible
     detail["hidden_duplicate_questions"] = hidden
+    # K2: счётчик «скрыто повторов: N» с раскрытием. Поле есть всегда (0 — тоже
+    # ответ), старые клиенты его не читают и работают как раньше.
+    # W34-G3: у пункта есть задача — вкладка «От вас нужно» складывает повторы
+    # всех задач комнаты и обязана показать ту же цифру, что и деталь.
+    for entry in repeats:
+        if detail.get("id"):
+            entry.setdefault("request_id", str(detail.get("id")))
+    detail["questions_repeat"] = {"hidden_count": len(repeats), "items": repeats}
     if isinstance(detail.get("questions"), list):
         detail["questions"] = visible
     detail["questions_summary"] = summary(visible, hidden, topics)
+    detail["questions_summary"]["repeats"] = len(repeats)
     try:
         from . import stale as stale_mod
     except ImportError:  # pragma: no cover
@@ -1100,7 +1568,10 @@ __all__ = ["MAX_BLOCKING", "MAX_TEXT", "MAX_WHY", "MAX_CONTEXT", "MAX_CONSEQUENC
            "SIM_MIN", "TOPICS_FILE", "CLOSED_LINE_MAX", "GLOSSARY",
            "norm", "clip", "code_issues", "soft_issues", "plain_check", "plain_form_ok",
            "stems", "stems_in_order", "ids",
-           "signature", "humanize", "source_line", "raw_text", "answer_text", "close_by_answer",
+           "signature", "polarity", "polarity_conflict", "question_kind",
+           "question_kind_conflict", "answer_is_unknown",
+           "humanize", "source_line", "raw_text", "answer_text", "close_by_answer",
+           "same_answer_topic", "find_repeat", "repeat_item",
            "card_title_of",
            "topic_key", "similarity", "is_same_topic", "dedupe", "cap_blocking",
            "blocking_count", "open_count", "summary", "decorate", "shape", "option_answer",

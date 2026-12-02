@@ -217,7 +217,10 @@ class AnswerLinkTests(_Base):
         self.assertIn("биз-финансиста", item["question_text"])
         self.assertEqual(item["answer_kind"], "answer")
         self.assertEqual(item["text"], ANSWER_NO, "текст записи — сам ответ, без метки")
-        self.assertEqual(item["author_label"], "Михаил")
+        # W34-C1 (Д79): подпись человека — из настройки владельца, по умолчанию «Вы»
+        # (внутренний id автора остаётся `mikhail`).
+        self.assertEqual(item["author"], "mikhail")
+        self.assertEqual(item["author_label"], "Вы")
         self.assertEqual(item["text_mark"], mark)
         marks = [i for i in items if i["kind"] == "message" and "ответ на вопрос" in i["text"]]
         self.assertEqual(marks, [], "ответ не должен лежать обычным сообщением")

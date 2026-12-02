@@ -124,6 +124,49 @@
 .thr-msg__delivery--working { background: var(--warn-soft); color: var(--warn-ink); }
 .thr-msg__delivery--declined { background: var(--danger-soft); color: var(--danger-ink); }
 
+/* Волна 34 (Д77, K3): статусы доставки sent|received|working|accounted|
+   not_accounted|failed — цвет по смыслу, без технических кодов. */
+.thr-msg__delivery--ok { background: var(--ok-soft); color: var(--ok-ink); }
+.thr-msg__delivery--info { background: var(--info-soft); color: var(--info-ink); }
+.thr-msg__delivery--warn { background: var(--warn-soft); color: var(--warn-ink); }
+.thr-msg__delivery--danger { background: var(--danger-soft); color: var(--danger-ink); }
+.thr-msg__delivery--muted { background: var(--ui-bg-quaternary); color: var(--muted-foreground); }
+
+.thr-msg__dline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-top: var(--space-1);
+  min-width: 0;
+}
+.thr-msg__dline .thr-msg__delivery { margin-top: 0; }
+.thr-msg__chars { white-space: nowrap; }
+.thr-msg__warn { color: var(--warn-ink); }
+.thr-msg__why { overflow-wrap: anywhere; }
+
+/* Длинное сообщение: три строки до раскрытия, кнопка рядом. */
+.thr-msg__textbox { min-width: 0; }
+.thr-msg__text.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.thr-msg__more {
+  margin-top: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ui-accent);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.thr-msg__more:hover { color: var(--ui-text-primary); }
+
 /* W20-FA §1.2 (B-38): «ждёт ваших ответов: N → справа» у сообщения руководителя. */
 .thr-msg__asks { margin-top: var(--space-2); }
 .thr-ask {

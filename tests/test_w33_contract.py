@@ -299,7 +299,12 @@ class W33ContractTest(ContractMixin, unittest.TestCase):
         status, detail, _ = self.http("GET", "/api/requests/%s" % self.rid)
         self.assertEqual(status, 200, detail)
         self.conform(mock_spec.summary_for(None, RID_MOCK_SPEC), detail["spec"], "detail.spec")
-        self.assertEqual(set(detail["spec"]), {"state", "version", "passed", "total"})
+        # W34-C1 (K3): четыре прежних поля обязательны, рядом — открытые пункты и флаг
+        # согласования; «новые поля только добавлением» — лишние ключи допустимы.
+        self.assertEqual(set(detail["spec"]) & {"state", "version", "passed", "total"},
+                         {"state", "version", "passed", "total"})
+        self.assertIn("open_items", detail["spec"])
+        self.assertIn("can_approve", detail["spec"])
 
     # --- K2: картина -----------------------------------------------------
     def test_03_picture_route_and_detail_conform_to_mock(self):

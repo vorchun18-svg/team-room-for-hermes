@@ -44,6 +44,14 @@ import { openAttachPreview } from './views/attach-preview.js';
 /** Предел вложений — тот же, что у сервера (`app_common.MAX_ATTACH`). */
 export const MAX_ATTACH = 30;
 
+/** Компоненты по узлам: кнопка-скрепка → компонент (для вставки из буфера). */
+const PICKERS = new WeakMap();
+
+/** Компонент вложений, к которому относится узел (кнопка, список чипов). */
+export function pickerOf(node) {
+  return node ? (PICKERS.get(node) || null) : null;
+}
+
 /** Имя файла из пути: последний кусок после «/» или «\». */
 export function baseName(path) {
   const parts = String(path == null ? '' : path).split(/[\\/]/);
@@ -114,6 +122,10 @@ export function createAttachPicker(opts = {}) {
   const prefix = String(o.prefix || 'attach');
   const max = Math.max(1, Number(o.max) || MAX_ATTACH);
   const dialogTitle = String(o.title || 'Прикрепить файлы');
+  // Только список чипов, без кнопки и поля пути: так вставка из буфера работает
+  // в поле, где своей скрепки нет (ответ на вопрос, комментарий). Новых кнопок
+  // на экране не появляется.
+  const chipsOnly = o.chipsOnly === true;
   const cls = (suffix) => prefix + '__' + suffix;
 
   ensureCss('css/attach-picker.css');
@@ -172,12 +184,23 @@ export function createAttachPicker(opts = {}) {
   function chipNode(item) {
     const bad = item.ok === false;
     const chip = h('div', {
-      class: 'attach-chip ' + cls('item') + (bad ? ' attach-chip--bad ' + cls('item--bad') : ''),
+      class: 'attach-chip ' + cls('item') + (bad ? ' attach-chip--bad ' + cls('item--bad') : '')
+        + (item.uploaded ? ' attach-chip--uploaded' : ''),
       'data-path': item.path,
     });
+    if (item.thumb) {
+      chip.appendChild(h('img', {
+        class: 'attach-chip__thumb ' + cls('thumb'),
+        src: item.thumb, alt: item.name || 'картинка', loading: 'lazy',
+        title: 'Вставлено из буфера: ' + (item.name || ''),
+      }));
+    }
     chip.appendChild(h('span', {
       class: 'attach-chip__name ' + cls('name'), title: item.path,
     }, item.name || baseName(item.path)));
+    if (item.uploaded) chip.appendChild(h('span', {
+      class: 'attach-chip__badge ' + cls('badge'), title: 'Файл сохранён в папке данных задачи',
+    }, 'вставлено'));
     const size = item.size == null ? '' : sizeText(item.size);
     if (size) chip.appendChild(h('span', { class: 'attach-chip__size tnum ' + cls('size') }, size));
     if (item.ok === null) {
@@ -276,6 +299,44 @@ export function createAttachPicker(opts = {}) {
     state.items.push(...fresh);
     render(); changed();
     await checkPaths(fresh);
+  }
+
+  /**
+   * Добавить уже сохранённые на сервере вложения (вставка из буфера, W34-D2).
+   * Проверка путей не нужна: сервер сам сохранил файл в каталог данных.
+   * `items`: `{path, name, size, mime, kind, thumb}`.
+   */
+  function addUploaded(items) {
+    const fresh = [];
+    for (const raw of (Array.isArray(items) ? items : [items])) {
+      if (!raw || !raw.path) continue;
+      const path = String(raw.path).trim();
+      if (!path) continue;
+      const exists = state.items.find((item) => samePath(item.path, path));
+      if (exists) {
+        if (raw.thumb) exists.thumb = String(raw.thumb);
+        continue;
+      }
+      if (state.items.length + fresh.length >= max) {
+        toast('Не больше ' + max + ' вложений — уберите лишние', 'warn');
+        break;
+      }
+      const item = attachItem(path);
+      item.name = raw.name || baseName(path);
+      item.size = raw.size == null ? null : Number(raw.size);
+      item.mime = String(raw.mime || '');
+      item.kind = String(raw.kind || '');
+      item.thumb = String(raw.thumb || '');
+      item.uploaded = true;
+      item.ok = true;
+      item.code = 'ok';
+      item.message = '';
+      fresh.push(item);
+    }
+    if (fresh.length) state.items.push(...fresh);
+    render();
+    if (fresh.length) changed();
+    return fresh;
   }
 
   /**
@@ -416,6 +477,8 @@ export function createAttachPicker(opts = {}) {
 
   const api_picker = {
     button, chipsHost, row, toggle, pathInput,
+    /** Клиент приложения и сообщения — чтобы вставка из буфера работала без ctl. */
+    api, toast, prefix,
     /** Все прикреплённые пути (как они уйдут на сервер). */
     paths: () => state.items.map((item) => item.path),
     /** Только принятые пути: непригодные и неподтверждённые секреты сюда не входят. */
@@ -426,13 +489,26 @@ export function createAttachPicker(opts = {}) {
     blocked: () => state.items.find((item) => item.ok === false) || null,
     items: () => state.items.slice(),
     count: () => state.items.length,
-    add, set, clear, open,
+    add, addUploaded, set, clear, open,
     showRow,
     isRowOpen: () => state.rowOpen,
     isPicking: () => state.picking,
     recheck: () => checkPaths(state.items.slice()),
     render,
   };
+  // W34-D2: по этой метке `paste-attach.js` находит поле со скрепкой и компонент.
+  PICKERS.set(button, api_picker);
+  PICKERS.set(chipsHost, api_picker);
+  if (!chipsOnly) {
+    try { button.setAttribute('data-attach-picker', prefix); } catch { /* без DOM */ }
+    // Пока общий helper поля (D1) не сдал, вставку ставит собственный сторож:
+    // он находит поля со скрепкой по метке. Ленивый импорт — без цикла загрузки.
+    if (typeof document !== 'undefined') {
+      import('./paste-attach.js')
+        .then((mod) => { mod.startPasteAuto(document); })
+        .catch(() => { /* модуль вставки не загрузился — поле работает как раньше */ });
+    }
+  }
   return api_picker;
 }
 

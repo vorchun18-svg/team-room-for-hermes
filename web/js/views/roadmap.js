@@ -26,6 +26,7 @@ import {
 } from './team-roadmap-model.js';
 import { requestTitle, sourceTitle, sourceHint } from '../scope.js';
 import { openStepDialog } from './step-dialog.js';
+import { getOwnerName } from '../participant-label.js';
 import {
   renderStreams, projectModeHint, openStreamEditor, launchConfirm,
   streamsSummary, humanError, planBlockVisible, peopleIndex,
@@ -788,7 +789,7 @@ export async function mount(el, ctx) {
       d.why ? h('div', { class: 'rm-decision__why' },
         h('span', { class: 'rm-decision__k' }, 'почему: '), d.why) : null,
       h('div', { class: 'rm-decision__meta small muted row row--tight row--wrap' },
-        d.owner ? h('span', {}, d.owner === 'mikhail' ? 'Михаил' : d.owner) : null,
+        d.owner ? h('span', {}, d.owner === 'mikhail' ? getOwnerName() : d.owner) : null,
         when ? h('span', {}, '· ' + when) : null,
         d.source_request
           ? h('a', { class: 'rm-source', href: requestHref(d.source_request),

@@ -700,15 +700,14 @@ test('«Не актуально» уходит с возвратом, отлож
   }
 });
 
-test('блокирующие и неблокирующие: полные строки и «пакет решений»', () => {
+test('все открытые вопросы — в одном списке: отдельного «пакета решений» нет', () => {
   const s = w30Stand(Q_W30);
   try {
-    const packet = all(s.host, 'req-side__packet')[0];
-    assert.ok(packet, 'неблокирующие — «пакетом решений»');
-    assert.match(text(packet), /Пакет решений: 2 вопроса/);
-    assert.match(text(packet), /работу не блокируют/);
-    const packets = all(packet, 'req-q').map((r) => r.getAttribute('data-q'));
-    assert.deepEqual(packets, ['q_w3', 'q_w4'], 'в пакете ровно неблокирующие вопросы');
+    assert.equal(all(s.host, 'req-side__packet').length, 0, 'входа «Пакет решений» больше нет');
+    assert.doesNotMatch(text(s.host), /Пакет решений/);
+    const rows = all(s.host, 'req-q').map((r) => r.getAttribute('data-q'));
+    assert.deepEqual(rows.sort(), ['q_w1', 'q_w2', 'q_w3', 'q_w4'],
+      'неблокирующие вопросы показаны в общем списке, а не спрятаны');
     assert.equal(all(s.host, 'req-q').length, 4, 'все открытые вопросы на экране (без отложенных)');
     assert.match(text(s.host), /Похожие вопросы скрыты как дубли: 2/, 'дубли темы объяснены тихо');
   } finally {

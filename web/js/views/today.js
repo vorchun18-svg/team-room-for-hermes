@@ -29,6 +29,7 @@ import { api, poll } from '../api.js';
 import { ensureCss, errorBanner, skeleton } from '../ui.js';
 import { applyLivePatch } from '../live-patch.js';
 import { createSection } from './section-collapse.js';
+import { getOwnerName } from '../participant-label.js';
 import { setTodayCount } from '../shell-sidebar.js';
 import { countNoun } from '../text-ru.js';
 import {
@@ -628,7 +629,7 @@ export async function mount(el, ctx) {
           list.appendChild(h('button', {
             class: 'btn btn--ghost btn--sm', type: 'button', 'data-owner': name,
             onclick: () => runStep(rowNode, row, 'assign', { owner: name }),
-          }, name === 'mikhail' ? 'Михаил' : name));
+          }, name === 'mikhail' ? getOwnerName() : name));
         }
       }).catch(() => {
         list.replaceChildren(h('span', { class: 'small muted' }, 'Список участников не загрузился'));

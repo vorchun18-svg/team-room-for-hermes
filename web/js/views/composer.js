@@ -26,8 +26,9 @@ import {
   ensureCss, avatar, emptyState, errorBanner, confirmDialog,
   lsGet, lsSet,
 } from '../ui.js';
-import { createMic } from '../dictation.js';
+import { equipField } from '../dictation.js';
 import { participantLabel, ensureProfileDirectory, profileEntry, memberOf } from '../participant-label.js';
+import { getOwnerName } from '../participant-label.js';
 import { createFeed } from './composer-feed.js';
 import { BRIEF_LABEL, BRIEF_HINT, briefDefaultOn, briefPayload } from './plan-req.js';
 // W30-F: один общий компонент прикрепления файлов (скрепка → окно Windows).
@@ -96,7 +97,7 @@ const enc = (s) => encodeURIComponent(String(s == null ? '' : s));
 let pendingWarning = null;
 
 /**
- * Человеческое имя исполнителя: «team-ops» → «ops», «mikhail» → «Михаил».
+ * Человеческое имя исполнителя: «team-ops» → «ops», «mikhail» → подпись владельца.
  * Полный id остаётся в title — в тексте интерфейса системных имён нет.
  * @param {string} id
  * @returns {string}
@@ -104,7 +105,7 @@ let pendingWarning = null;
 export function personName(id) {
   const raw = String(id == null ? '' : id).trim();
   if (!raw) return '';
-  if (raw === 'mikhail') return 'Михаил';
+  if (raw === 'mikhail') return getOwnerName();
   return raw.replace(/^(?:biz|team|room)-/, '');
 }
 
@@ -238,20 +239,27 @@ export async function mount(el, ctx) {
 
   const sendBtn = h('button', { class: 'btn btn--primary cmp-send', type: 'submit' });
 
-  // Главный сценарий Михаила: микрофон рядом с «Отправить», заметнее прочих.
-  const micBtn = createMic(textarea, { label: 'Надиктовать', className: 'cmp-mic' });
-
+  // W34-D1: микрофон, состояние диктовки и панель записи — от ОБЩЕГО компонента
+  // (equipField). Панель встаёт ПОД полем, поверх текста ничего не висит.
   const dictNote = h('div', { class: 'cmp-dict' },
     'Надиктуйте — текст встанет туда, где курсор. Ctrl+M — начать и остановить.');
 
   const pathToggle = picker.toggle;
 
+  const barRight = h('div', { class: 'cmp-bar__right' }, counter);
   const bar = h('div', { class: 'cmp-bar' },
-    criticControl, attachBtn, pathToggle,
-    h('div', { class: 'cmp-bar__right' }, counter, micBtn, sendBtn),
+    criticControl, attachBtn, pathToggle, barRight,
   );
 
   const field = h('div', { class: 'cmp-field' }, textarea, bar);
+
+  const fieldCtl = equipField(textarea, {
+    footer: barRight, sendBtn, counter: false, hint: null,
+    panelHost: field, autosize: false, attach: true,
+    api, picker, room: roomId, toast,
+    onChange: () => { state.attach = picker.paths(); saveDraftNow(); },
+  });
+  const micBtn = fieldCtl.mic;
 
   /* Бриф проекта: флажок виден только в комнате с проектным режимом. */
   const briefInput = h('input', { type: 'checkbox', id: 'cmp-brief' });

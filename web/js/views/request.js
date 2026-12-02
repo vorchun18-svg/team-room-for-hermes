@@ -23,7 +23,7 @@ import { poll as apiPoll } from '../api.js';
 import { applyLivePatch, captureSnapshot, isEditing, stateSignature } from '../live-patch.js';
 import { skeleton, confirmDialog, ensureCss } from '../ui.js';
 import { firstLine, synthesisOf, versionsOf, latestVersion, safePart, requestErrorBanner, errorToast } from './request-util.js';
-import { ensureProfileDirectory } from '../participant-label.js';
+import { ensureProfileDirectory, applyViewer } from '../participant-label.js';
 import { createHeader } from './request-header.js';
 import { createAnswer } from './request-answer.js';
 import { createAside } from './request-aside.js';
@@ -114,8 +114,13 @@ export async function mount(el, ctx) {
   let planAt = 0;
   let launching = false; // идёт «Запустить всё»
   let briefTitle = ''; // название брифа — для крошки под-задачи
+  // Волна 34 (K3): настройку имени владельца спрашиваем один раз за визит.
+  let ownerSynced = false;
 
   const state = { version: null, askOpen: false, pipeOpen: false };
+  // W34-G1 (P1-1): «Свод готов, а на экране его нет» — одна повторная сборка и
+  // явная плашка вместо молчания. Сбрасывается, как только блок снова виден.
+  let svodMissingRetried = false;
   const keepValues = new Map(); // data-keep → введённый текст
   const listeners = [];
 
@@ -129,9 +134,21 @@ export async function mount(el, ctx) {
    * подписи «5 минут назад» пересборкой не считаются.
    */
   const blocks = createBlockCache();
-  /** Узел блока по отпечатку данных: `block('map', [detail.id], () => …)`. */
+  /**
+   * Узел блока по отпечатку данных: `block('map', [detail.id], () => …)`.
+   *
+   * W34-G1 (P1-1): у каждого блока страницы есть ПОСТОЯННЫЙ ключ (`data-key`).
+   * Сверка `live-patch` сопоставляет узлы по ключу, а не только по тегу: без него
+   * появление одного блока (например, «Предложенная карта» приходит позже плана)
+   * сдвигало соседние `<section>` — и «Свод» подменялся чужим блоком и исчезал.
+   * «Бирка» кэша получает тот же ключ, поэтому живой узел возвращается на место.
+   */
   function block(key, signature, build) {
-    return blocks.slot(key, signature, build);
+    const el = blocks.slot(key, signature, build);
+    if (el && typeof el.setAttribute === 'function') {
+      try { el.setAttribute('data-key', 'blk-' + String(key)); } catch { /* не элемент */ }
+    }
+    return el;
   }
   /**
    * Страховка: если «бирка» всё же осталась в дереве (узел переехал вместе с
@@ -308,6 +325,19 @@ export async function mount(el, ctx) {
     }
   }
 
+  /**
+   * Волна 34 (K3): подпись владельца из `GET /api/settings/owner`.
+   * Один раз за визит: необязательная настройка не должна стоить лишних запросов.
+   */
+  async function syncOwnerName() {
+    ownerSynced = true;
+    if (!ctx.api || typeof ctx.api.get !== 'function') return;
+    try {
+      const payload = await ctx.api.get('/api/settings/owner');
+      if (payload && payload.viewer) { applyViewer(payload); render(); }
+    } catch { /* старая версия сервера — остаёмся на «Вы» */ }
+  }
+
   async function refresh(opts = {}) {
     if (disposed) return;
     const { force = false, initial = false, quiet = false, fromPoll = false } = opts;
@@ -326,6 +356,14 @@ export async function mount(el, ctx) {
     }
     lastFetchAt = Date.now();
     if (!res || res.notModified) return;
+
+    // Волна 34 (K3): подпись владельца — `viewer.name` с сервера, по умолчанию «Вы».
+    // Внутренний id `mikhail` не меняется, меняется только то, что видит человек.
+    // Применяем ДО сравнения отпечатка: смена имени — тоже изменение экрана.
+    try { applyViewer(res); } catch { /* старая деталь без viewer */ }
+    // Имени в самой детали может не быть (старый сервер) или ETag не изменился
+    // при смене настройки — один раз за визит спрашиваем настройку отдельно.
+    if (initial && !ownerSynced) syncOwnerName();
 
     const sig = signatureOf(res);
     if (sig === lastSig) return;
@@ -690,7 +728,7 @@ export async function mount(el, ctx) {
       defaultOpen: o.defaultOpen === undefined ? defaults[key] === true : o.defaultOpen === true,
       card: false,
       className: 'req-fold req-fold--' + key + (o.className ? ' ' + o.className : ''),
-      attrs: { 'data-fold': key },
+      attrs: { 'data-fold': key, 'data-key': 'blk-fold-' + key },
       summary: o.summary || [],
       content: () => [child],
     });
@@ -728,6 +766,59 @@ export async function mount(el, ctx) {
       else if ((state === 'pending' || state === '') && !a.actions) n += 1;
     }
     return n;
+  }
+
+  /**
+   * W34-G1 (P1-1): свод обязателен, когда сервер говорит `synthesis.state=ready`.
+   *
+   * Почему проверка в DOM, а не по данным: блок могли съесть не данные, а сверка
+   * страницы (так и случилось — «бирки» кэша без ключа сдвигали `<section>`).
+   * Поэтому после каждой перерисовки смотрим, на месте ли `#answer`; если нет —
+   * ОДИН раз пересобираем блок, а если и это не помогло, показываем человеку
+   * явную плашку с кнопкой. Молча пропавший свод — дефект, а не «нет данных».
+   *
+   * @returns {boolean} виден ли свод (или он не требуется)
+   */
+  function ensureSvodShown() {
+    const s = synthesisOf(detail || {});
+    const ready = String(s && s.state || '') === 'ready'
+      && Boolean(s.text_md || (versionsOf(s) || []).length > 1);
+    if (!ready) { svodMissingRetried = false; return true; }
+    const shown = root.querySelector('#answer') || root.querySelector('.req-fold--svod');
+    if (shown) { svodMissingRetried = false; return true; }
+    if (!svodMissingRetried) {
+      svodMissingRetried = true;
+      try { blocks.drop('svod'); } catch { /* кэш уже пуст */ }
+      render();
+      return false;
+    }
+    showSvodMissingNotice();
+    return false;
+  }
+
+  /** Плашка «свод готов, но не показан» с повторной сборкой (P1-1). */
+  function showSvodMissingNotice() {
+    const main = root.querySelector ? root.querySelector('.req__main') : null;
+    if (!main || main.querySelector('[data-svod-missing]')) return;
+    const version = Number((synthesisOf(detail || {}) || {}).version) || 0;
+    const retry = h('button', {
+      class: 'btn btn--secondary btn--sm', type: 'button', 'data-action': 'svod-retry',
+    }, 'Показать свод');
+    retry.addEventListener('click', () => {
+      svodMissingRetried = false;
+      try { blocks.drop('svod'); } catch { /* кэш уже пуст */ }
+      render();
+      setTimeout(() => { try { ensureSvodShown(); } catch { /* покажем плашку */ } }, 0);
+    });
+    main.insertBefore(h('div', {
+      class: 'banner banner--warn req-svod-missing', role: 'status', 'data-svod-missing': '1',
+    },
+    icon('warning', { size: 14 }),
+    h('div', { class: 'banner__text' },
+      h('div', null, 'Свод' + (version ? ' версии ' + version : '') + ' готов, но на странице его нет.'),
+      h('div', { class: 'small muted' },
+        'Данные не потеряны — это сбой показа. Нажмите кнопку: блок соберётся заново.')),
+    retry), main.firstChild || null);
   }
 
   function buildPage() {
@@ -937,7 +1028,7 @@ export async function mount(el, ctx) {
     // данные (вопросы, решения, ответы, шаги), а не на каждое событие ленты.
     const aside = block('aside', sliceSig(['answers', 'decisions', 'future_questions', 'id',
       'needs_you_blocked', 'next_steps', 'open_questions', 'questions_summary', 'reaction',
-      'stage', 'synthesis', 'status', 'archived']), buildAside);
+      'stage', 'synthesis', 'status', 'archived', 'usage', 'wrong_model']), buildAside);
     page.append(h('div', { class: 'req__grid' }, main, aside));
     // W29-P2 п.4: место постоянного поля внизу страницы. Узел живёт между
     // перерисовками (`data-keep-tree`), поэтому набранное не теряется.
@@ -1045,6 +1136,8 @@ export async function mount(el, ctx) {
     // W33-X2: «бирки» блоков, которые не пересобирались, заменяем живыми узлами
     // (если сверка не сделала этого сама). Состояние карты и ввод не страдают.
     hydrateBlocks();
+    // W34-G1 (P1-1): сверка страницы не имеет права «съесть» готовый свод молча.
+    ensureSvodShown();
     // Диалог: один раз смонтировать, дальше только данные (W20-C1, B-40).
     ensureReply();
     ensureThread();

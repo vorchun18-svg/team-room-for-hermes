@@ -209,7 +209,10 @@ class ThreadReadTests(_Base):
         mikhail = [i for i in items if i["author_kind"] == "mikhail"]
         self.assertTrue(mikhail, items)
         self.assertEqual(mikhail[-1]["kind"], "message")
-        self.assertEqual(mikhail[-1]["author_label"], "Михаил")
+        # W34-C1 (Д79): подпись человека — из настройки владельца, по умолчанию «Вы»;
+        # внутренний id автора остаётся `mikhail` (совместимость сотен записей).
+        self.assertEqual(mikhail[-1]["author"], "mikhail")
+        self.assertEqual(mikhail[-1]["author_label"], "Вы")
         self.assertIn("добавь сроки", mikhail[-1]["text"])
 
     def test_children_comments_are_in_thread(self):

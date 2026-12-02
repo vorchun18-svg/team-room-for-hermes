@@ -566,6 +566,10 @@ class WriteRoutes:
         action = body.get("action")
         if action not in ACTION_ALLOWED:
             raise err(400, "Неизвестное действие", action=action, allowed=list(ACTION_ALLOWED))
+        if action == "set_owner_name":
+            # W34-C1 (Д79): подпись владельца — общая настройка, не работа задачи:
+            # архив и «принята» её не блокируют (иначе имя не сменить на старой задаче).
+            return self._owner_action(dict(body), action)
         room, rec = self._find_record(rid)
         # W29-P4: у архивного запроса работа стоит — будить агентов нельзя. Разрешены
         # только возврат из архива и повторная архивация (она честно ответит «уже»).
@@ -583,7 +587,11 @@ class WriteRoutes:
         # «Вернуть в работу», повторное «Принять» (честно ответит «уже принята») и
         # комментарий человеку: всё остальное запустило бы работу и модели. Проверка
         # до разбора тела, чтобы ни одно действие не просочилось в движок.
-        if action not in ("accept", "reopen_accepted", "comment", "move", "svod_feedback"):
+        if action not in ("accept", "reopen_accepted", "comment", "move", "svod_feedback",
+                          # W34-G3 (P1-5): «это не повтор» — только отметка чтения в
+                          # реестре ответов, работа/модели не запускаются. Принятая
+                          # задача остаётся замороженной.
+                          "question_unrepeat"):
             try:
                 frozen = bool(passports_mod.is_accepted(self.cfg, room, rid))
             except Exception:  # noqa: BLE001 — защита не должна превращаться в 501
@@ -779,6 +787,9 @@ class WriteRoutes:
             # W20-D1 §1.2 (B-38): «Это не вопрос» — для вопросов из карточек и
             # из комментариев руководителя (кандидаты под «Что решить…»).
             return self._question_dismiss(room, rec, rid, kw)
+        if action == "question_unrepeat":
+            # W34-G3 (P1-5): «Это не повтор, показать» — вернуть скрытый повтор.
+            return self._question_unrepeat(room, rec, rid, kw)
         question = None
         need_explanation = body.get("need_explanation")
         if need_explanation is not None and not isinstance(need_explanation, bool):
@@ -838,19 +849,29 @@ class WriteRoutes:
             at = int(time.time())
             qid = str(kw.get("question_id"))
             # §4: ответ «нет/не нужно» снимает связанные шаги («снят по вашему ответу»)
-            cancelled = [] if need_explanation else self._cancel_steps(room, rid, before,
-                                                                       question, user_text)
+            # W34 (C-13): «не знаю» — НЕ ответ: вопрос откладывается, шаги не трогаем.
+            unknown = bool(not need_explanation
+                           and questions_mod.answer_is_unknown(user_text))
+            cancelled = [] if (need_explanation or unknown) \
+                else self._cancel_steps(room, rid, before, question, user_text)
             # W29-Q9 §3: короткое подтверждение план не меняет — только запись в реестре
             # и одна строка «Учёл» в ленте; сессия руководителя не поднимается.
-            quick = bool(not need_explanation and not cancelled
+            quick = bool(not need_explanation and not unknown and not cancelled
                          and answers_mod.is_simple_ack(user_text))
             record = {"text": user_text, "at": at,
-                      "answered": not need_explanation,
+                      "answered": bool(not need_explanation and not unknown),
                       "status": ("waiting_explanation" if need_explanation
-                                 else ("no_change" if quick else "sent")),
+                                 else ("postponed" if unknown
+                                       else ("no_change" if quick else "sent"))),
                       "question_text": str(question.get("text") or ""),
                       "steps_at_answer": [str(s.get("id")) for s in steps_before],
                       "unblocked": list(res.get("unblocked") or [])}
+            if unknown:
+                # Вкладка «От вас нужно» читает статус из реестра: без этой пометки
+                # «не знаю» показывалось как «отвечен» (F2, C-13).
+                record["answer_unknown"] = True
+                record["postponed_at"] = at
+                record["postpone_until"] = None
             if cancelled:
                 record["cancelled_steps"] = cancelled
             if quick:
@@ -859,11 +880,24 @@ class WriteRoutes:
             updated[qid] = record
             answers = updated
             self._save_answers(room, rid, answers)
+            # Волна 34 (A2): ответ «Продолжить» на вопрос о потолке стоимости возвращает
+            # остановленную ПО ЛИМИТУ карточку в работу (штатный `card_resume`, свой
+            # реестр остановленных по лимиту; ручные остановки не трогаем).
+            try:
+                resumed_cost = self.mod("cost_guard").resume_if_asked(
+                    self.cfg, room, rid, user_text)
+            except Exception as exc:  # noqa: BLE001 - ответ важнее возобновления
+                self.log.warning("возобновление по потолку %s: %s" % (rid, exc))
+                resumed_cost = []
+            if resumed_cost:
+                payload["resumed_cost"] = list(resumed_cost)
             # §2: руководитель получает ответ рабочей карточкой с контрактом реакции;
             # короткое подтверждение — только «Учёл» в ленте (W29-Q9).
             note = {}
             try:
-                if quick:
+                if unknown:
+                    note = {}          # «не знаю» — не ответ: карточку руководителю не будим
+                elif quick:
                     note = self.call("thread", "post_ack",
                                      ((self.cfg, room, rid, dict(question), user_text), {})) or {}
                 else:
@@ -897,7 +931,7 @@ class WriteRoutes:
                           "card_id": state.get("card_id") or "",
                           "waiting": True, "label": svod.AWAIT_LEADER_LABEL}
                 if state.get("stopped") and str(rid) not in payload["unblocked"] \
-                        and not need_explanation:
+                        and not need_explanation and not unknown:
                     resumed = svod.resume_leader(self.cfg, room, before)
                     leader.update(resumed=bool(resumed.get("ok")),
                                   resumed_text=resumed.get("text") or "")
@@ -1951,7 +1985,10 @@ class WriteRoutes:
                    "text": "", "at": at, "reason": reason or None,
                    "source": question.get("source") or "card"}
         else:
-            if not record.get("dismissed") and state != "dismissed":
+            # W34 (C-13): «Решить сейчас» возвращает и отложенный вопрос
+            # («не знаю» или «Отложить»), а не только снятый «не актуально».
+            if not record.get("dismissed") and state not in ("dismissed", "postponed") \
+                    and str(record.get("status") or "") != "postponed":
                 raise ApiError(409, "Пункт не был снят — возвращать нечего", code="already_decided",
                                detail={"reason": "already_decided", "state": state,
                                        "question_id": qid})
@@ -2040,6 +2077,46 @@ class WriteRoutes:
                        room, rid, rec.get("text") or "", rec.get("title") or "",
                        bool(rec.get("critic")), rec.get("mode") or "auto", answers)}
         return 200, payload, {}
+
+    def _question_unrepeat(self, room: dict, rec: dict, rid: str, kw: dict):
+        """«Это не повтор, показать» (W34-G3, P1-5): вернуть скрытый повтор.
+
+        Автоматика склеила вопрос с уже отвеченной темой и спрятала его в
+        «Скрыто повторов». Человек может сказать «это не повтор»: отметка
+        ``not_repeat`` в реестре ответов задачи сильнее правила темы, вопрос
+        снова виден в «Нужен ваш ответ» и в списке «От вас нужно». Данные
+        карточек не меняются — как у «Это не вопрос».
+        """
+        qid = str(kw.get("question_id") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_\-]{1,64}", qid):
+            raise err(400, "Некорректный id вопроса", field="question_id", value=qid[:80])
+        answers = dict(rec.get("answers") or {}) if isinstance(rec.get("answers"), dict) else {}
+        detail = self._detail(room, rid, rec.get("extra_cards"), rec.get("critic"), answers)
+        question = self._find_question(room, rid, detail, qid, answers)
+        if question is None:
+            raise err(404, "Вопрос не найден", question_id=qid)
+        if question.get("answered") and not question.get("repeat_of"):
+            raise ApiError(409, "На этот вопрос уже есть ваш ответ — скрывать нечего",
+                           code="already_decided",
+                           detail={"reason": "answered", "question_id": qid})
+        at = int(time.time())
+        record = answers.get(qid) if isinstance(answers.get(qid), dict) else {}
+        record = dict(record)
+        record.update({"kind": "question", "question_id": qid,
+                       "question_text": str(question.get("text") or ""),
+                       "answered": False, "dismissed": False, "status": "open",
+                       "text": "", "at": at, "restored_at": at,
+                       "not_repeat": True, "repeat_of": None,
+                       "source": question.get("source") or "card"})
+        answers[qid] = record
+        self._save_answers(room, rid, answers)
+        payload = {"ok": True, "action": "question_unrepeat", "question_id": qid,
+                   "state": "open", "not_repeat": True,
+                   "message": "Вопрос вернулся в список: это не повтор.",
+                   "request": self._summary_or_local(
+                       room, rid, rec.get("text") or "", rec.get("title") or "",
+                       bool(rec.get("critic")), rec.get("mode") or "auto", answers)}
+        return 200, payload, {"Cache-Control": "no-store"}
 
     def _check_action_values(self, room: dict, rec: dict, rid: str, action: str, kw: dict) -> None:
         """task_id — из дерева запроса; profile — из комнаты; author — белый список.

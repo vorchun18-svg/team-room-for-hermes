@@ -366,7 +366,7 @@ export function specModel(spec) {
       stateTone: SPEC_STATE_RU.none.tone, version: 0, title: '', goal: '', results: [],
       simple: true, items: [], finalCheck: finalCheckModel(null), history: [], approvedAt: 0,
       total: 0, passed: 0, canApprove: false, isApproved: false, canReopen: false,
-      detailed: false,
+      detailed: false, outOfSync: false, outOfSyncReason: '', leadDeclaredVersion: 0,
     };
   }
 
@@ -410,6 +410,13 @@ export function specModel(spec) {
   const total = num(p.total) || num(fc.total) || items.length;
   const passed = p.passed === undefined || p.passed === null ? fc.passed : num(p.passed);
   const detailed = items.length > 0 || results.length > 0 || !!txt(p.goal, 4000) || !!txt(p.title, 400);
+  // W34-C1 (Д77 б): руководитель объявил новую версию ТЗ, а блока `tz` не прислал —
+  // приложение осталось на прежней. Человек должен видеть расхождение, а не тишину.
+  const outOfSync = p.out_of_sync === true;
+  const leadDeclared = num(p.lead_declared_version);
+  const outOfSyncReason = txt(p.out_of_sync_reason, 400)
+    || (outOfSync ? 'Руководитель объявил ТЗ v' + (leadDeclared || '?')
+      + ', но файл остался v' + num(p.version) : '');
 
   return {
     present: true,
@@ -418,6 +425,9 @@ export function specModel(spec) {
     stateLabel: meta.label,
     stateTone: meta.tone,
     version: num(p.version),
+    outOfSync,
+    outOfSyncReason,
+    leadDeclaredVersion: leadDeclared,
     title: txt(p.title, 300),
     goal: txt(p.goal, 4000),
     results,

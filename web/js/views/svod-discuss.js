@@ -97,8 +97,11 @@ export function createDiscuss(opts = {}) {
   const ta = h('textarea', {
     class: 'textarea svod-disc__text', id: fieldId, rows: 2,
     'data-draft-key': 'svod-discuss',
-    placeholder: 'Что поправить в картине: текстом или диктовкой…',
+    placeholder: 'Идеи и доработки по результату — здесь: что поправить в картине',
     'aria-label': 'Замечание к своду — это и есть доработка',
+    // Волна 34 (Д79): роль поля — идеи и доработки по результату. Общий helper
+    // поля (D1) читает эту подпись; она же видна под полем.
+    'data-field-hint': 'Свод — для идей и доработок по результату; замечание запускает новую версию.',
   });
   ta.value = String(saved.text || loadStored() || '');
   if (saved.anchor && typeof saved.anchor === 'object') anchor = saved.anchor;
@@ -128,7 +131,7 @@ export function createDiscuss(opts = {}) {
   const sendBtn = h('button', {
     type: 'button', class: 'btn btn--primary svod-disc__send', 'data-action': 'svod-feedback',
     title: 'Руководитель получит замечание и ответит новой версией свода',
-  }, icon('send', { size: 13 }), 'Отправить');
+  }, icon('send', { size: 13 }), 'Отправить замечание');
 
   const mineCap = h('span', { class: 'svod-disc__mine-cap' });
   const mineList = h('ul', { class: 'svod-disc__mine-list' });
@@ -145,7 +148,7 @@ export function createDiscuss(opts = {}) {
     openChip);
 
   const hint = h('span', { class: 'svod-disc__hint small muted' },
-    'Ctrl+Enter — отправить');
+    'Свод — для идей и доработок по результату · Ctrl+Enter — отправить');
 
   const row = h('div', { class: 'svod-disc__row' },
     picker ? picker.button : null,

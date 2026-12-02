@@ -126,8 +126,10 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(got["tokens"]["cache_read"], 215000)
         self.assertEqual(got["tokens"]["cache_write"], 93000)
         self.assertAlmostEqual(got["cost_usd"], 0.55, places=6)
-        self.assertEqual(got["mismatched"]["attempts"], 1, "попытка reclaimed — «не та модель»")
-        self.assertIn("t_3000cccc", got["mismatched"]["cards"])
+        # W34-A1 (K1): событие `reclaimed` само по себе — НЕ «не та модель». Счётчик
+        # считается по факту чужой модели (на копии живых данных он был раздут до 20).
+        self.assertEqual(got["mismatched"]["attempts"], 0, got["mismatched"])
+        self.assertEqual(got["mismatched"]["cards"], [])
         self.assertEqual(got["cards"], 3)
 
     def test_by_card_and_wasted_are_separate(self):
@@ -140,11 +142,11 @@ class UsageTest(unittest.TestCase):
         self.assertAlmostEqual(by_card[RID]["cost_usd"], 0.31, places=6)
         self.assertEqual(by_card[RID]["calls"], 8)
         self.assertGreater(by_card[RID]["tokens"], 0)
-        self.assertEqual(got["wasted"]["attempts"], 1)
-        self.assertEqual(got["wasted"]["cards"], ["t_3000cccc"])
-        # сессии попытки s9 в state.db нет — деньги не выдумываем
+        # W34-A1: «зря» — только настоящая чужая модель (здесь её нет)
+        self.assertEqual(got["wasted"]["attempts"], 0)
+        self.assertEqual(got["wasted"]["cards"], [])
         self.assertEqual(got["wasted"]["cost_usd"], 0.0)
-        self.assertIn("Потрачено зря: 1 попытка", got["wasted"]["text"])
+        self.assertIn("Ошибочных запусков не было", got["wasted"]["text"])
 
     def test_model_rates_are_read_from_state_db(self):
         """W29-Q9 п.2: средняя цена вызова по модели — из сессий, только чтение."""

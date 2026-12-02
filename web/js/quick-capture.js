@@ -161,11 +161,13 @@ export function installQuickCapture(deps = {}) {
 
   // Микрофон — существующая диктовка. Она сама вставляет текст в поле по курсору
   // и сообщает об этом через onInsert: источник записи станет «диктовка».
+  // W34-D1: панель записи — ПОД полем (внутри полосы), а не поверх карточек.
   let mic = null;
   try {
     mic = createMic(field, {
       label: true,
       className: 'mic-btn--action',
+      panelHost: bar,
       toast,
       onInsert: () => { markDictated(state); say('Надиктовано — проверьте текст и запишите.'); },
     });

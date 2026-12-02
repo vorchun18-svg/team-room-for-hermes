@@ -7975,3 +7975,552 @@ Markdown из разрешённой папки (`data/reports`, `data`, Vault �
   в отчёт» (`POST /api/files/pick` → `report_import`).
 * Общий текст 404: `notFoundText(err)` в `web/js/text-ru.js` — «Не найдено: отчёт /
   карта задачи / план задачи / ТЗ / задача» по `details.kind`.
+
+<!-- W34-API-SECTION -->
+
+## Волна 34 — модели, деньги, доставка ввода, поле, вставка, расход, уборка, перенос (1.11.0)
+
+Все новые поля — необязательные: старый клиент их не читает и работает как раньше. Поля, которых у старой задачи нет, интерфейс показывает прежним видом.
+
+**A1 — модели: честный счётчик, нормализация, preflight**
+
+### `GET /api/requests/<rid>` (деталь задачи)
+
+```
+usage: {
+  by_model: [{provider, model, label, calls, input_tokens, output_tokens,
+              cache_read_tokens, cache_write_tokens, cost_usd, share}],
+  total: {calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd},
+  by_card: [{card_id, title, profile, model, calls, tokens, cost_usd}]     // топ-10 по стоимости
+}
+wrong_model: {
+  count, tokens, cost_usd, text,
+  items: [{card_id, title, profile, session_id,
+           expected: {provider, model, reasoning}, actual: {provider, model},
+           calls, tokens, input_tokens, output_tokens,
+           cache_read_tokens, cache_write_tokens,
+           cost_usd, at, verdict: "wrong"|"label_only"|"restart_waste", reason}]
+}
+```
+
+* `wrong_model.count` / `tokens` / `cost_usd` / `text` — ТОЛЬКО вердикт `wrong`;
+  `label_only` (иное написание: `:1017`, `-1017`, `провайдер/`, регистр) в счётчик не входит,
+  `restart_waste` (карточку запускали повторно) отдаётся в `items`.
+* `?fields=usage`, `?fields=wrong_model` — блоки можно заказать по отдельности.
+* Нет данных — `usage` с нулями, `wrong_model.text = "Ошибочных запусков не было"`.
+
+### `GET /api/health` → `guard`
+
+```
+guard.wrong_model: {count, tokens, cost_usd, text}   // та же цифра, что в детали задачи
+guard.incidents_7d                                   // теперь только fixed/stopped/reclaimed
+```
+
+`guard.incidents_text` — «Вмешательств контроля моделей за 7 дней: N» (N без `pinned`,
+`parked`, `held`, `released`).
+
+### `model_guard.wrong_model_spend(cfg, room, root_id=None)` (внутренний, для A2/отчётов)
+
+Добавлены поля: `count` (карточек с вердиктом `wrong`), `tokens`, `items` (все вердикты),
+`verdicts: {wrong, label_only, restart_waste}`. Старые `cards`, `calls`, `input_tokens`,
+`output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd`, `text` сохранены
+и считаются теперь только по `wrong`.
+
+### Новые/изменённые действия
+
+Нет. `ACTION_ALLOWED` не менялся.
+
+### Нормализация (общая, для A2)
+
+`agent_models.model_key(value)` — единственное место сравнения имён моделей;
+`provider_key(value)`; `model_key_diff(expected, actual) -> "same"|"label_only"|"wrong"`.
+
+**A2 — деньги: лимит стоимости, предупреждение о росте, суточный аудит**
+
+клиент работает без изменений.
+
+### `GET /api/health` — новое поле `spend`
+
+```json
+"spend": {
+  "ok": true, "at": 1796188305, "limit_on": false,
+  "modes": {"off": 2}, "over_limit": 0, "over_cards": 0, "over_tasks": 0,
+  "growth": [{"root_id": "t_…", "last_usd": 0.24, "avg_usd": 0.08, "ratio": 3.0, "runs": 4,
+              "text": "Расход растёт быстрее нормы: …"}],
+  "growth_count": 0, "total_usd": 1.84, "text": "Лимит стоимости: выключен",
+  "snapshot": true,
+  "warnings": [{"code": "cost_over_limit"|"cost_growth", "message": "…", "detail": {…}}]
+}
+```
+
+`spend.warnings` дублируются в общий `warnings[]` health (коды `cost_over_limit`,
+`cost_growth`). Цифры — из снимка сторожа `<данные>/state/cost_guard/last.json`
+(обновляется раз в минуту); режим лимита читается из настройки комнаты свежим.
+
+### `GET /api/cost-guard?room=<id>`
+
+Настройка лимита комнаты + режимы для выпадающего списка + сводка по снимку.
+
+```json
+{"ok": true, "room": "cafe",
+ "settings": {"mode": "off", "card_usd": 0.0, "task_usd": 0.0, "updated_at": 0},
+ "limits": {"mode": "off", "mode_label": "выключен", "card_usd": 0.0, "task_usd": 0.0, "on": false},
+ "modes": [{"id": "off", "label": "выключен", "hint": "…"}, …],
+ "snapshot": { …как spend выше… }}
+```
+
+### `PUT /api/cost-guard`
+
+Тело: `{"room": "cafe", "mode": "off|warn|stop", "card_usd": 0.5, "task_usd": 2}`.
+Режим принимается и по-русски («выкл», «предупреждать», «остановить»). Потолки: 0 —
+«не задан», больше 10000 не принимается (защита от опечатки). Ответ — как у GET плюс
+`message` человеческим текстом.
+
+### Ответ «Продолжить» (действие `answer`)
+
+Если человек отвечает «Продолжить» на вопрос о потолке, ответ (`POST /api/requests/<rid>/actions`,
+`{action:"answer"}` или `answer_option`) дополнительно возвращает
+`"resumed_cost": ["t_…"]` — карточки, остановленные по лимиту и возвращённые в работу
+штатным `model_guard.card_resume`. Ручные остановки не затрагиваются.
+
+### «Проверки системы» (`GET /api/diagnostics`)
+
+Новый пункт `checks[]` с `id: "spend"`, `title: "Расход и лимит стоимости"`:
+`status` (`ok`/`warn`/`fail`), `value` («лимит … · находок: N · аудит …»), `hint` —
+что делать, `details` — до 5 строк о росте расхода. Клиент рисует его общим кодом,
+правок в `web/` не нужно.
+
+### Файлы и запуск
+
+* настройка: `<данные>/state/<комната>/cost_guard.json`;
+* снимок: `<данные>/state/cost_guard/last.json` (пишет watcher);
+* аудит: `<данные>/state/audits/spend-ГГГГ-ММ-ДД.{json,md}`, `latest.json`, `.last`;
+* зеркало: `<Vault>/Projects/Rooms/<комната>/Аудит расхода.md` (при включённом зеркале);
+* запуск: `watcher.tick_once` → `cost_guard.tick_all` раз в 60 с и
+  `audit_spend.maybe_run_daily` раз в сутки; ручной запуск аудита — `audit_spend.run(cfg)`.
+
+**B — вопросы не повторяются после ответа**
+
+старый клиент их не читает и работает как раньше.
+
+### Деталь задачи `GET /api/requests/<rid>`
+
+```json
+questions_repeat: {
+  hidden_count: 3,
+  items: [{id: "q_…", text: "…", answered_ref: "q_…", answered_at: 1795450094}]
+}
+```
+
+* `hidden_count` — сколько вопросов не опубликовано, потому что тема уже отвечена;
+* `items[].answered_ref` — id вопроса, ответ на который закрыл тему (`repeat_of` у
+  самого вопроса — то же значение);
+* у вопроса в `open_questions` может появиться `repeat_of` и
+  `repeat_reason: "answered_topic"`; такие вопросы в `open_questions` НЕ попадают
+  (они в `questions_repeat.items`).
+* `questions_summary.repeats` — число повторов (дополнительное поле сводки).
+
+Поле есть всегда; `{"hidden_count": 0, "items": []}` — повторов нет. В
+`GET /api/requests/<rid>?fields=…` доступно как `fields=questions_repeat`.
+
+### Вкладка «От вас нужно» `GET /api/rooms/<room>/backlog`
+
+```json
+questions_repeat: {hidden_count: 1, items: [{id: "t_…:q_…", text: "…", answered_ref: "q_…", answered_at: 179…}]}
+```
+
+Пункт, закрытый ответом на ту же тему, получает `repeat_of`, `repeat_reason`
+и `status: "done"` (в `sections.inbox` не попадает).
+
+### Контракт руководителя
+
+`server/contract_w34_questions.py` (`SECTION_SHORT` в карточку, `SECTION_TEXT` в
+файл устава; подключён в `contract.questions_rule`): «спрашивай только то, чего
+нет в ответах и ТЗ», ответ окончательный, повтор закрывается прежним ответом.
+`resolved_line(entries)` — готовая строка «уже отвечено человеком» из реестра
+ответов задачи.
+
+### Изменения чтения (без новых полей)
+
+* `questions.shape(..., stored=rec["answers"])` — реестр ответов задачи
+  учитывается при чтении: дословный близнец закрывает вернувшийся вопрос, а
+  вопрос, чья тема уже отвечена в САМОЙ детали, получает `repeat_of` и уходит в
+  `questions_repeat`.
+* Закрытая тема (`question_topics.json`) совпадает с вопросом по ЛЮБОМУ
+  называющему объекту темы, а не только по «самому длинному» ключу.
+* `answers.record_for` — только дословный близнец, как раньше: в реестре записи
+  нет надёжной связи «ответ → вопрос», тематическое сравнение живёт в
+  `questions.shape` (иначе новые вопросы похожего смысла молча закрывались бы).
+
+**C1 — сервер: доставка ввода, состояние работы, имя владельца**
+
+старая задача без них показывается как раньше.
+
+### 1. `delivery` у сообщения человека — `thread[]` в `GET /api/requests/<rid>`
+
+```json
+"delivery": {
+  "state": "sent|received|working|accounted|not_accounted|failed",
+  "chars": 1225, "chars_delivered": 1225, "truncated": false,
+  "card_id": "t_40eaf81f", "version_accounted": 16,
+  "reason": "Учтено в версии 16",
+  "at": 1796185200
+}
+```
+
+* `chars` — длина сообщения, как его видит лента; `chars_delivered` — сколько знаков
+  реально ушло руководителю (после снятия среза 4000/1200 — всегда равно `chars`;
+  `truncated: true` остаётся для старых записей и на случай будущих ограничений);
+* `state`: `sent` — записано, руководителю не передано; `received` — передано/есть
+  реакция; `working` — есть незавершённая карточка по сообщению; `accounted` — после
+  сообщения появилась новая версия свода (`version_accounted`); `not_accounted` —
+  карточка завершилась, версии нет (с причиной); `failed` — карточка упала;
+* доказательства: комментарии ленты, карточки дерева, события «Версия N готова» и
+  журнал приложения `<state>/delivery.jsonl` (пишется при отправке). Нет доказательства —
+  `sent`, а не выдуманное «учтено».
+* поле `delivery` уже писала волна 33 (свод) со своими состояниями. Теперь ОДНО поле:
+  старое состояние переводится (`applied`/`applied_nochange` → `accounted`,
+  `declined` → `not_accounted`, `waiting` → `sent`, `working` → `working`), а поля
+  `text`/`version`/`cards` волны 33 сохраняются рядом с полями K3.
+
+### 2. `activity` — в детали задачи
+
+```json
+"activity": {"state": "working|waiting_human|idle",
+             "label": "Руководитель работает: выполнено шагов 3 из 5",
+             "steps_total": 5, "steps_done": 3, "since": 1796180000,
+             "cards": [{"id": "t_...", "title": "…", "status": "running"}]}
+```
+
+`working` — есть карточки вне финальных статусов; `waiting_human` — работы нет, но есть
+открытые вопросы; `idle` — всё завершено.
+
+### 3. `viewer` — в детали задачи и `GET /api/settings/owner`
+
+```json
+"viewer": {"id": "mikhail", "name": "Вы"}
+```
+
+Внутренний id `mikhail` НЕ меняется (сотни записей). Подпись `viewer.name` — по умолчанию
+«Вы», хранится в `<state>/owner.json`. Все подписи человека в ленте (`author_label`)
+берутся из неё; `author` остаётся `mikhail`.
+
+* `GET /api/settings/owner` → `{viewer: {id, name}, at}`;
+* `POST|PUT /api/settings/owner {name}` → `{ok, viewer, message, at}`; пустое имя — `400`
+  `{"error": {"code": "bad_name", "message": "Имя не может быть пустым"}}`;
+* действие `POST /api/requests/<rid>/actions {"action": "set_owner_name", "name": "…"}`
+  (в `ACTION_ALLOWED`) — то же, работает и на архивной/принятой задаче.
+
+### 4. Поля ТЗ — `spec` в детали и `GET /api/requests/<rid>/spec`
+
+```json
+"spec": {"state": "draft", "version": 1, "passed": 0, "total": 12,
+         "open_items": [{"id": "p1", "kind": "question|plan_item",
+                         "title": "…", "anchor": {"kind": "question", "id": "p1", "title": "…"}}],
+         "can_approve": false,
+         "block_reason": "Согласовать нельзя: открытых пунктов — 2. …",
+         "lead_declared_version": 3, "out_of_sync": true,
+         "out_of_sync_reason": "Руководитель объявил ТЗ v3, приложение видит v1: нового блока ТЗ не передано"}
+```
+
+* `open_items` — на что человек не ответил: открытые вопросы руководителя и пункты плана
+  в `proposed`/`disputed`. Пункты самого ТЗ сюда не входят (их статус — ход работы);
+* `can_approve`/`block_reason` — одно правило чтения и действия (`_approve_flags`);
+* `lead_declared_version`/`out_of_sync` — расследование Д77 б: руководитель объявил новую
+  версию ТЗ, а блок `tz` не прислал (приложение осталось на прежней).
+
+### 5. «Согласовать» с открытыми пунктами — 400 со списком
+
+`POST /api/requests/<rid>/actions {"action": "spec_approve"}`:
+
+```json
+{"error": {"code": "open_items",
+           "message": "Согласовать нельзя: открытых пунктов — 2. Ответьте по каждому или снимите как неактуальные.",
+           "detail": {"open_items": [ … ], "count": 2}},
+ "open_items": [ … ], "count": 2}
+```
+
+Список отдан ДВАЖДЫ (в `error.detail` и полем верхнего уровня) — клиенту не нужно угадывать,
+где его искать. `allow_disputed: true` по-прежнему снимает запрет.
+
+### 6. Срез длинного текста
+
+`server/thread.py`: жёсткие срезы `[:4000]` (тело карточки руководителю) и `_short(…, 1200)`
+(текст замечания в ленте) УБРАНЫ. Длинный текст делится на части по 3500 (тело) / 1200
+(лента) знаков с пометкой «(часть i из n)» — без потери знаков.
+
+**C2 — клиент: индикатор обработки, статусы сообщений, роли полей**
+
+Поля API не менялись: клиент читает `delivery`, `activity`, `spec.open_items` и `viewer` из контракта C1 (K3) и `usage` из A1 (K1); новых маршрутов нет.
+
+**D1 — общее поле ввода и диктовки**
+
+Владелец: пакет D1. Файлы: `web/js/dictation.js` (вид/прокрутка/счётчик),
+`web/js/dictation-panel.js` (панель под полем), `web/js/dictation-auto.js`
+(обход всех полей), `web/css/dictation.css`.
+
+Единственный способ построить поле с диктовкой. Свои кнопки микрофона,
+свои `position: absolute` и свои счётчики в вьюхах не делаются.
+
+### 1. `dictationField(opts) -> { el, field, bar, mic, counter, status, ctl }`
+
+Строит поле целиком: рамка, фон, подсветка фокуса (обе темы), нижняя панель
+ПОД полем (микрофон, счётчик знаков, состояние диктовки), необязательная одна
+кнопка отправки, необязательная подпись `hint`. Панель записи встраивается
+ПОД полем (в поток), ничего не перекрывает.
+
+```js
+import { dictationField } from '../dictation.js';
+
+const f = dictationField({
+  id: 'cmp-input',
+  placeholder: 'Напишите или надиктуйте задачу…',
+  ariaLabel: 'Текст задачи',
+  rows: 3,
+  hint: 'Уйдёт руководителю комнаты',   // C2: подпись «куда уйдёт текст»
+  counter: true,                        // счётчик знаков (по умолчанию true)
+  send: { label: 'Отправить', title: 'Отправить (Ctrl+Enter)', onClick: submit },
+  mic: true,                            // кнопка «Надиктовать»
+  attach: true,                         // D2: ленивая вставка из буфера
+});
+host.appendChild(f.el);
+
+f.ctl.insert('текст');      // вставка в курсор (использует D2)
+f.ctl.setHint('Уйдёт в Свод');  // сменить подпись
+f.ctl.setStatus('');        // своя строка состояния (пусто = авто)
+```
+
+Параметры (`opts`):
+
+| Параметр | Тип | По умолчанию | Что делает |
+|---|---|---|---|
+| `id` | string | авто | id поля |
+| `value` | string | `''` | начальный текст |
+| `placeholder`, `ariaLabel`, `rows` | — | — | как у textarea |
+| `label` | string | — | подпись над полем (редко) |
+| `hint` | string \| Node | — | подпись «куда уйдёт текст» под полем (C2) |
+| `counter` | bool | `true` | счётчик «N знаков» |
+| `send` | bool \| object | `false` | ОДНА кнопка отправки: `{label, title, onClick, icon, disabled}` |
+| `mic` | bool | `true` | кнопка диктовки |
+| `micLabel` | string \| false | `'Надиктовать'` | подпись кнопки (false — только иконка) |
+| `attach` | bool | `true` | D2: `installPasteAttach(field, ctl)` лениво |
+| `box` | bool | `true` | рамка/фон/фокус вокруг поля (`.mic-field`) |
+| `footer` | HTMLElement | — | готовая нижняя панель (для `equipField`) |
+| `maxHeight` | number \| 'auto' | `0.45 * окно` | предел роста поля, дальше свой скролл |
+| `autosize` | bool | `true` | рост высоты до предела |
+| `onInput` | fn(value, ev) | — | ввод |
+| `onSubmit` | fn(value) | — | Ctrl+Enter / кнопка `send` |
+
+`ctl` (передаётся в D2 как `ctl`):
+
+```
+field      — textarea/input
+el, bar    — корень компонента и нижняя панель
+mic        — кнопка микрофона | null
+counter    — элемент счётчика | null
+status     — элемент состояния диктовки
+sendBtn    — одна кнопка отправки | null
+count()    — число знаков
+value(), setValue(v)
+insert(text)   — вставка в позицию курсора + событие input
+focus()
+setHint(text), setStatus(text, tone)
+refresh()      — пересчитать счётчик/высоту
+destroy()
+```
+
+Для D2 в `ctl` также лежат `api`, `picker`, `room`, `rid`, `toast`, `onChange`,
+`statusHost` — всё, что `installPasteAttach` читает (см. §3).
+
+### 2. `equipField(field, opts) -> ctl`
+
+Дооборудует ГОТОВОЕ поле (композер, ответ в ленте, заметки): тот же вид,
+та же панель ПОД полем, счётчик и состояние. Не перестраивает разметку вьюхи.
+
+```js
+const ctl = equipField(textarea, {
+  box: false,              // рамку уже даёт .cmp-field
+  footer: bar,             // существующая нижняя панель
+  sendBtn,                 // существующая кнопка «Отправить» — остаётся ОДНА
+  hint: dictNote,
+  counter: counterEl,      // существующий счётчик (или true — создать)
+  panelHost: fieldEl,      // панель диктовки встанет под полем (в поток)
+});
+```
+
+`opts`: те же, плюс `box` (по умолчанию `false`), `footer`, `sendBtn`,
+`panelHost`, `autosize`.
+
+### 3. Контракт с D2 (вставка из буфера)
+
+D2: `web/js/paste-attach.js` экспортирует `installPasteAttach(field, ctl)`.
+D1 вызывает его ЛЕНИВО, когда передан `api` или `picker` (и `attach !== false`):
+
+```js
+try {
+  const mod = await import('./paste-attach.js');
+  if (mod && typeof mod.installPasteAttach === 'function') mod.installPasteAttach(field, ctl);
+} catch { /* D2 ещё не сдан — поле работает без вставки */ }
+```
+
+Без `api`/`picker` вставка не ставится (загружать некуда): поле живёт без D2,
+отсутствие модуля ничего не ломает.
+
+### 4. Контракт с C2 (подпись «куда уйдёт»)
+
+Подпись — только параметр `hint` (строка или узел) либо `ctl.setHint(text)`.
+Никаких своих подписей под полем C2 не добавляет. Подпись стоит ПОД нижней
+панелью, переносится по словам, не создаёт горизонтального скролла.
+
+### 5. Автоподстановка (обход всех мест)
+
+`dictation-auto.js`: `enhanceAll()` обходит все `textarea` и текстовые
+`input`; каждое поле без пометки получает `.mic-field` с нижней панелью
+(счётчик и состояние — у `textarea`; у однострочного поля — только микрофон
+в той же строке, без лишней высоты). Панель записи — ПОД полем.
+Пометки: `data-mic="off" | "manual" | "auto"` (как раньше).
+
+**D2 — вставка из буфера и перетаскивание**
+
+### `POST /api/attachments/paste` (K4)
+
+Тело (JSON):
+
+| Поле | Тип | Обязательно | Что |
+|---|---|---|---|
+| `room` | строка | да | комната; папка только внутри `<data>/attachments/<room>/` |
+| `rid` | строка | нет | задача (для журнала/пути не используется) |
+| `name` | строка | нет | исходное имя; у картинки заменяется на `скриншот-ГГГГ-ММ-ДД-ЧЧММСС.ext` |
+| `mime` | строка | нет | тип от браузера; у картинок сверяется с первыми байтами |
+| `data_base64` | строка | да | содержимое base64 (можно с префиксом `data:…;base64,`) |
+
+Ответ 200:
+
+```json
+{"ok": true, "path": "C:/…/data/attachments/cafe/2026-12-02/скриншот-2026-12-02-010203.png",
+ "name": "скриншот-2026-12-02-010203.png", "size": 12345, "mime": "image/png",
+ "kind": "image", "room": "cafe", "rid": "t_…"}
+```
+
+`kind`: `image` (PNG/JPEG/GIF/WebP/BMP по первым байтам) или `file`.
+Предел — 20 МБ самих байтов; тело до 30 МиБ (base64 ~4/3). Политика тела —
+`paste_body_policy` в `server/routes_attach_paste.py`, подключена одной строкой
+в `App.body_policy` (`server/app.py`).
+
+Ошибки (человеческий текст, `error.code`, `error.detail.code`):
+
+| HTTP | Код | Когда |
+|---|---|---|
+| 400 | `room_required`, `bad_room` | нет/неподходящее имя комнаты |
+| 404 | `not_found` | комнаты нет (штатная ошибка `_room`) |
+| 400 | `empty`, `bad_base64`, `bad_data` | пусто/повреждено |
+| 413 | `too_big` / `paste_too_big` | содержимое > 20 МБ |
+| 400 | `type_mismatch` | байты не того типа, что заявлен (картинка как `text/plain`) |
+| 415 | `blocked_type` | html/svg/js/exe/bat/ps1… |
+| 409 | `secret` | имя похоже на секрет — прикрепить скрепкой с подтверждением |
+| 500 | `no_folder`, `write_failed`, `bad_path` | сбой записи; повтор |
+
+Запись — только в каталог данных приложения, атомарно `O_EXCL`: одновременные
+вставки с одним именем получают `-2`, `-3`, ничего не перезаписывается.
+Просмотр — существующий `GET /api/attach/file?room=…&path=…` (миниатюра в чипе).
+
+### Клиент
+
+`web/js/paste-attach.js`:
+
+- `installPasteAttach(field, ctl)` — ставит `paste`/`dragenter`/`dragover`/`dragleave`/`drop`;
+  `ctl = {api, picker, room, rid, toast, onChange, statusHost, el}` (всё необязательное;
+  `api`/`toast` берутся из `picker`, если не переданы). `el` — оболочка для подсветки
+  и строки состояния (D1 передаёт `ctl.el`).
+- `installAllFields(root)` / `startPasteAuto(root)` — собственный сторож до/вместе
+  с D1: находит `button[data-attach-picker]`, поднимается к ближайшей оболочке с
+  `textarea` (кроме `.attach-row__input`), берёт компонент через `pickerOf(button)`.
+  Повторная установка (оболочка ↔ textarea) не дублирует обработчик.
+- Экспорты для тестов: `clipboardFiles`, `droppedFiles`, `fileToBase64`,
+  `bytesToBase64`, `contextFromHash`, `MAX_BYTES`.
+- `attach-picker.js`: `pickerOf(node)`, `button[data-attach-picker]`,
+  `addUploaded(items)`, чип с `img.attach-chip__thumb` и «Убрать», метка «вставлено».
+
+D1 вызывает `installPasteAttach(field, ctl)` лениво — контракт совпадает
+(`docs/status/w34-d1-api.md` §3); проверено живым прогоном: одна вставка — один
+POST, один чип.
+
+### Общие файлы, которых коснулся пакет
+
+- `server/app.py`: импорт + `install_attach_paste_routes(App, ROUTES)`; в
+  `body_policy` — `paste_body_policy(path) or stt_body_policy(path)`.
+- `server/routes_attach_preview.py`: переименован вспомогательный helper `_attach_roots` →
+  `_attach_preview_roots` (коллизия с `PickRoutes._attach_roots(self, cfg)`
+  ломала `GET /api/attach/file|preview?room=…` — 500; без правки миниатюры не
+  открывались). Изменение только имени и его вызовов.
+- `web/js/attach-picker.js`: реестр `pickerOf`, метка кнопки, `addUploaded`,
+  миниатюра/метка в чипе, экспорт `api`/`toast` у компонента.
+- Новые: `server/attachments_paste.py`, `server/routes_attach_paste.py`,
+  `web/js/paste-attach.js`, `web/css/paste-attach.css`.
+
+**E — таблица расхода в задаче**
+
+Новых полей API и действий пакет E не добавляет: клиент читает `usage` и
+`wrong_model` детали задачи по контракту K1 (владелец — A1).
+
+### Общие файлы (по одной строке регистрации)
+
+- `tools/mock_read.py`:
+  - `import mock_w34usage     # W34-E: расход задачи таблицей и «не та модель» (K1)`
+  - в `MockRead.get`: `hit = mock_w34usage.handle(...)` — прежняя форма
+    `GET /api/requests/<rid>/usage` (запасной путь клиента);
+  - в сборке детали: `mock_w34usage.attach(self, detail)` — `usage`/`wrong_model`.
+- `tools/build_release.py`: `mock_w34usage.py` добавлен в `COPY_TOOLS`.
+- `web/js/views/request.js`: в `sliceSig` колонки добавлены `'usage'`,
+  `'wrong_model'` (одна строка) — иначе расход не пересобирался бы опросом.
+
+### Формы мока (K1)
+
+`usage.by_model[]`: `{provider, model, label, reasoning?, calls, input_tokens,
+output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, share}`;
+`usage.total`: `{calls, input_tokens, output_tokens, cache_read_tokens,
+cache_write_tokens, cost_usd}`; `usage.by_card[]`: `{card_id, title, profile,
+model, calls, tokens, cost_usd}` (топ-10 по стоимости).
+
+`wrong_model`: `{count, tokens, cost_usd, text, items[{card_id, title, profile,
+expected{provider,model,reasoning}, actual{provider,model}, calls, tokens,
+cost_usd, at, verdict, reason}]}`; `verdict` — `wrong` | `label_only` |
+`restart_waste`. Счётчик и токены мок считает по правилу контракта:
+`verdict ≠ label_only`.
+
+`reasoning` в `by_model` — необязательное расширение мока: клиент показывает
+его мелко под моделью, если поле пришло; без поля строка параметров короче.
+
+**F — уборка и остатки**
+
+Поля API не менялись: убраны только элементы интерфейса (пакет), а чтение metadata стало точечным внутри сервера (`engine_read.card_metadata`); ложное `state_corrupt` убрано, формат `/api/health` прежний.
+
+**G — перенос на боевой (инструмент)**
+
+HTTP-контракт волны 34 пакет G не меняет: новых маршрутов, полей и действий нет.
+Добавлен инструмент переноса; его поведение описано в `docs/RELEASING.md`.
+Ниже — текст для раздела «Волна 34» в `docs/API.md` (инструменты, не HTTP).
+
+### W34-G — перенос на боевой (`tools/deploy_live.py`, 1.11.0)
+
+Инструмент stdlib, не часть HTTP-контракта. Режимы: `--check-quiet`, `--dry-run`,
+`--deploy` (ровно один).
+
+* `--check-quiet` читает доску `sqlite mode=ro` (путь — `engine.db` из `/api/health`)
+  и считает карточки `running`/`ready` и живые воркеры `task_runs.ended_at IS NULL`
+  (воркер без `ended_at` старше `--stale-run-hours`, по умолчанию 12 ч, считается
+  зависшим). «Тихо» — `--quiet-minutes` (10) подряд; состояние между вызовами —
+  `<данные>/state/deploy-quiet.json`. Коды: 0 — тихо, 1 — ещё не долго, 2 — не тихо.
+* `--dry-run` — предполётные проверки, эталон, манифест сборки, план; ничего не меняет.
+* `--deploy` — бэкап кода и данных в `C:/TeamRoom/Backups/team-room-live-pre-<версия>-<время>`,
+  эталон `baseline-pre-<версия>.json` (статусы решений, `needs_you`, backlog,
+  счётчики доски), остановка `tools/stop_team_room.py` по PID из pid-файла,
+  копирование ровно файлов сборки, плагин, запуск `tools/team_room_guard.py`,
+  проверка `/api/health` (версия), 19 маршрутов без 5xx, «без тупиков», сверка
+  с эталоном. Любое ухудшение статуса решения человека или 5xx — автоматический
+  откат кода из бэкапа с причиной. Журнал: `Projects/Developer/Team-Room/Перенос-<версия>.md`.
+* Безопасность: боевой режим только с `--deploy` и явными `--live-root`/`--build-root`;
+  рабочая копия разработки боевой не считается; `taskkill`, `config.yaml`, профили
+  Hermes и данные пользователя не трогаются.
+* Коды возврата `--deploy`: 0 — выполнен, 3 — отказ до изменений, 4 — откат, 5 — авария.
+* Тесты: `python -m unittest tests.test_w34_deploy -v` (песочница, порт 9090).

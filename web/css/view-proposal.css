@@ -359,14 +359,12 @@
   color: var(--ui-text-quaternary);
 }
 
-/* Пакет решений (неблокирующие вопросы) и отложенные — свёрнутые списки. */
-.req-side__packet,
+/* Отложенные вопросы — свёрнутый список (F3: отдельного «пакета» больше нет). */
 .req-side__postponed {
   margin-top: var(--space-2);
   border-top: 1px solid var(--ui-stroke-tertiary);
   padding-top: var(--space-1);
 }
-.req-side__packet-sum,
 .req-side__postponed .req-side__closed-sum {
   display: flex;
   align-items: center;
@@ -377,8 +375,6 @@
   min-width: 0;
   flex-wrap: wrap;
 }
-.req-side__packet-list .req-q { border-top: 1px solid var(--ui-stroke-quaternary); }
-.req-side__packet-list .req-q:first-child { border-top: 0; }
 
 /* Узкое окно: кнопки не вылезают за колонку, поле и кнопка «Отправить» в столбик
    только если места правда нет. */

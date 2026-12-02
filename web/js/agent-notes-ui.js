@@ -21,6 +21,7 @@ import { icon } from './icons.js';
 import { ensureCss, confirmDialog } from './ui.js';
 import { countNoun } from './text-ru.js';
 import { roleTitle } from './shell-labels.js';
+import { getOwnerName } from './participant-label.js';
 
 export const MAX_TEXT = 8000;
 
@@ -325,7 +326,13 @@ export function notesSummaryLine(room, opts = {}) {
 
 /* ────────────────────────────────── записи (WAVE14 §13): список, а не сплошной текст */
 
-export const SOURCE_RU = { user: 'Михаил', leader: 'руководитель комнаты', auto: 'автоматически' };
+// Волна 34 (K3): подпись владельца — из настройки (`viewer.name`), по умолчанию «Вы».
+// Геттер, а не строка: имя может прийти после этой сборки, а объект — один на модуль.
+export const SOURCE_RU = {
+  get user() { return getOwnerName(); },
+  leader: 'руководитель комнаты',
+  auto: 'автоматически',
+};
 export const ACTION_RU = {
   add: 'добавлено', update: 'изменено', remove: 'удалено', merge: 'объединено',
   review: 'переоценка', replace: 'заменено', rollback: 'откат',

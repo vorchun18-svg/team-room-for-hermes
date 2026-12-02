@@ -25,6 +25,8 @@ import { undo } from '../undo.js';
 import { setBookmark } from '../recents.js';
 // W31-B2 (дефект 30): блок статуса задачи в шапке — тот же перенос, что у доски.
 import { buildStatusBlock } from './request-status.js';
+// Волна 34 (Д77): индикатор обработки — «принято → руководитель работает → готово (vN)».
+import { activityBadge } from './activity-badge.js';
 
 export function createHeader(R) {
   const { rid, ctx, state, render, runAction, cloneRequest, decompose } = R;
@@ -419,7 +421,17 @@ export function createHeader(R) {
         }),
         h('div', { class: 'req__headactions' }, splitButton(), archiveButton(), actionsMenu())),
       statusRow(),
+      // Волна 34 (Д77, K3): что сейчас происходит. Нет состояния — нет плашки.
+      activityBadge(d.activity, { version: activityVersion(d) }),
       meta);
+  }
+
+  /** Версия свода для подписи «готово (vN)»: ответ, иначе ТЗ. */
+  function activityVersion(d) {
+    const syn = d && d.synthesis && typeof d.synthesis === 'object' ? Number(d.synthesis.version) : 0;
+    if (isFinite(syn) && syn > 0) return syn;
+    const spec = d && d.spec && typeof d.spec === 'object' ? Number(d.spec.version) : 0;
+    return isFinite(spec) && spec > 0 ? spec : 0;
   }
 
   return { buildHeader, closeMenu, isMenuOpen: () => Boolean(openMenu) };

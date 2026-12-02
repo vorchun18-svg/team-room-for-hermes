@@ -32,6 +32,7 @@ import { h } from '../util.js';
 import { icon } from '../icons.js';
 import { ensureCss } from '../ui.js';
 import { localStepId } from './today-model.js';
+import { getOwnerName } from '../participant-label.js';
 
 /** Класс подсветки шага, к которому пришли по ссылке. */
 export const FOCUS_CLASS = 'is-step-focus';
@@ -367,7 +368,7 @@ export function openStepQueue(opts) {
         box.appendChild(h('button', {
           class: 'btn btn--ghost btn--sm', type: 'button', 'data-owner': name,
           onclick: () => send(row, 'assign', { owner: name }),
-        }, name === 'mikhail' ? 'Михаил' : name));
+        }, name === 'mikhail' ? getOwnerName() : name));
       }
     }).catch(() => {
       box.replaceChildren(h('span', { class: 'small muted' }, 'Список участников не загрузился'));

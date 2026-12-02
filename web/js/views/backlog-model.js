@@ -214,6 +214,10 @@ export function questionStateOf(item) {
   if (answered) {
     return { state: 'answered', label: String((item && item.answer_label) || 'отвечен') };
   }
+  // W34 (C-13): «не знаю»/«Отложить» — вопрос виден, но не ждёт ответа сейчас.
+  if (state === 'postponed' || (item && item.postponed === true)) {
+    return { state: 'postponed', label: String((item && item.state_label) || 'отложено — вернётся позже') };
+  }
   if (state === 'waiting_explanation' || state === 'explanation' || (item && item.needs_explanation === true)) {
     return { state: 'explanation', label: String((item && item.state_label) || 'ждёт пояснения') };
   }

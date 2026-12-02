@@ -39,6 +39,25 @@ def _s(value, default="") -> str:
     return default if value is None else str(value).strip()
 
 
+def _owner_label() -> str:
+    """Подпись владельца для видимых текстов (волна 34, K3).
+
+    Имя задаётся настройкой (`GET /api/settings/owner`), внутренний id остаётся
+    `mikhail`. Пока настройки нет — «Вы». Хелпер ищет её функцию по известным
+    именам и никогда не роняет экспорт.
+    """
+    for module_name in ("routes_settings_owner", "settings_owner", "routes_settings_w34"):
+        try:
+            module = __import__(module_name, fromlist=["owner_name"])
+            getter = getattr(module, "owner_name", None)
+            name = _s(getter()) if callable(getter) else ""
+            if name:
+                return name
+        except Exception:  # noqa: BLE001 - нет настройки — подпись по умолчанию
+            continue
+    return "Вы"
+
+
 def _list(value) -> list:
     return value if isinstance(value, list) else []
 
@@ -249,7 +268,7 @@ def export_request_md(detail) -> str:
                 q = {"text": q, "for": "mikhail"}
             if not isinstance(q, dict):
                 continue
-            who = "Михаил" if _s(q.get("for")) in ("mikhail", "") else q["for"]
+            who = _owner_label() if _s(q.get("for")) in ("mikhail", "") else q["for"]
             mark = "✓ " if q.get("answered") else ""
             out.append("- %s**%s** — %s" % (mark, who, _s(q.get("text"))))
             if q.get("answered") and _s(q.get("answer")):

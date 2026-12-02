@@ -1012,12 +1012,15 @@ class ScenarioTests(Base):
         self.assertEqual(item["path"], "preflight")
         self.assertIn("created_by", item)
         self.assertIsNotNone(item["age_s"], "не записаны секунды после создания карточки")
-        self.assertEqual(guard.incidents_count(self.cfg, ROOM), 1)
-        self.assertGreaterEqual(guard.incidents_count_all(self.cfg, [self.room()]), 1)
-        # счётчик виден в «Проверке системы»
+        # W34-A1: собственная работа сторожа (`pinned` — модель проставлена до старта) в
+        # счётчик вмешательств НЕ входит: именно она давала «за 7 дней: 353» на живой доске.
+        self.assertEqual(guard.incidents_count(self.cfg, ROOM), 0)
+        self.assertEqual(guard.incidents_count(self.cfg, ROOM, kinds=()), 1)
+        self.assertGreaterEqual(guard.incidents_count_all(self.cfg, [self.room()], kinds=()), 1)
+        # счётчик виден в «Проверке системы» (честный ноль, а не число пинов)
         item = guard.diag_item(self.cfg, self.room())
-        self.assertEqual(item.get("incidents_7d"), 1)
-        self.assertIn("Вмешательств контроля моделей за 7 дней: 1",
+        self.assertEqual(item.get("incidents_7d"), 0)
+        self.assertIn("Вмешательств контроля моделей за 7 дней: 0",
                       " ".join(item.get("details") or []))
 
 

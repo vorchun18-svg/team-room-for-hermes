@@ -575,6 +575,43 @@ def panel(cfg, state_dir=None, now=None) -> dict:
         for item in top:
             item["cost_usd"] = round(item["cost_usd"], 6)
 
+    # W34-A1 (K1): «потрачено зря» — только настоящие «не на ту модель» из
+    # единственного источника `thread_usage`. Раньше метка `!` ставилась на любое
+    # событие `reclaimed`/`model_override_set` (включая наши же пины до старта), и
+    # счётчик врал: 953 события одного дерева выглядели как «N запусков зря».
+    try:
+        try:
+            from . import thread_usage as thread
+        except ImportError:                  # pragma: no cover - плоский импорт
+            import thread_usage as thread    # type: ignore
+    except Exception:                        # noqa: BLE001 - панель без счётчика работает
+        thread = None
+    try:
+        if thread is None:
+            raise RuntimeError("thread_usage недоступен")
+        wrong_cards, wrong_cost, wrong_tokens, wrong_ids = 0, 0.0, 0, []
+        wrong_only, wrong_restarts = 0, 0
+        for room in _rooms_of(cfg) or []:
+            try:
+                found = (thread.room_summary(cfg, room) or {}).get("wrong_model") or {}
+            except Exception:                # noqa: BLE001 - одна комната не валит панель
+                continue
+            wrong_cards += int(found.get("count") or 0)
+            wrong_cost += float(found.get("cost_usd") or 0)
+            wrong_tokens += int(found.get("tokens") or 0)
+            wrong_only += int(found.get("wrong") or 0)
+            wrong_restarts += int(found.get("restarts") or 0)
+            wrong_ids += [str(i.get("card_id")) for i in (found.get("items") or [])
+                          if i.get("verdict") != "label_only"]
+        wasted = {"attempts": wrong_cards, "cost_usd": round(wrong_cost, 6),
+                  "tokens": wrong_tokens, "requests": sorted(set(wrong_ids)),
+                  "text": thread.wrong_text(wrong_cards, wrong_tokens, wrong_cost,
+                                            wrong=wrong_only, restarts=wrong_restarts)}
+    except Exception as exc:                 # noqa: BLE001 - панель без счётчика работает
+        warnings.append("счётчик «не на ту модель» недоступен: %s" % str(exc)[:120])
+        wasted = {"attempts": 0, "cost_usd": 0.0, "tokens": 0, "requests": [],
+                  "text": "Ошибочных запусков не было"}
+
     if source == "none":
         fixture = fixture_panel(cfg, now)
         if fixture:
@@ -592,9 +629,11 @@ def panel(cfg, state_dir=None, now=None) -> dict:
         "limits": limits,
         "forecast": {key: _window_forecast(windows[key], limits, now) for key, _s, _t in WINDOWS},
         "top_requests": top,
-        "wasted": {"attempts": len(wasted["requests"]), "cost_usd": round(wasted["cost_usd"], 6),
-                   "tokens": wasted["tokens"], "requests": wasted["requests"],
-                   "text": _wasted_text(wasted)},
+        "wasted": {"attempts": int(wasted.get("attempts") or 0),
+                   "cost_usd": round(_num(wasted.get("cost_usd")), 6),
+                   "tokens": int(wasted.get("tokens") or 0),
+                   "requests": list(wasted.get("requests") or []),
+                   "text": str(wasted.get("text") or _wasted_text(wasted))},
         "warnings": warnings,
         "line": "",
         "chip": "",

@@ -21,6 +21,7 @@ import {
   requestFilterOf, requestFilterChip, filterByRequest, requestTitle, scopeHash,
 } from '../scope.js';
 import { planOf, planLogEvents } from './plan-req.js';
+import { getOwnerName } from '../participant-label.js';
 
 const POLL_MS = 15000;
 // Карта проекта меняется реже журнала: не дёргаем файл на каждом тике.
@@ -85,7 +86,7 @@ export function untautologize(text) {
 
 function actorName(actor) {
   if (!actor) return '';
-  if (actor === 'mikhail') return 'Михаил';
+  if (actor === 'mikhail') return getOwnerName();
   if (actor === 'system') return 'система';
   return String(actor);
 }

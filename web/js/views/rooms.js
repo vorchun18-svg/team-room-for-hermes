@@ -11,6 +11,7 @@ import { icon } from '../icons.js';
 import {
   ensureCss, avatar, emptyState, skeleton, errorBanner, sectionHeader,
 } from '../ui.js';
+import { getOwnerName } from '../participant-label.js';
 
 const POLL_MS = 15000;
 
@@ -59,7 +60,7 @@ function roomArray(payload) {
 function personName(id) {
   const s = String(id == null ? '' : id).trim();
   if (!s) return '';
-  if (s === 'mikhail') return 'Михаил';
+  if (s === 'mikhail') return getOwnerName();
   return s.replace(/^(?:biz|team|room)-/, '');
 }
 

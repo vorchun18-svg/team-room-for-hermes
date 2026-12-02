@@ -257,10 +257,81 @@
 
 .task-spec__load { min-width: 0; }
 
+/* Волна 34 (Д80): «Перед согласованием» — открытые пункты со ссылками. */
+.task-spec__open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--ui-stroke-secondary);
+  border-left: 3px solid var(--ui-yellow);
+  border-radius: var(--radius-md);
+  background: var(--ui-bg-tertiary);
+  min-width: 0;
+}
+.task-spec__open-hint { margin: 0; }
+.task-spec__open-list {
+  margin: 0;
+  padding-left: var(--space-4);
+  min-width: 0;
+}
+.task-spec__open-item { min-width: 0; overflow-wrap: anywhere; }
+.task-spec__open-link {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ui-accent);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  max-width: 100%;
+}
+.task-spec__open-link:hover { color: var(--ui-text-primary); }
+.task-spec__open-kind { flex: none; }
+.task-spec__open-why { margin: 0; color: var(--ui-text-secondary); }
+
+/* Пункт ТЗ или плана, к которому пришли по ссылке: короткая подсветка.
+   W34-G1 (P2): ссылка «Перед согласованием» ведёт и в пункт плана
+   (`[data-plan-item]`) — подсветка у него та же. */
+.task-spec__item.is-flash,
+.task-plan__item.is-flash { animation: task-spec-flash 1.4s ease-out; }
+@keyframes task-spec-flash {
+  0% { background: var(--ui-bg-secondary); box-shadow: 0 0 0 2px var(--ui-accent); }
+  100% { background: transparent; box-shadow: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-spec__item.is-flash,
+  .task-plan__item.is-flash { animation: none; background: var(--ui-bg-secondary); }
+}
+
 .task-spec__err {
   color: var(--ui-warn, var(--ui-text-secondary));
   min-width: 0;
 }
+
+/* Д77 б: «руководитель объявил ТЗ vN, файл остался vM» — видимая плашка. */
+.task-spec__notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  margin: var(--space-2, 8px) 0;
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+  border: 1px solid var(--ui-warn, #b45309);
+  border-radius: var(--radius-2, 8px);
+  background: color-mix(in srgb, var(--ui-warn, #b45309) 10%, transparent);
+  color: var(--ui-text-primary);
+  min-width: 0;
+}
+.task-spec__notice svg { flex: none; align-self: center; color: var(--ui-warn, #b45309); }
+.task-spec__notice-text { min-width: 0; overflow-wrap: anywhere; }
+.task-spec__notice-why { color: var(--ui-text-secondary); overflow-wrap: anywhere; }
 
 /* ─────────────────────────────────────────────── узкое окно ─────────────── */
 
@@ -269,4 +340,17 @@
   .task-spec__item-meta { padding-left: 0; }
   .task-spec__item-status { margin-left: 0; }
   .task-spec__send { flex: 1 1 auto; justify-content: center; }
+}
+
+/* P3-2 волны 34: «Согласовать» — своя кнопка блока ТЗ (не отдельная строка над ним). */
+.task-spec__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  align-items: center;
+  margin: var(--space-2, 8px) 0 var(--space-1, 4px);
+}
+.task-spec__actions:empty { display: none; }
+@media (max-width: 720px) {
+  .task-spec__actions .btn { flex: 1 1 auto; justify-content: center; }
 }

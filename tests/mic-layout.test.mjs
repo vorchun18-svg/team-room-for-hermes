@@ -158,30 +158,39 @@ function el(d, tag, attrs, text) {
 
 /* ───────────────────────────────────────── правило: чистая функция */
 
-test('placement: рядом кнопка-действие → отдельная кнопка, иначе — в обёртке поля', () => {
+test('placement: микрофон всегда в своём поле (одно правило на всё приложение)', () => {
   const { d } = setupDom();
   try {
     const ta = el(d, 'textarea');
     const input = el(d, 'input', { type: 'text' });
     const button = el(d, 'button', { class: 'btn btn--primary btn--sm' }, 'Ответить');
-    assert.equal(placement(ta, button), 'action');
-    assert.equal(placement(input, button), 'action');
+    assert.equal(placement(ta, button), 'field');
+    assert.equal(placement(input, button), 'field');
     assert.equal(placement(ta, null), 'field');
     assert.equal(placement(input, null), 'field');
-    assert.equal(placement(el(d, 'div'), button), 'field', 'не поле — всегда обёртка');
+    assert.equal(placement(el(d, 'div'), button), 'field');
   } finally { teardownDom(); }
 });
 
-test('подпись «Надиктовать» только в широкой строке', () => {
-  assert.equal(wantLabel(LABEL_MIN_WIDTH - 1), false);
-  assert.equal(wantLabel(LABEL_MIN_WIDTH), true);
-  assert.equal(wantLabel(1280), true);
-  assert.equal(wantLabel(0), false);
+test('подпись «Надиктовать»: textarea — с подписью, однострочное поле — только иконка', () => {
+  const { d, host } = setupDom();
+  try {
+    const ta = el(d, 'textarea');
+    host.appendChild(ta);
+    const btn = attachMic(ta);
+    assert.ok(btn, 'микрофон поставлен');
+    assert.equal(btn.getAttribute('title'), 'Надиктовать (Ctrl+M)');
+    assert.ok(btn.textContent.includes('Надиктовать'), 'подпись видна');
+    const input = el(d, 'input', { type: 'text' });
+    host.appendChild(input);
+    const ib = attachMic(input);
+    assert.equal(ib.getAttribute('aria-label'), 'Надиктовать голосом (Ctrl+M)', 'в узком месте — иконка');
+  } finally { teardownDom(); }
 });
 
-/* ─────────────────────────── «От вас нужно»: поле + кнопка «Ответить» ─────────── */
+/* ─────────────────────────── поле с кнопкой-действием рядом ────────────── */
 
-test('рядом «Ответить»: микрофон отдельной кнопкой ПЕРЕД ней, без обёртки и absolute', () => {
+test('рядом «Ответить»: микрофон в панели СВОЕГО поля, кнопка-действие не сдвигается', () => {
   const { d, host } = setupDom();
   try {
     const form = el(d, 'form', { class: 'backlog__answer' });
@@ -196,17 +205,14 @@ test('рядом «Ответить»: микрофон отдельной кн�
     const btn = attachMic(input);
     assert.ok(btn, 'микрофон поставлен');
     assert.equal(btn.getAttribute('data-mic-btn'), 'true');
-    assert.ok(btn.classList.contains('mic-btn--action'), 'отдельная кнопка');
     assert.ok(btn.classList.contains('btn--secondary'), 'тот же вид, что в композере');
 
-    // Порядок в строке: поле → микрофон → «Ответить».
-    const order = form.childNodes.map((n) => (n === input ? 'field' : n === btn ? 'mic' : n === answer ? 'action' : '?'));
-    assert.deepEqual(order, ['field', 'mic', 'action']);
-    assert.equal(btn.nextSibling === undefined ? answer : form.childNodes[2], answer);
+    const holder = input.parentNode.parentNode;
+    assert.ok(holder.classList.contains('mic-field'), 'поле в своей рамке');
+    assert.equal(holder.parentNode, form, 'рамка стоит там, где было поле');
+    assert.equal(btn.parentNode.classList.contains('mic-field__box'), true, 'микрофон в строке поля');
+    assert.equal(answer.parentNode, form, 'чужая кнопка осталась на месте');
 
-    // Никакого absolute и никакой обёртки: поле осталось прямым ребёнком строки.
-    assert.equal(input.parentNode, form, 'поле не оборачивали');
-    assert.equal(form.getAttribute('data-mic-pos'), null, 'строка не становится relative');
     const absolute = host.querySelectorAll('*').filter((n) => String((n.style && n.style.position) || '') === 'absolute');
     assert.equal(absolute.length, 0, 'absolute нет ни у кого');
     assert.equal(input.getAttribute('data-mic'), 'auto');
@@ -214,45 +220,9 @@ test('рядом «Ответить»: микрофон отдельной кн�
   } finally { teardownDom(); }
 });
 
-test('узкая строка: подпись скрыта, остаётся иконка (title + aria-label)', () => {
-  const { d, host } = setupDom();
-  try {
-    const row = el(d, 'div', { class: 'row' });
-    row.__width = 320;
-    const input = el(d, 'input', { type: 'text' });
-    const action = el(d, 'button', { class: 'btn btn--primary btn--sm' }, 'Добавить');
-    row.appendChild(input);
-    row.appendChild(action);
-    host.appendChild(row);
-
-    const btn = attachMic(input);
-    assert.equal(btn.classList.contains('mic-btn--wide'), false, 'подпись спрятана');
-    assert.ok(btn.querySelector('.mic-btn__text'), 'текст в разметке есть — его скрывает CSS');
-    assert.equal(btn.getAttribute('title'), 'Надиктовать (Ctrl+M)');
-    assert.equal(btn.getAttribute('aria-label'), 'Надиктовать (Ctrl+M)');
-  } finally { teardownDom(); }
-});
-
-test('широкая строка: подпись «Надиктовать» видна', () => {
-  const { d, host } = setupDom();
-  try {
-    const row = el(d, 'div', { class: 'row' });
-    row.__width = 900;
-    const input = el(d, 'input', { type: 'text' });
-    const action = el(d, 'button', { class: 'btn btn--primary btn--sm' }, 'Отправить');
-    row.appendChild(input);
-    row.appendChild(action);
-    host.appendChild(row);
-
-    const btn = attachMic(input);
-    assert.equal(btn.classList.contains('mic-btn--wide'), true);
-    assert.ok(btn.textContent.includes('Надиктовать'));
-  } finally { teardownDom(); }
-});
-
 /* ─────────────────────────── диалог комнаты / палитра: поле без кнопки ─── */
 
-test('без кнопки рядом: обёртка .mic-field вокруг поля, кнопка внутри', () => {
+test('textarea: рамка поля, нижняя панель ПОД полем, микрофон и счётчик в ней', () => {
   const { d, host } = setupDom();
   try {
     const dialog = el(d, 'div', { class: 'dialog__body' });
@@ -263,21 +233,28 @@ test('без кнопки рядом: обёртка .mic-field вокруг п�
     assert.equal(actionSibling(ta), null);
 
     const btn = attachMic(ta);
-    const holder = ta.parentNode;
+    const holder = ta.parentNode.parentNode;
     assert.equal(holder.getAttribute('data-mic-wrap'), 'field');
     assert.ok(holder.classList.contains('mic-field'));
-    assert.equal(holder.parentNode, dialog, 'обёртка стоит там, где было поле');
-    assert.equal(btn.parentNode, holder, 'кнопка внутри обёртки поля');
-    assert.ok(btn.classList.contains('mic-btn--field'));
-    assert.ok(btn.classList.contains('mic-btn--area'));
-    assert.ok(btn.classList.contains('mic-btn--compact'));
+    assert.ok(holder.classList.contains('mic-field--area'));
+    assert.equal(holder.parentNode, dialog, 'рамка стоит там, где было поле');
+
+    const bar = holder.querySelector('.mic-bar');
+    assert.ok(bar, 'нижняя панель есть');
+    assert.equal(bar.parentNode, holder);
+    assert.equal(btn.parentNode, bar, 'микрофон в нижней панели, а не поверх текста');
     assert.ok(btn.classList.contains('btn--secondary'));
     assert.equal(dialog.getAttribute('data-mic-pos'), null, 'у родителя-строки relative не включаем');
-    assert.equal(holder.style.position, undefined, 'позицию задаёт CSS обёртки, не инлайн');
+    assert.equal(holder.style.position, undefined, 'позицию задаёт CSS, не инлайн');
+
+    // Счётчик знаков и строка состояния — в той же панели.
+    assert.ok(bar.querySelector('.mic-bar__count'), 'счётчик знаков');
+    assert.ok(bar.querySelector('.mic-bar__status'), 'состояние диктовки');
+    assert.equal(ta.getAttribute('data-mic'), 'auto');
   } finally { teardownDom(); }
 });
 
-test('столбец (flex-direction: column): микрофон в обёртке, а не перед кнопкой', () => {
+test('столбец: панель всё равно под полем, кнопка «Сохранить» не сдвигается', () => {
   const { d, host } = setupDom();
   try {
     globalThis.getComputedStyle = () => ({ display: 'flex', flexDirection: 'column' });
@@ -288,9 +265,10 @@ test('столбец (flex-direction: column): микрофон в обёртк�
     box.appendChild(button);
     host.appendChild(box);
 
-    assert.equal(actionSibling(ta), null, 'в столбце кнопка не «рядом в строке»');
     const btn = attachMic(ta);
-    assert.equal(btn.parentNode.getAttribute('data-mic-wrap'), 'field');
+    assert.equal(btn.parentNode.classList.contains('mic-bar'), true);
+    assert.equal(btn.parentNode.parentNode.getAttribute('data-mic-wrap'), 'field');
+    assert.equal(button.parentNode, box, 'чужая кнопка осталась на месте');
   } finally { teardownDom(); }
 });
 

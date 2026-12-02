@@ -48,6 +48,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -93,6 +94,88 @@ ROLE_RU = {"orchestrator": "руководитель комнаты", "critic": 
            "worker": "исполнитель", "observer": "наблюдатель"}
 #: префикс tenant комнаты: по нему видно ВСЕ её карточки, включая созданные руководителем
 TENANT_PREFIX = "room:"
+
+# ---------------------------------------------------------------- имена моделей
+#
+# ЕДИНСТВЕННОЕ место, где решается «одна это модель или разные» (волна 34, Д83 б).
+# Живые данные 02.12: в комнате выбрано `deepseek-v4.1-flash:1017`, а сессии/провайдер
+# пишут `deepseek-v4.1-flash`, `deepseek/deepseek-v4.1-flash-1017`, `deepseek-v4.1-flash:1017`.
+# Это ОДНА модель: суффикс `:1017` — номер сборки, `-1017` — тот же номер в записи
+# провайдера, `провайдер/` — префикс маршрута. Раньше сравнение шло по буквам, и каждая
+# такая пара считалась «не та модель» (ложные исправления, паузы, «перезапуски»).
+#: алиасы моделей: только реальные пары «одно и то же имя по-разному».
+#: Похожие имена (qwen36 / qwen36v, glm-5.3 / glm-5.3-flash) — РАЗНЫЕ модели.
+#: Мажорную версию НЕ склеиваем: `claude-sonnet-5` и `claude-sonnet-5-5` — разные модели
+#: (Д83, критик C-03). Поэтому алиаса `claude-sonnet-5` здесь нет и не будет.
+MODEL_ALIASES = {
+    "claude-5-5-sonnet": "claude-sonnet-5-5",
+    "claude-sonnet-5.5": "claude-sonnet-5-5",
+}
+#: алиасы провайдеров (только написание одного и того же слага; не модель!)
+PROVIDER_ALIASES = {"llama.cpp": "llamacpp", "llama-cpp": "llamacpp", "llama_cpp": "llamacpp"}
+#: Известные номера сборок: ТОЛЬКО они — не часть имени модели.
+#: `:0813` — сборка deepseek-v4-pro, `:1017` — deepseek-v4.1-flash. Любой другой
+#: числовой хвост (`gpt-4-0613`, `gpt-4.1-2025`, `model:20240101`, `:cloud`) — часть
+#: имени: в сомнении считаем РАЗНЫМИ (критик C-03; лучше не склеить, чем склеить версии).
+BUILD_SUFFIX_NUMBERS = frozenset({"0813", "1017"})
+_BUILD_SUFFIX = re.compile(r"^(?P<base>.+?)(?::|-)(?P<build>\d{1,8})$")
+
+
+
+def split_qualified(value) -> tuple:
+    """`провайдер/модель` → (провайдер, модель); иначе (``""``, строка как есть)."""
+    text = " ".join(str(value or "").strip().split())
+    if "/" not in text:
+        return "", text
+    left, right = text.split("/", 1)
+    if not left.strip() or not right.strip():
+        return "", text
+    return provider_key(left), right.strip()
+
+
+def model_key(value) -> str:
+    """Имя модели для сравнения: регистр, пробелы, `провайдер/`, `:latest`, номер сборки.
+
+    Ничего не «угадываем»: `qwen36v` не превращается в `qwen36`, `glm-5.3-flash` не
+    становится `glm-5.3`. Отбрасываются только заведомо не-модельные части имени:
+    маршрут провайдера, тег `latest` и ИЗВЕСТНЫЙ номер сборки (`:1017`/`-1017`,
+    `:0813`). Любой другой числовой хвост — часть версии (`gpt-4-0613`,
+    `gpt-4.1-2025`, `model:20240101`): в сомнении считаем РАЗНЫМИ.
+    """
+    text = " ".join(str(value or "").strip().lower().split())
+    if not text:
+        return ""
+    _provider, text = split_qualified(text)
+    text = " ".join(str(text or "").strip().lower().split())
+    if text.endswith(":latest"):
+        text = text[: -len(":latest")].strip()
+    found = _BUILD_SUFFIX.match(text)
+    if found and found.group("build") in BUILD_SUFFIX_NUMBERS \
+            and "deepseek" in found.group("base").lower():
+        text = found.group("base").strip()      # известная сборка deepseek (`:1017`/`:0813`)
+    return MODEL_ALIASES.get(text, text)
+
+
+def provider_key(value) -> str:
+    """Имя провайдера для сравнения (алиасы написания, без модели)."""
+    text = " ".join(str(value or "").strip().lower().split())
+    return PROVIDER_ALIASES.get(text, text)
+
+
+def model_key_diff(expected, actual) -> str:
+    """Вердикт сравнения: ``same`` | ``label_only`` | ``wrong`` (K1 волны 34).
+
+    ``label_only`` — модель та же, расхождение только в написании (префикс провайдера,
+    номер сборки, регистр) и в счётчик «не на ту модель» НЕ входит.
+    """
+    got = str(actual or "")
+    exp = str(expected or "")
+    if not exp or not got:
+        return "same"
+    if got.strip().lower() == exp.strip().lower():
+        return "same"
+    return "label_only" if model_key(exp) == model_key(got) else "wrong"
+
 
 #: публичная функция `set` (договорённость §«Интерфейсы») занимает имя — конструктор прячем
 _new_set = set
@@ -451,7 +534,12 @@ def catalog_line(cfg, *, force: bool = False) -> dict:
     Человек должен видеть, откуда список: из Hermes (сколько провайдеров и моделей) или
     «из профилей» — и почему Hermes не ответил. Секретов в строке нет.
     """
-    data = catalog(cfg, force=force)
+    return _catalog_line_of(catalog(cfg, force=force))
+
+
+def _catalog_line_of(data: dict) -> dict:
+    """Готовая строка по уже полученному каталогу (общая для быстрого и полного пути)."""
+    data = data if isinstance(data, dict) else {}
     providers = [p for p in data.get("providers") or [] if p.get("models")]
     total = sum(len(p.get("models") or []) for p in providers)
     source = str(data.get("source") or "")
@@ -468,6 +556,71 @@ def catalog_line(cfg, *, force: bool = False) -> dict:
         ok = False
     return {"ok": ok, "text": text, "source": source, "providers": len(providers),
             "models": total, "reason": reason, "warnings": list(data.get("warnings") or [])}
+
+
+def _catalog_key(cfg) -> str:
+    key = str(getattr(cfg, "hermes_home", "")) + "|" + str(getattr(cfg, "app_dir", ""))
+    override = getattr(cfg, "model_catalog_override", None)
+    if isinstance(override, dict) and override.get("providers"):
+        key += "|override|" + hashlib.sha1(
+            json.dumps(override, sort_keys=True, ensure_ascii=False,
+                       default=str).encode("utf-8")).hexdigest()[:12]
+    return key
+
+
+#: фоновое обновление каталога: health не ждёт мост Hermes на холодном старте
+_CATALOG_REFRESH: dict = {}
+
+
+def _refresh_catalog(cfg) -> None:
+    try:
+        catalog(cfg, force=True)
+    except Exception:                        # noqa: BLE001 - фон не роняет сервер
+        pass
+    finally:
+        with _CATALOG_REFRESH.get("lock", threading.Lock()):
+            if _CATALOG_REFRESH.get("thread") is threading.current_thread():
+                _CATALOG_REFRESH.pop("thread", None)
+
+
+def _start_catalog_refresh(cfg) -> None:
+    lock = _CATALOG_REFRESH.get("lock")
+    if lock is None:
+        lock = threading.Lock()
+        _CATALOG_REFRESH["lock"] = lock
+    with lock:
+        thread = _CATALOG_REFRESH.get("thread")
+        if thread is not None and thread.is_alive():
+            return
+        thread = threading.Thread(target=_refresh_catalog, args=(cfg,),
+                                  name="model-catalog", daemon=True)
+        _CATALOG_REFRESH["thread"] = thread
+    thread.start()
+
+
+def catalog_line_fast(cfg) -> dict:
+    """Строка каталога БЕЗ ожидания моста: готовое, прошлое или «проверяется…».
+
+    Зачем: `/api/health` вызывается первым после запуска, а полный каталог собирается
+    мостом ~1,2 с. Health не должен из-за этого выходить за секунду: отдаём прошлый
+    снимок (или «проверяется…») и обновляем каталог в фоновом потоке.
+    """
+    key = _catalog_key(cfg)
+    data = _CACHE.get("data")
+    same = data is not None and _CACHE.get("key") == key
+    if same:
+        age = time.time() - float(_CACHE.get("at") or 0)
+        ttl = float(_CACHE.get("ttl") or CACHE_TTL)
+        if age < ttl:
+            return _catalog_line_of(data)
+        _start_catalog_refresh(cfg)
+        out = _catalog_line_of(data)
+        out["stale"] = True
+        return out
+    _start_catalog_refresh(cfg)
+    return {"ok": True, "pending": True, "stale": False,
+            "text": "Каталог моделей: проверяется…", "source": "", "providers": 0,
+            "models": 0, "reason": "", "warnings": []}
 
 
 def _providers(data=None) -> dict:
@@ -1802,8 +1955,11 @@ def sent_of(cfg, room, card, *, board: str | None = None, run: dict | None = Non
                 "reasoning": want.get("reasoning") or ""}
     mismatch = False
     if expected["model"] and model:
-        mismatch = model != expected["model"] or (bool(provider) and bool(expected["provider"])
-                                                  and provider != expected["provider"])
+        # W34-A1 (Д83 б): расхождение считается по ЕДИНОМУ разбору имени
+        # (`model_key`), а не по буквам: `:1017`, `-1017` и `провайдер/` — та же модель.
+        mismatch = model_key(expected["model"]) != model_key(model) or (
+            bool(provider) and bool(expected["provider"])
+            and provider_key(provider) != provider_key(expected["provider"]))
     if not mismatch and expected["reasoning"] and reasoning:
         mismatch = reasoning != expected["reasoning"]
     label = _short_label(provider, model, reasoning)
@@ -1813,6 +1969,7 @@ def sent_of(cfg, room, card, *, board: str | None = None, run: dict | None = Non
             "cost_usd": actual.get("cost_usd"),
             "at": actual["started_at"], "expected": expected, "pinned": pin,
             "mismatch": bool(mismatch and label),
+            "verdict": model_key_diff(expected["model"], model),
             "note": "расходится с выбором комнаты" if (mismatch and label) else ""}
 
 
@@ -2237,8 +2394,9 @@ def verify_started(cfg, room_id, *, board: str | None = None, fix: bool = True,
             if not got.get("model"):
                 out["unknown"] += 1
                 continue
-            same = got["model"] == want["model"] and \
-                (not got.get("provider") or not want["provider"] or got["provider"] == want["provider"])
+            same = model_key(got["model"]) == model_key(want["model"]) and (
+                not got.get("provider") or not want["provider"]
+                or provider_key(got["provider"]) == provider_key(want["provider"]))
             if same:
                 out["confirmed"] += 1
                 continue

@@ -62,9 +62,12 @@ EVENTS_RANGE = (1, 10)
 MAX_WAIT_RANGE = (60, 86400)
 ACCUMULATE_TEXT = "накопится событий или %s (кнопка «Обновить сейчас»)"
 
-#: Заголовок карточки-сообщения (server/thread.py NOTE_TITLE). Карточки сообщений —
+#: Заголовок карточки-сообщения (server/thread.py NOTE_TITLE — старые карточки;
+#: новые получают имя владельца: «Уточнение от «Анна»»). Карточки сообщений —
 #: не «работа» для свода: их содержимое уже учтено как сообщение в диалоге.
 NOTE_TITLE = "Уточнение от Михаила"
+#: Общее начало любого заголовка карточки-сообщения (старый и новый).
+NOTE_TITLE_PREFIX = "Уточнение от "
 #: С чего начинается заметка автоматической карточки (её видит руководитель).
 AUTO_NOTE_PREFIX = "Автообновление: "
 #: Роли карточек, которые сами являются версиями свода или его проверкой.
@@ -568,7 +571,7 @@ def _cards_after(detail, rec, cutoff: int) -> list:
             continue
         if task_id in extra_ids:
             continue                      # доработка/критик — источник версии, не событие
-        if str(node.get("title") or "").strip() == NOTE_TITLE:
+        if str(node.get("title") or "").strip().lower().startswith(NOTE_TITLE_PREFIX.lower()):
             continue                      # карточка сообщения: сообщение считаем в диалоге
         if str(node.get("title") or "").strip().startswith(UPDATE_TITLE_PREFIX):
             # B-50: карточка обновления свода приложения — её завершение и есть версия,
@@ -1105,7 +1108,7 @@ def _busy_split(detail, rec=None, now=None) -> tuple:
             # W32-A2 (Д32): руководитель ОСТАНОВЛЕН — это не «команда работает»,
             # иначе страница вечно писала бы «Обновится после завершения работы команды».
             continue
-        if str(node.get("title") or "").strip() == NOTE_TITLE:
+        if str(node.get("title") or "").strip().lower().startswith(NOTE_TITLE_PREFIX.lower()):
             continue
         if node.get("needs_human"):
             continue                      # «ждёт человека» — не держим свод

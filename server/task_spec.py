@@ -573,6 +573,32 @@ def _final_view(store: dict) -> dict:
             "passed": passed, "total": total, "items": items}
 
 
+def _declared_version(comments) -> int:
+    """Какая версия ТЗ объявлена руководителем в ленте (Д77 б, расследование).
+
+    Живой случай: руководитель пишет «Выпущены ТЗ v3 (18 пунктов)», а блок `tz`
+    не кладёт — приложение остаётся на прежней версии, и человек видит «ТЗ не
+    учтено». Здесь только ЧИТАЕМ объявление; расхождение показываем честно.
+    Ищем ТОЛЬКО явную версию («ТЗ v3», «ТЗ версии 2», «версия 2 ТЗ»), а не
+    любое число рядом со словом ТЗ.
+    """
+    best = 0
+    patterns = (
+        re.compile(r"ТЗ\s*(?:[—–:-]\s*)?(?:версии|версия|v|в\.)\s*(\d{1,2})(?!\d)", re.IGNORECASE),
+        re.compile(r"(?:версия|версии)\s*(\d{1,2})(?!\d)\s*ТЗ", re.IGNORECASE),
+    )
+    for item in comments or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "")
+        for pattern in patterns:
+            for match in pattern.finditer(text):
+                number = int(match.group(1))
+                if 0 < number < 100:
+                    best = max(best, number)
+    return best
+
+
 def _state_of(store: dict, plan_approved: int, plan_discussing: bool) -> str:
     if not store.get("source_sig"):
         # W33 P2-3: ТЗ нет вовсе — одобренный план волны 32 не делает его «approved»
@@ -584,12 +610,91 @@ def _state_of(store: dict, plan_approved: int, plan_discussing: bool) -> str:
     return "draft"
 
 
+# ------------------------------------------------------- открытые пункты (W34-C1)
+#: Пункт плана в этих состояниях ждёт ответа человека.
+OPEN_PLAN_STATES = ("proposed", "disputed")
+
+
+def _answers_mod():
+    try:
+        from . import answers as answers_mod
+    except ImportError:                          # pragma: no cover - плоский импорт
+        import answers as answers_mod             # type: ignore
+    return answers_mod
+
+
+def open_items(cfg, room, rid: str, detail=None, thread=None) -> list:
+    """Перечень того, на что человек ещё не ответил (K3, Д77 г).
+
+    Это то, что мешает «Согласовать»: открытые вопросы руководителя и пункты
+    плана без ответа (``proposed``/``disputed``). Якорь у каждого — чтобы
+    интерфейс прокрутил к месту и подсветил. Пункты ТЗ сюда НЕ входят: их
+    статус — ход работы, а не ответ человека.
+    """
+    detail = detail if isinstance(detail, dict) else {}
+    thread = thread if isinstance(thread, list) else detail.get("thread")
+    out: list = []
+    try:
+        items = thread if isinstance(thread, list) else _thread_mod().get_thread(
+            cfg, rid, room=room if isinstance(room, dict) else None)
+        lead = str((room or {}).get("orchestrator") or "") if isinstance(room, dict) else ""
+        for q in _answers_mod().questions_from_thread(items, lead=lead or None):
+            if not isinstance(q, dict) or q.get("answered") or q.get("dismissed"):
+                continue
+            qid = str(q.get("id") or "")
+            if not qid:
+                continue
+            out.append({"id": qid, "kind": "question",
+                        "title": _text(q.get("text"), MAX_ITEM_TEXT),
+                        "anchor": {"kind": "question", "id": qid,
+                                   "title": _text(q.get("text"), 80)}})
+    except Exception:                            # noqa: BLE001 - вопросы вторичны
+        pass
+    plan = detail.get("plan")
+    if not isinstance(plan, dict):
+        try:
+            plan = _plan_mod().view(cfg, room, rid, thread, detail.get("metadata"))
+        except Exception:                        # noqa: BLE001 - плана может не быть
+            plan = {}
+    for item in (plan or {}).get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("status") or "") not in OPEN_PLAN_STATES:
+            continue
+        pid = str(item.get("id") or "")
+        if not pid:
+            continue
+        out.append({"id": pid, "kind": "plan_item",
+                    "title": _text(item.get("text"), MAX_ITEM_TEXT),
+                    "anchor": {"kind": "plan_item", "id": pid,
+                               "title": _text(item.get("text"), 80)}})
+    return out
+
+
+def _approve_flags(state: str, items_open: list) -> tuple:
+    """``(can_approve, block_reason)`` — одно правило для чтения и действия."""
+    if state == "none":
+        return False, "Руководитель ещё не составил ТЗ — согласовывать пока нечего"
+    if state == "approved":
+        return False, "ТЗ уже согласовано"
+    if items_open:
+        return False, ("Согласовать нельзя: открытых пунктов — %d. Ответьте по каждому "
+                       "или снимите как неактуальные." % len(items_open))
+    return True, ""
+
+
 def view(cfg, room, rid: str, thread=None, meta=None) -> dict:
     """Форма общего контракта K1 (полная, для GET …/spec)."""
     store = sync(cfg, room, rid, thread, meta)
     plan_approved, plan_discussing = _merge_plan_state(cfg, room, rid)
     final = _final_view(store)
-    return {"state": _state_of(store, plan_approved, plan_discussing),
+    state = _state_of(store, plan_approved, plan_discussing)
+    items_open = open_items(cfg, room, rid, thread=thread)     # W34-C1 (K3)
+    can_approve, block_reason = _approve_flags(state, items_open)
+    declared = _declared_version(_comments(cfg, room, rid, thread))   # Д77 б
+    version = int(store.get("version") or 0)
+    out_of_sync = bool(declared and declared > version)
+    return {"state": state,
             "version": int(store.get("version") or 0),
             "title": store.get("title") or "",
             "goal": store.get("goal") or "",
@@ -601,14 +706,28 @@ def view(cfg, room, rid: str, thread=None, meta=None) -> dict:
             "final_check": final,
             "simple": bool(store.get("simple")),
             "lead_waiting": store.get("lead_waiting"),
+            # W34-C1 (K3, Д77 г): что мешает согласовать — списком, с якорями.
+            "open_items": items_open, "can_approve": can_approve,
+            "block_reason": block_reason,
+            # W34-C1 (Д77 б): руководитель объявил версию ТЗ, а блока `tz` не прислал.
+            "lead_declared_version": declared,
+            "out_of_sync": out_of_sync,
+            "out_of_sync_reason": ("Руководитель объявил ТЗ v%d, приложение видит v%d: "
+                                   "нового блока ТЗ не передано" % (declared, version))
+            if out_of_sync else "",
             "updated_at": int(store.get("updated_at") or 0)}
 
 
 def summary(cfg, room, rid: str, thread=None, meta=None) -> dict:
-    """Сводное `spec` для `GET /api/requests/<rid>`: {state, version, passed, total}."""
+    """Сводное `spec` для `GET /api/requests/<rid>`: состояние, версия, сверка, открытые пункты."""
     full = view(cfg, room, rid, thread, meta)
     return {"state": full["state"], "version": full["version"],
-            "passed": full["final_check"]["passed"], "total": full["final_check"]["total"]}
+            "passed": full["final_check"]["passed"], "total": full["final_check"]["total"],
+            "open_items": full["open_items"], "can_approve": full["can_approve"],
+            "block_reason": full["block_reason"],
+            "lead_declared_version": full.get("lead_declared_version") or 0,
+            "out_of_sync": bool(full.get("out_of_sync")),
+            "out_of_sync_reason": full.get("out_of_sync_reason") or ""}
 
 
 def attach(cfg, room, rid: str, detail: dict, thread=None) -> None:
@@ -708,6 +827,14 @@ def approve(cfg, room, rid: str, allow_disputed: bool = False) -> dict:
     if not store.get("source_sig"):
         raise SpecError("Руководитель ещё не составил ТЗ — согласовывать нечего",
                         "no_spec", 409, {"rid": rid})
+    # W34-C1 (K3, Д77 г): с открытыми пунктами не согласовываем — в ответе СПИСОК,
+    # а не «на что-то не ответили». Тот же список отдаёт чтение (can_approve).
+    items_open = open_items(cfg, room, rid)
+    if items_open and not allow_disputed:
+        raise SpecError("Согласовать нельзя: открытых пунктов — %d. Ответьте по каждому "
+                        "или снимите как неактуальные." % len(items_open),
+                        "open_items", 400,
+                        {"open_items": items_open, "count": len(items_open)})
     plan = _plan_mod()
     plan_view = None
     try:

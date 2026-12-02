@@ -30,6 +30,8 @@ import mock_w32plan      # W32-C1: план задачи и пакет (конт
 import mock_w33spec      # W33-C1: ТЗ и план задачи (контракт K1 волны 33)
 import mock_w33svod      # W33-C2: картина свода и обсуждение внутри свода (K2/K3)
 import mock_w33report    # W33-R: интерактивный отчёт задачи (контракт K5)
+import mock_w34delivery  # W34-C1: доставка ввода, «идёт работа», имя владельца (K3)
+import mock_w34usage     # W34-E: расход задачи таблицей и «не та модель» (K1)
 from mock_write import collapse_approvals   # W22-ST: строки-группы разрешений (одно правило)
 
 _LABEL_DASH = re.compile("\\s*[\u2014\u2013\u2015\u2012\u2212-]{1,2}\\s*")
@@ -181,6 +183,12 @@ def shift_date(text: str, days: int) -> str:
 
 class MockRead:
     def get(self, path: str, query: dict) -> tuple:
+        hit = mock_w34delivery.handle(self, "GET", path, query, {})
+        if hit is not None:                 # W34-C1: имя владельца (K3)
+            return hit
+        hit = mock_w34usage.handle(self, "GET", path, query, {})
+        if hit is not None:                 # W34-E: прежняя строка расхода (запасной путь)
+            return hit
         hit = mock_w33report.handle(self, "GET", path, query, {})
         if hit is not None:                 # W33-R: состояние отчёта задачи (K5)
             return hit
@@ -668,6 +676,10 @@ class MockRead:
         mock_w33spec.attach(self, detail)
         # W33-C2: картина свода и обсуждение внутри свода (поля K2/K3).
         mock_w33svod.attach(self, detail)
+        # W34-C1: доставка сообщений, «идёт работа», открытые пункты ТЗ, имя владельца (K3).
+        mock_w34delivery.attach(self, detail)
+        # W34-E: расход задачи таблицей и «не та модель» (K1).
+        mock_w34usage.attach(self, detail)
         # W17-B §7 (B7-3): служебный вопрос «сколько раундов критика» задан настройками
         # комнаты — не показываем его и не держим на нём «ждёт тебя» (как сервер).
         questions = detail.get("open_questions")
@@ -1285,6 +1297,9 @@ class MockRead:
             out["sections"] = view["sections"]
         if view.get("hidden_service"):
             out["hidden_service"] = view["hidden_service"]
+        # W34-B (K2): повторы, закрытые прежним ответом, — тот же счётчик, что на сервере.
+        if view.get("questions_repeat") is not None:
+            out["questions_repeat"] = view["questions_repeat"]
         # W20 §1.7: предложение этапов ждёт решения — строка в «От вас нужно» (в ответе, не в файле).
         rules = phase_rules()
         proposal = rules.norm_proposal(self.room(room_id).get("phases_proposal")) if rules else None

@@ -1251,7 +1251,9 @@ class LiveServerTest(_Base):
         self.assertIn("Отстаёт", live["text"])
         self.assertIsInstance(live["next_update_at"], int)
         message = [item for item in detail["thread"] if item["kind"] == "message"][-1]
-        self.assertEqual(message["delivery"]["state"], "waiting")
+        # W34-C1 (K3): состояние доставки — из словаря волны 34; старое «waiting»
+        # (волна 33) переведено в `sent`. Подпись «Ждёт обновления свода» осталась.
+        self.assertEqual(message["delivery"]["state"], "sent")
         self.assertIn("Ждёт обновления свода", message["delivery"]["text"])
 
     def test_svod_refresh_creates_card_and_second_run_is_conflict(self):

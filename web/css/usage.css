@@ -1,0 +1,279 @@
+/* usage.css — расход задачи таблицей (W34-E, дефект Д75).
+ *
+ * Правила темы: только токены (`--ui-*`, `--text-*`, `--space-*`), поэтому
+ * светлая и тёмная темы работают без отдельных правил.
+ *
+ * Ширина: блок живёт в правой колонке (360–440 px) и на телефоне (~336 px).
+ * Таблица — `table-layout: fixed`, числа короткие («486 тыс.»), полные значения
+ * в подсказке; при узкой панели (< 360 px контейнера) строки превращаются в
+ * карточки «подпись — значение». Горизонтальной прокрутки нет нигде: длинные
+ * имена моделей переносятся, а не растягивают таблицу.
+ */
+
+.usage-tbl {
+  container-type: inline-size;
+  container-name: usage;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.usage-tbl__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.usage-tbl__title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ui-text-primary);
+}
+.usage-tbl__note { font-size: var(--text-2xs); color: var(--ui-text-quaternary); }
+
+/* ── три крупных числа: вызовы, токены, стоимость ─────────────────────────── */
+.usage-tbl__stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-2) 0 var(--space-1);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.usage-tbl__stat { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.usage-tbl__stat-value {
+  font-size: var(--text-md);
+  font-weight: 650;
+  line-height: 1.15;
+  color: var(--ui-text-primary);
+  overflow-wrap: anywhere;
+}
+.usage-tbl__stat-label { font-size: var(--text-2xs); color: var(--ui-text-tertiary); }
+
+/* ── таблица по моделям ───────────────────────────────────────────────────── */
+.usage-tbl__table-wrap { min-width: 0; max-width: 100%; }
+.usage-tbl__table {
+  width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: var(--text-2xs);
+  line-height: 1.25;
+}
+.usage-tbl__col--model { width: 24%; }
+.usage-tbl__col--calls { width: 12%; }
+.usage-tbl__col--input_tokens { width: 14%; }
+.usage-tbl__col--output_tokens { width: 13%; }
+.usage-tbl__col--cache_tokens { width: 12%; }
+.usage-tbl__col--cost_usd { width: 15%; }
+.usage-tbl__col--share { width: 10%; }
+
+.usage-tbl__th {
+  padding: 4px 3px;
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  color: var(--ui-text-tertiary);
+  border-bottom: 1px solid var(--border);
+  /* «Стоимость» на узкой таблице переносится, а не обрезается: заголовок
+     колонки должен читаться целиком (горизонтальной прокрутки нет). */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  hyphens: manual;
+}
+.usage-tbl__th--right { text-align: right; }
+.usage-tbl__th--left { text-align: left; }
+
+.usage-tbl__row > th,
+.usage-tbl__row > td {
+  padding: 5px 3px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  vertical-align: top;
+}
+.usage-tbl__model { text-align: left; font-weight: 600; min-width: 0; }
+.usage-tbl__name {
+  display: block;
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  color: var(--ui-text-primary);
+  overflow-wrap: anywhere;
+}
+.usage-tbl__params {
+  display: block;
+  font-size: var(--text-2xs);
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--ui-text-quaternary);
+  overflow-wrap: anywhere;
+}
+.usage-tbl__cell { text-align: right; font-variant-numeric: tabular-nums; }
+.usage-tbl__cell--left { text-align: left; }
+.usage-tbl__cell--right { text-align: right; }
+.usage-tbl__cell[title] { cursor: help; }
+
+/* доля: проценты и тонкая полоска — без отдельной колонки-шкалы */
+.usage-tbl__share { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.usage-tbl__share-text { font-size: var(--text-2xs); color: var(--ui-text-secondary); }
+.usage-tbl__bar {
+  display: block;
+  width: 100%;
+  height: 3px;
+  border-radius: var(--radius-full);
+  background: var(--ui-bg-quaternary);
+  overflow: hidden;
+}
+.usage-tbl__bar-fill {
+  display: block;
+  height: 100%;
+  width: calc(var(--share, 0) * 100%);
+  border-radius: inherit;
+  background: var(--ui-accent);
+}
+
+/* итоговая строка: тот же строй, но заметнее */
+.usage-tbl__row--total > th,
+.usage-tbl__row--total > td {
+  border-bottom: 0;
+  border-top: 1px solid var(--border);
+  background: var(--ui-bg-tertiary);
+  font-weight: 600;
+  color: var(--ui-text-primary);
+}
+.usage-tbl__row--total .usage-tbl__params { font-weight: 400; }
+
+.usage-tbl__empty { padding: var(--space-1) 0; }
+.usage-tbl__mismatch { color: var(--warn-ink); }
+
+/* ── по карточкам: топ-10 ─────────────────────────────────────────────────── */
+.usage-tbl__cards { border-top: 1px solid var(--border); padding-top: var(--space-1); }
+.usage-tbl__cards-sum {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 3px 0;
+  font-size: var(--text-2xs);
+  color: var(--ui-text-secondary);
+  cursor: pointer;
+  list-style-position: inside;
+}
+.usage-tbl__cards-sum:hover { color: var(--ui-text-primary); }
+.usage-tbl__cards-sum .chip { height: 18px; font-size: var(--text-2xs); }
+.usage-tbl__cards-body { display: flex; flex-direction: column; gap: 2px; padding: var(--space-1) 0 0; }
+.usage-tbl__card-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 3px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 40%, transparent);
+  min-width: 0;
+}
+.usage-tbl__card-row:last-child { border-bottom: 0; }
+.usage-tbl__card-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.usage-tbl__card-title { font-size: var(--text-2xs); color: var(--ui-text-primary); }
+.usage-tbl__card-nums { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; flex: none; }
+.usage-tbl__card-tokens { font-size: var(--text-2xs); color: var(--ui-text-tertiary); }
+.usage-tbl__card-cost { font-size: var(--text-2xs); color: var(--ui-text-primary); }
+
+/* ── «не на той модели»: плашка только по настоящим расхождениям ──────────── */
+.usage-tbl__wrong {
+  border-left: 3px solid var(--warn-ink);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warn-soft) 55%, transparent);
+  padding: var(--space-1) var(--space-2);
+}
+.usage-tbl__wrong-sum {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  cursor: pointer;
+  font-size: var(--text-2xs);
+  color: var(--ui-text-primary);
+}
+.usage-tbl__wrong-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  border-radius: var(--radius-full);
+  background: var(--warn-ink);
+  color: var(--background);
+  font-size: var(--text-2xs);
+  font-weight: 700;
+}
+.usage-tbl__wrong-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.usage-tbl__wrong-cost { margin-left: auto; flex: none; color: var(--ui-text-secondary); }
+.usage-tbl__wrong-body { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) 0 2px; }
+.usage-tbl__wrong-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+  min-width: 0;
+}
+.usage-tbl__wrong-row .usage-tbl__params, .usage-tbl__wrong-reason { line-height: 1.35; }
+.usage-tbl__wrong-top { display: flex; align-items: center; gap: var(--space-1); flex-wrap: wrap; min-width: 0; }
+.usage-tbl__wrong-title { font-size: var(--text-2xs); color: var(--ui-text-primary); min-width: 0; overflow-wrap: anywhere; }
+.usage-tbl__wrong-notcount { font-size: var(--text-2xs); flex: none; }
+.usage-tbl__wrong-sessions { font-size: var(--text-2xs); flex: none; }
+.usage-tbl__wrong-breakdown { font-size: var(--text-2xs); }
+.usage-tbl__wrong-nums { font-size: var(--text-2xs); }
+.usage-tbl__wrong-note { font-size: var(--text-2xs); padding-top: 2px; }
+
+.usage-tbl__verdict { height: 17px; font-size: var(--text-2xs); padding: 0 6px; flex: none; }
+.usage-tbl__verdict--wrong { background: var(--danger-soft); color: var(--danger-ink); }
+.usage-tbl__verdict--restart_waste { background: var(--warn-soft); color: var(--warn-ink); }
+.usage-tbl__verdict--label_only { background: var(--ui-bg-quaternary); color: var(--ui-text-tertiary); }
+
+/* ── узкая панель (≈360 px): колонки становятся карточками ────────────────── */
+@container usage (max-width: 359px) {
+  .usage-tbl__thead { display: none; }
+  .usage-tbl__table,
+  .usage-tbl__table tbody,
+  .usage-tbl__table tfoot { display: block; width: 100%; }
+  .usage-tbl__row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px var(--space-3);
+    margin: 0 0 var(--space-2);
+    padding: var(--space-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--ui-bg-elevated);
+  }
+  .usage-tbl__row > .usage-tbl__model { grid-column: 1 / -1; padding: 0 0 2px; border: 0; }
+  .usage-tbl__row > .usage-tbl__cell {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: 1px 0;
+    border: 0;
+    text-align: right;
+  }
+  .usage-tbl__row > .usage-tbl__cell::before {
+    content: attr(data-label);
+    font-size: var(--text-2xs);
+    font-weight: 400;
+    color: var(--ui-text-tertiary);
+    text-align: left;
+    white-space: nowrap;
+  }
+  .usage-tbl__row > .usage-tbl__cell:last-child { grid-column: 1 / -1; }
+  .usage-tbl__share { flex: 1; max-width: 62%; flex-direction: row-reverse; align-items: center; }
+  .usage-tbl__share-text { flex: none; }
+  .usage-tbl__row--total { background: var(--ui-bg-tertiary); margin-bottom: var(--space-2); }
+  .usage-tbl__row--total > .usage-tbl__model { border-bottom: 1px dashed var(--border); }
+  .usage-tbl__stats { gap: var(--space-2); }
+  .usage-tbl__stat-value { font-size: var(--text-sm); }
+}

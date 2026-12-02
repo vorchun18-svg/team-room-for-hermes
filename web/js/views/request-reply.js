@@ -34,7 +34,8 @@
 import { h } from '../util.js';
 import { icon } from '../icons.js';
 import { ensureCss } from '../ui.js';
-import { createMic } from '../dictation.js';
+import { equipField } from '../dictation.js';
+import { createAttachPicker } from '../attach-picker.js';
 
 /** Подпись поля внизу страницы — одна на все места. */
 export const REPLY_LABEL = 'Написать руководителю / дать указание';
@@ -75,7 +76,15 @@ export function blockedActionList() {
  */
 export function replyBody(requestId, o = {}) {
   const rid = String(requestId || '').trim();
-  const body = { action: 'comment', text: String((o && o.text) || '') };
+  const plain = String((o && o.text) || '');
+  // Вложения нижнего поля: действие `comment` не принимает `attach`, поэтому
+  // пути явно называются в тексте — ничего не теряется молча (правило «ничего молча»).
+  const attach = (Array.isArray(o && o.attach) ? o.attach : [])
+    .map((p) => String(p == null ? '' : p).trim()).filter(Boolean);
+  const text = attach.length
+    ? (plain ? plain + '\n\n' : '') + 'Приложено: ' + attach.join('; ')
+    : plain;
+  const body = { action: 'comment', text };
   const taskId = String((o && o.taskId) || '').trim();
   if (taskId) body.task_id = taskId;
   return Object.assign({ request_id: rid }, body);
@@ -92,10 +101,12 @@ export function replyBody(requestId, o = {}) {
 export function replyPlan(requestId, o = {}) {
   const rid = String(requestId || '').trim();
   const text = String((o && o.text) || '');
+  const attach = (Array.isArray(o && o.attach) ? o.attach : [])
+    .map((p) => String(p == null ? '' : p).trim()).filter(Boolean);
   const tasks = (Array.isArray(o && o.taskIds) ? o.taskIds : [])
     .map((id) => String(id || '').trim()).filter(Boolean);
   const path = '/api/requests/' + encodeURIComponent(rid) + '/actions';
-  const plan = [{ path, body: replyBody(rid, { text }), what: 'комментарий' }];
+  const plan = [{ path, body: replyBody(rid, { text, attach }), what: 'комментарий' }];
   for (const taskId of tasks) {
     plan.push({ path, body: { action: 'unblock', task_id: taskId, text }, what: 'снятие паузы' });
   }
@@ -202,9 +213,15 @@ export function blockedCardActions(deps = {}) {
     const send = h('button', { type: 'button', class: 'btn btn--primary btn--sm' },
       icon('send', { size: 12 }), 'Отправить и продолжить');
     const cancel = h('button', { type: 'button', class: 'btn btn--ghost btn--sm' }, 'Отмена');
+    const row = h('div', { class: 'row row--tight row--wrap' }, send, cancel);
+    const form = h('div', { class: 'req-reply__form' },
+      h('div', { class: 'small muted req-reply__form-hint' }, BLOCKED_HINT), area, row);
+    // W34-D1: общий компонент — микрофон, состояние, счётчик; панель под полем.
     let mic = null;
     try {
-      mic = createMic(area, { label: true, className: 'mic-btn--action', toast });
+      const ctl = equipField(area, { footer: row, sendBtn: send, panelHost: form, autosize: false,
+        api, picker: null, rid: requestId, room: deps.room || '', toast });
+      mic = ctl.mic;
     } catch { mic = null; }
     send.addEventListener('click', async () => {
       const text = String(area.value || '').trim();
@@ -225,9 +242,6 @@ export function blockedCardActions(deps = {}) {
       closeForm();
     });
     cancel.addEventListener('click', closeForm);
-    const row = h('div', { class: 'row row--tight row--wrap' }, send, mic, cancel);
-    const form = h('div', { class: 'req-reply__form' },
-      h('div', { class: 'small muted req-reply__form-hint' }, BLOCKED_HINT), area, row);
     form._input = area;                 // фокус ставим по ссылке, без поиска по DOM
     return form;
   }
@@ -357,12 +371,19 @@ export function mountReplyBar(host, deps = {}) {
   const send = h('button', {
     type: 'button', class: 'btn btn--primary req-reply__send', 'data-reply-send': 'true',
     title: 'Отправить указание (Ctrl+Enter)',
-  }, icon('send', { size: 13 }), 'Отправить');
+  }, icon('send', { size: 13 }), 'Отправить указание');
   const state = h('span', { class: 'req-reply__state small muted', 'aria-live': 'polite' }, '');
-  let mic = null;
-  try {
-    mic = createMic(area, { label: true, className: 'mic-btn--action', toast });
-  } catch { mic = null; }
+
+  // W34-G2 (P1-2): у главного поля задачи — своя скрепка и вставка Ctrl+V,
+  // общий компонент вложений (тот же, что в композере и диалоге).
+  const picker = createAttachPicker({
+    api, toast, prefix: 'req-reply-attach', label: '',
+    title: 'Прикрепить файлы к указанию', rowOnAdd: false,
+    buttonClass: 'btn btn--ghost btn--icon req-reply__clip',
+    buttonTitle: 'Прикрепить файлы к указанию — окно выбора откроется на компьютере',
+  });
+
+  const row = h('div', { class: 'req-reply__row' }, area, picker.button, send);
 
   const bar = h('div', {
     class: 'req-reply', 'data-reply-bar': 'true', role: 'region',
@@ -371,8 +392,20 @@ export function mountReplyBar(host, deps = {}) {
   h('div', { class: 'req-reply__head' },
     h('span', { class: 'req-reply__label' }, icon('comment-draft', { size: 13 }), REPLY_LABEL),
     state),
-  h('div', { class: 'req-reply__row' }, area, send, mic),
+  row,
+  picker.chipsHost,
   h('div', { class: 'req-reply__hint small muted' }, REPLY_HINT));
+  // W34-D1: один общий компонент — микрофон, состояние диктовки, счётчик знаков;
+  // панель записи встаёт ПОД полем, а не поверх текста. Коробка `.mic-field`
+  // (P1-2): поле узнаётся как поле ввода, а не «голый» textarea.
+  let mic = null;
+  try {
+    const ctl = equipField(area, {
+      box: true, footer: row, sendBtn: send, panelHost: bar, autosize: false,
+      api, picker, rid: requestId, room: deps.room || '', toast,
+    });
+    mic = ctl.mic;
+  } catch { mic = null; }
 
   function say(text, tone) {
     state.textContent = String(text || '');
@@ -384,7 +417,7 @@ export function mountReplyBar(host, deps = {}) {
     blockedIds = (Array.isArray(ids) ? ids : []).map((id) => String(id || '')).filter(Boolean);
     send.textContent = '';
     send.appendChild(icon('send', { size: 13 }));
-    send.appendChild(h('span', null, blockedIds.length ? 'Отправить и продолжить' : 'Отправить'));
+    send.appendChild(h('span', null, blockedIds.length ? 'Отправить и продолжить' : 'Отправить указание'));
     send.setAttribute('title', blockedIds.length
       ? 'Слова уйдут в карточку, задача продолжится (' + blockedIds.length + ')'
       : 'Отправить указание (Ctrl+Enter)');
@@ -392,11 +425,12 @@ export function mountReplyBar(host, deps = {}) {
 
   async function submit() {
     const text = String(area.value || '').trim();
-    if (!text) { say('Напишите или надиктуйте указание — пустое отправлять нечего', 'warn'); return false; }
+    const attach = picker.goodPaths();
+    if (!text && !attach.length) { say('Напишите или надиктуйте указание — пустое отправлять нечего', 'warn'); return false; }
     if (!api || typeof api.post !== 'function') { say('Нет связи с сервером', 'danger'); return false; }
     send.disabled = true;
     say('Отправляю…');
-    const plan = replyPlan(requestId, { text, taskIds: blockedIds });
+    const plan = replyPlan(requestId, { text, taskIds: blockedIds, attach });
     let failed = '';
     for (const step of plan) {
       try {
@@ -413,6 +447,7 @@ export function mountReplyBar(host, deps = {}) {
       return false;
     }
     area.value = '';
+    try { picker.clear(); } catch { /* нет компонента — нечего чистить */ }
     say(blockedIds.length
       ? 'Отправлено — задача продолжится'
       : 'Отправлено руководителю', 'ok');

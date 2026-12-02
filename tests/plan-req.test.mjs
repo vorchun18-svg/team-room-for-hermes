@@ -153,7 +153,8 @@ test('planOf: `{plan}` и сам план, пустой ответ — null', ()
 test('имена без системных id: руководитель комнаты и профиль', () => {
   assert.equal(whoName('manager'), 'руководитель комнаты');
   assert.equal(whoName('team-ops'), 'ops');
-  assert.equal(whoName('mikhail'), 'Михаил');
+  // Волна 34 (K3): внутренний id `mikhail` не меняется, подпись — «Вы».
+  assert.equal(whoName('mikhail'), 'Вы');
   assert.equal(whoName(''), '');
 });
 
@@ -277,7 +278,8 @@ test('журнал плана: «добавил часть работы «X», �
   assert.equal(events[0].text, 'предложил карту: 3 части работы', 'фраза сервера не удваивается');
   assert.equal(events[1].text, 'добавил часть работы «Упаковка», потому что появился новый блок работ');
   assert.equal(events[1].actor, 'руководитель комнаты');
-  assert.equal(events[2].actor, 'Михаил');
+  // Волна 34 (K3): подпись владельца — из настройки, по умолчанию «Вы».
+  assert.equal(events[2].actor, 'Вы');
   assert.equal(events[2].text, 'изменил часть работы «Логистика»: срок сдвинулся');
   assert.equal(events[3].text, 'убрал часть работы «Цены», потому что передумали');
   assert.equal(events[4].text, 'часть работы «Логистика» ждёт лимита — очередь подождёт');

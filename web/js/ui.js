@@ -92,7 +92,7 @@ const STATUS_META = {
   working: { label: 'в работе', tone: 'info', pulse: true, hint: 'Команда работает' },
   reviewing: { label: 'проверка', tone: 'info', pulse: true, hint: 'Критик проверяет свод' },
   synthesizing: { label: 'сводит', tone: 'info', pulse: true, hint: 'Руководитель комнаты дорабатывает свод' },
-  needs_you: { label: 'нужен ответ', tone: 'warn', hint: 'Нужен ответ Михаила' },
+  needs_you: { label: 'нужен ответ', tone: 'warn', hint: 'Ждёт вашего ответа' },
   done: { label: 'готово', tone: 'ok', hint: 'Задача завершена' },
   failed: { label: 'ошибка', tone: 'danger', hint: 'Выполнение сорвалось' },
   /* карточки канбана */

@@ -64,6 +64,13 @@ GUARD_MIN_AGE = 15
 GUARD_MAX_RESTARTS = 2
 #: сколько секунд после парковки карточку не паркуем и не спрашиваем человека повторно
 PARK_QUIET_S = 6 * 3600
+#: как часто повторять НЕУДАВШУЮСЯ остановку (W34-F1): карточка снова в очереди, но
+#: спамить журнал/ветку каждую секунду нельзя. Человек видит попытки и статус.
+STOP_RETRY_S = 180
+#: как часто писать новую строку о неудаче, если она повторяется (журнал не копим)
+STOP_LOG_S = 3600
+#: сколько раз preflight может снимать карточку с чужой модели (на новую попытку — снова)
+RECLAIM_MAX = 3
 #: как часто повторять одно и то же предупреждение по одной карточке (журнал не копим)
 WARN_TTL = 1800
 #: статусы «ещё не запущена» — здесь правится переопределение
@@ -90,32 +97,27 @@ LEAD_QUESTION_MARK = "[Руководитель · вопрос]"
 
 #: алиасы моделей: только реальные пары «одно и то же имя по-разному».
 #: Похожие имена (qwen36 / qwen36v, glm-5.3 / glm-5.3-flash) — РАЗНЫЕ модели.
-ALIASES = {
-    "claude-5-5-sonnet": "claude-sonnet-5-5",
-    "claude-sonnet-5.5": "claude-sonnet-5-5",
-    "claude-sonnet-5": "claude-sonnet-5-5",
-}
+#: (W34-A1: единственное место разбора — `agent_models.model_key`; ALIASES оставлен
+#:  псевдонимом для старых импортов.)
+ALIASES = models.MODEL_ALIASES
 #: алиасы провайдеров (только написание одного и того же слага)
-PROVIDER_ALIASES = {"llama.cpp": "llamacpp", "llama-cpp": "llamacpp", "llama_cpp": "llamacpp"}
+PROVIDER_ALIASES = models.PROVIDER_ALIASES
 
 
 # ---------------------------------------------------------------- нормализация
 
 def canon_model(value) -> str:
-    """Имя модели для сравнения: регистр, пробелы, `:latest` и известные алиасы.
+    """Имя модели для сравнения — ЕДИНЫЙ разбор `agent_models.model_key` (W34-A1).
 
-    Ничего не «угадываем»: `qwen36v` не превращается в `qwen36`, дата-суффикс
-    (`deepseek-v4-pro:0813`) не отбрасывается — это разные модели у провайдера.
+    Отбрасываются только не-модельные части: регистр, `провайдер/`, `:latest`, номер
+    сборки (`:1017`, `-1017`). `qwen36v` не превращается в `qwen36`.
     """
-    text = " ".join(str(value or "").strip().lower().split())
-    if text.endswith(":latest"):
-        text = text[: -len(":latest")].strip()
-    return ALIASES.get(text, text)
+    return models.model_key(value)
 
 
 def canon_provider(value) -> str:
-    text = str(value or "").strip().lower()
-    return PROVIDER_ALIASES.get(text, text)
+    """Имя провайдера для сравнения — тот же единый разбор (алиасы написания)."""
+    return models.provider_key(value)
 
 
 def _qualified(value) -> tuple[str, str]:
@@ -325,6 +327,10 @@ def _blank_state() -> dict:
     return {"updated_at": 0, "restarts": {}, "user_model": {}, "stopped": {},
             "unknown": {}, "warned": {}, "events": [], "pins": {}, "holds": {},
             "reclaimed": {}, "attempts": {}, "pin_cursor": 0, "incidents": [], "effort": {},
+            # W34-F1: карточки, которые сторож пытался остановить и НЕ СМОГ удержать.
+            # Это не «остановлено»: карточка снова в очереди и может работать на чужой
+            # модели. Храним попытки/статус/ошибку, чтобы человек видел правду.
+            "stop_failed": {},
             # W29-I1: карточки, которые сторож УЖЕ ставил на паузу по нашей причине —
             # второй раз не блокируем никогда (иначе «блок ↔ снять» и размыкатель петель
             # Hermes уводит карточку в triage, где её подхватывает чужой specifier).
@@ -347,7 +353,18 @@ def _prune_incidents(items, *, now=None) -> list:
             continue
         if at >= since:
             fresh.append(item)
-    return fresh[-MAX_INCIDENTS:]
+    if len(fresh) <= MAX_INCIDENTS:
+        return fresh
+    # W34-F1 (C-06): сначала сохраняем РЕАЛЬНЫЕ случаи, служебные (`pinned`/`held`)
+    # вытесняются первыми — иначе 500 пинов могут выкинуть настоящую чужую модель.
+    real = [i for i in fresh if str(i.get("kind") or "") in INCIDENT_KINDS]
+    service = [i for i in fresh if str(i.get("kind") or "") not in INCIDENT_KINDS]
+    if len(real) >= MAX_INCIDENTS:
+        kept = real[-MAX_INCIDENTS:]
+    else:
+        kept = service[-(MAX_INCIDENTS - len(real)):] + real
+    kept.sort(key=lambda i: int(i.get("at") or 0))
+    return kept
 
 
 def read_state(cfg, room_id) -> dict:
@@ -360,7 +377,8 @@ def read_state(cfg, room_id) -> dict:
     if not isinstance(raw, dict):
         return data
     for key in ("restarts", "user_model", "stopped", "unknown", "warned",
-                "pins", "holds", "reclaimed", "attempts", "effort", "park_once"):
+                "pins", "holds", "reclaimed", "attempts", "effort", "park_once",
+                "stop_failed"):
         value = raw.get(key)
         if isinstance(value, dict):
             data[key] = {str(k): v for k, v in value.items() if isinstance(v, dict)}
@@ -621,29 +639,218 @@ def incidents(cfg, room_id, *, days: float = 7, limit: int = 100) -> list:
     return items[:max(1, int(limit))]
 
 
-def incidents_count(cfg, room_id, *, days: float = 7, now=None) -> int:
-    """Сколько раз сторож вмешивался за период (счётчик «за 7 дней»)."""
+#: какие виды вмешательств считаются «карточка реально шла не на той модели» (W34, Д83).
+#: `parked` — удержание после того, как карточка УЖЕ шла на чужой модели (это не
+#: «собственная работа сторожа», а обнаруженный настоящий случай: так было с 288
+#: удержаниями `t_cf08e0ca`); `stop_failed` — попытка остановить не удалась, карточка
+#: осталась в работе — тем более настоящий случай. Счётчик считает КАРТОЧКИ, а не
+#: события: повторы одной карточки — это `attempts`, а не новые случаи.
+INCIDENT_KINDS = ("fixed", "stopped", "reclaimed", "parked", "stop_failed")
+#: собственная работа сторожа (ставит модель, держит паузу) — в честный счётчик не входит
+SERVICE_INCIDENT_KINDS = ("pinned", "held", "released", "released_by_ceiling")
+
+
+def _incident_cards(cfg, room_id, *, days: float = 7, now=None, kinds=INCIDENT_KINDS) -> dict:
+    """`{card_id: {attempts, kinds}}` по реальным случаям за период (без повторов карточки)."""
     since = int(now or time.time()) - int(days * 86400)
-    return sum(1 for i in (read_state(cfg, room_id).get("incidents") or [])
-               if int(i.get("at") or 0) >= since)
+    allowed = {str(k) for k in (kinds or ())}
+    out: dict = {}
+    try:
+        items = read_state(cfg, room_id).get("incidents") or []
+    except Exception:                        # noqa: BLE001 - реестр нечитаем
+        return out
+    for item in items:
+        try:
+            if int(item.get("at") or 0) < since:
+                continue
+        except (TypeError, ValueError):
+            continue
+        kind = str(item.get("kind") or "")
+        cid = str(item.get("card_id") or "")
+        if not cid:
+            # старые/служебные записи без карточки: не теряем событие, но и не склеиваем
+            cid = "_row_%s_%s" % (item.get("at") or 0, kind)
+        if allowed and kind not in allowed:
+            continue
+        slot = out.setdefault(cid, {"attempts": 0, "kinds": {}, "at": 0,
+                                    "profile": "", "root_id": ""})
+        slot["attempts"] = int(slot.get("attempts") or 0) + 1
+        slot["kinds"][kind] = int(slot["kinds"].get(kind) or 0) + 1
+        slot["at"] = max(int(slot.get("at") or 0), int(item.get("at") or 0))
+        slot["profile"] = str(item.get("profile") or slot.get("profile") or "")
+        slot["root_id"] = str(item.get("root_id") or slot.get("root_id") or "")
+    # Попытки, которые сторож сделал, но не записал событием (повторы с паузой),
+    # всё равно видны человеку числом: берём максимум из событий и состояния.
+    try:
+        state = read_state(cfg, room_id)
+    except Exception:                        # noqa: BLE001
+        state = {}
+    for cid, entry in (state.get("stop_failed") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            at = int(entry.get("at") or 0)
+        except (TypeError, ValueError):
+            at = 0
+        if at < since:
+            continue
+        slot = out.setdefault(str(cid), {"attempts": 0, "kinds": {}, "at": 0,
+                                         "profile": "", "root_id": ""})
+        slot["attempts"] = max(int(slot.get("attempts") or 0), int(entry.get("attempts") or 0))
+        slot["kinds"].setdefault("stop_failed", 0)
+        slot["kinds"]["stop_failed"] = max(int(slot["kinds"].get("stop_failed") or 0),
+                                           int(entry.get("attempts") or 0))
+        slot["at"] = max(int(slot.get("at") or 0), at)
+        slot["profile"] = str(entry.get("profile") or slot.get("profile") or "")
+        slot["root_id"] = str(entry.get("root_id") or slot.get("root_id") or "")
+    return out
 
 
-def incidents_count_all(cfg, rooms=None, *, days: float = 7) -> int:
+def incidents_count(cfg, room_id, *, days: float = 7, now=None, kinds=INCIDENT_KINDS) -> int:
+    """Сколько КАРТОЧЕК реально шло не на той модели за период.
+
+    Считаются все виды, где карточка действительно работала на чужой модели:
+    `fixed` (поймана до запуска), `stopped`/`reclaimed` (остановлена), `parked`
+    (удержана уже во время чужой работы) и `stop_failed` (остановить не удалось).
+    `pinned`/`held`/`released` — собственная работа сторожа, в счётчик НЕ входят.
+    Повторы одной карточки дают одно значение; их число — `attempts` в
+    `incidents_breakdown`. Именно так 288 `parked` по `t_cf08e0ca` перестают прятаться
+    за «21», но и не раздувают счётчик до 354 событий.
+    """
+    return len(_incident_cards(cfg, room_id, days=days, now=now, kinds=kinds))
+
+
+def incidents_count_all(cfg, rooms=None, *, days: float = 7, kinds=INCIDENT_KINDS) -> int:
     """То же по всем комнатам (строка «вмешательств за 7 дней» в `/api/health`)."""
     total = 0
     for room in rooms or []:
         if not isinstance(room, dict) or not room.get("id"):
             continue
         try:
-            total += incidents_count(cfg, room.get("id"), days=days)
+            total += incidents_count(cfg, room.get("id"), days=days, kinds=kinds)
         except Exception:                    # noqa: BLE001 - счётчик не валит отчёт
             continue
     return total
 
 
-def incidents_text(count: int) -> str:
-    """Готовая строка счётчика: «Вмешательств контроля моделей за 7 дней: 3»."""
-    return ("Вмешательств контроля моделей за 7 дней: %d" % int(count or 0))
+def incidents_by_kind(cfg, room_id, *, days: float = 7, now=None) -> dict:
+    """Сколько событий каждого вида в журнале сторожа за период (все виды)."""
+    since = int(now or time.time()) - int(days * 86400)
+    out: dict = {}
+    try:
+        items = read_state(cfg, room_id).get("incidents") or []
+    except Exception:                        # noqa: BLE001 - реестр нечитаем
+        return out
+    for item in items:
+        try:
+            if int(item.get("at") or 0) < since:
+                continue
+        except (TypeError, ValueError):
+            continue
+        kind = str(item.get("kind") or "other")
+        out[kind] = int(out.get(kind) or 0) + 1
+    return out
+
+
+#: как называть виды событий в человеческой подписи (без голой цифры)
+INCIDENT_LABELS = {
+    "fixed": "исправлено до запуска",
+    "stopped": "остановлено",
+    "reclaimed": "снято с чужой модели",
+    "parked": "удержано после чужой модели",
+    "stop_failed": "не удалось остановить",
+    "pinned": "назначена модель",
+    "parked_service": "удержано",
+    "held": "на паузе",
+    "released": "пауза снята",
+    "released_by_ceiling": "пауза снята по потолку",
+}
+
+
+def incidents_breakdown(cfg, rooms=None, *, days: float = 7, now=None) -> dict:
+    """Раскладка «вмешательств за 7 дней»: карточки, попытки, служебные события.
+
+    Живой пример 02.12: 324 события, из них 288 `parked` — это ОДНА карточка
+    `t_cf08e0ca`, которая пять часов шла на чужой модели. Старый счётчик показывал
+    «21» и прятал её; счётчик событий показывал бы 354 и раздувал. Поэтому:
+    `count` — число РАЗНЫХ карточек с реальным случаем, `attempts` — число попыток
+    (повторов) по ним, `by_kind` — события по видам, `cards` — до 20 карточек.
+    """
+    by_kind: dict = {}
+    cards: dict = {}
+    for room in rooms or []:
+        if not isinstance(room, dict) or not room.get("id"):
+            continue
+        rid = str(room.get("id"))
+        try:
+            found = incidents_by_kind(cfg, rid, days=days, now=now)
+        except Exception:                    # noqa: BLE001 - одна комната не валит подпись
+            continue
+        for kind, count in found.items():
+            by_kind[kind] = int(by_kind.get(kind) or 0) + int(count or 0)
+        try:
+            room_cards = _incident_cards(cfg, rid, days=days, now=now)
+        except Exception:                    # noqa: BLE001
+            room_cards = {}
+        for cid, item in room_cards.items():
+            slot = cards.setdefault(cid, {"card_id": cid, "room": rid,
+                                          "attempts": 0, "kinds": {}, "at": 0,
+                                          "profile": "", "root_id": ""})
+            slot["attempts"] = int(slot.get("attempts") or 0) + int(item.get("attempts") or 0)
+            for kind, number in (item.get("kinds") or {}).items():
+                slot["kinds"][kind] = int(slot["kinds"].get(kind) or 0) + int(number or 0)
+            slot["at"] = max(int(slot.get("at") or 0), int(item.get("at") or 0))
+            slot["profile"] = str(item.get("profile") or slot.get("profile") or "")
+            slot["root_id"] = str(item.get("root_id") or slot.get("root_id") or "")
+    total = sum(int(v or 0) for v in by_kind.values())
+    allowed = {str(k) for k in INCIDENT_KINDS}
+    service = sum(int(v or 0) for k, v in by_kind.items() if k not in allowed)
+    data = {"count": len(cards), "attempts": sum(int(c.get("attempts") or 0)
+                                                 for c in cards.values()),
+            "total": total, "service": service, "by_kind": by_kind,
+            "cards": sorted(cards.values(), key=lambda c: (-int(c.get("at") or 0)))[:20]}
+    data["text"] = incidents_text(data)
+    return data
+
+
+def incidents_text(count) -> str:
+    """Готовая строка счётчика: карточки + попытки + объяснение служебных событий.
+
+    Принимает и число (старые вызовы), и словарь `incidents_breakdown`.
+    Пример: «Вмешательств контроля моделей за 7 дней: 22 карточки, попыток: 354
+    (исправлено до запуска: 20, удержано после чужой модели: 288, …). Ещё 45 —
+    собственная работа сторожа: назначена модель: 45».
+    """
+    if not isinstance(count, dict):
+        return ("Вмешательств контроля моделей за 7 дней: %d" % int(count or 0))
+    data = count
+    honest = int(data.get("count") or 0)
+    attempts = int(data.get("attempts") or 0)
+    by_kind = data.get("by_kind") or {}
+    text = "Вмешательств контроля моделей за 7 дней: %d %s" % (
+        honest, models_ru(honest, "карточка", "карточки", "карточек"))
+    if attempts:
+        text += ", попыток: %d" % attempts
+    parts = []
+    for kind in INCIDENT_KINDS:
+        number = int(by_kind.get(kind) or 0)
+        if number:
+            parts.append("%s: %d" % (INCIDENT_LABELS.get(kind, kind), number))
+    if parts:
+        text += " (" + ", ".join(parts) + ")"
+    service = int(data.get("service") or 0)
+    if service > 0:
+        service_parts = []
+        for kind, label in INCIDENT_LABELS.items():
+            if kind in INCIDENT_KINDS:
+                continue
+            number = int(by_kind.get(kind) or 0)
+            if number:
+                service_parts.append("%s: %d" % (label, number))
+        text += ". Ещё %d — собственная работа сторожа" % service
+        if service_parts:
+            text += ": " + ", ".join(service_parts)
+    return text
 
 
 def counters(cfg, room_id, *, now=None, window: int = 86400) -> dict:
@@ -913,7 +1120,7 @@ def tick(cfg, room, *, now=None, log=None, limit: int = 80) -> dict:
     room = room if isinstance(room, dict) else {}
     out = {"room": str(room.get("id") or ""), "mode": mode_of(room), "checked": 0,
            "fixed": [], "stopped": [], "warned": [], "unknown": 0, "skipped": 0,
-           "errors": [], "skipped_reason": ""}
+           "stop_failed": [], "errors": [], "skipped_reason": ""}
     room_id = out["room"]
     if not room_id or room.get("archived"):
         out["skipped_reason"] = "no_room"
@@ -1070,6 +1277,11 @@ def tick(cfg, room, *, now=None, log=None, limit: int = 80) -> dict:
                                profile=profile, expected=expected, actual=got, gmode=gmode, con=con)
                 if parked:
                     out["stopped"].append(cid)
+                elif (read_state(cfg, room_id).get("stop_failed") or {}).get(cid):
+                    # карточка НЕ остановлена: это не «пропущено», а настоящий случай,
+                    # который человек должен увидеть (health/«Проверки»/деталь)
+                    out["stop_failed"].append(cid)
+                    out["errors"].append("не удалось остановить %s" % cid)
                 else:
                     # карточку уже завершили/увели из работы — парковка отменена (A3 W32)
                     out["skipped"] += 1
@@ -1132,6 +1344,99 @@ def _status_now(con, cid: str) -> str:
             return ""
 
 
+def _stop_failed_text(cid, profile, expected, actual, status, error, attempts) -> str:
+    """Человеческая строка «не удалось остановить» — без слова «остановлено»."""
+    exp = short(expected.get("provider"), expected.get("model"))
+    got = short(actual.get("provider"), actual.get("model")) or "неизвестная модель"
+    where = ("карточка снова в очереди (%s)" % status) if status else "статус карточки неизвестен"
+    text = ("НЕ УДАЛОСЬ остановить карточку %s (%s): она идёт на %s вместо %s, %s"
+            % (cid, profile or "—", got, exp or "выбранной модели", where))
+    if error:
+        text += "; ошибка: %s" % error
+    if attempts > 1:
+        text += "; попыток: %d" % attempts
+    return _one_line(text)[:400]
+
+
+def _set_stop_failed(cfg, room_id, cid, *, profile, root_id, expected, actual, status,
+                     error, attempts, logged_at=None, now=None) -> dict:
+    stamp = int(now or time.time())
+    entry = {"at": stamp, "since": 0, "attempts": int(attempts or 1),
+             "status": str(status or ""), "error": _one_line(error)[:200],
+             "profile": str(profile or ""), "root_id": str(root_id or ""),
+             "expected": {"provider": str((expected or {}).get("provider") or ""),
+                          "model": str((expected or {}).get("model") or "")},
+             "actual": {"provider": str((actual or {}).get("provider") or ""),
+                        "model": str((actual or {}).get("model") or "")},
+             "logged_at": int(logged_at or stamp),
+             "text": _stop_failed_text(cid, profile, expected or {}, actual or {},
+                                       status, error, attempts)}
+
+    def change(data):
+        prev = (data.get("stop_failed") or {}).get(str(cid)) or {}
+        entry["since"] = int((prev or {}).get("since") or stamp)
+        data.setdefault("stop_failed", {})[str(cid)] = entry
+
+    _mutate(cfg, room_id, change)
+    return entry
+
+
+def _clear_stop_failed(cfg, room_id, cid) -> None:
+    def change(data):
+        (data.get("stop_failed") or {}).pop(str(cid), None)
+
+    _mutate(cfg, room_id, change)
+
+
+def stop_failures(cfg, room_id, *, now=None, days: float = 7) -> list:
+    """Карточки, которые сторож пытался остановить и не смог — для health/«Проверок»."""
+    since = int(now or time.time()) - int(days * 86400)
+    out = []
+    try:
+        items = read_state(cfg, room_id).get("stop_failed") or {}
+    except Exception:                        # noqa: BLE001 - состояние вторично
+        return out
+    for cid, entry in items.items():
+        if not isinstance(entry, dict):
+            continue
+        if int(entry.get("at") or 0) < since:
+            continue
+        out.append({"card_id": str(cid), "at": int(entry.get("at") or 0),
+                    "since": int(entry.get("since") or 0),
+                    "attempts": int(entry.get("attempts") or 0),
+                    "status": str(entry.get("status") or ""),
+                    "error": str(entry.get("error") or ""),
+                    "profile": str(entry.get("profile") or ""),
+                    "root_id": str(entry.get("root_id") or ""),
+                    "text": str(entry.get("text") or "")})
+    out.sort(key=lambda i: -int(i.get("at") or 0))
+    return out
+
+
+def stop_failed_summary(cfg, rooms=None, *, now=None) -> dict:
+    """Сводка «не удалось остановить» по комнатам: сколько карточек и попыток."""
+    cards: list = []
+    for room in rooms or []:
+        if not isinstance(room, dict) or not room.get("id"):
+            continue
+        try:
+            items = stop_failures(cfg, str(room.get("id")), now=now)
+        except Exception:                    # noqa: BLE001 - одна комната не валит сводку
+            continue
+        for item in items:
+            item["room"] = str(room.get("id"))
+            cards.append(item)
+    count = len(cards)
+    attempts = sum(int(c.get("attempts") or 0) for c in cards)
+    if not count:
+        text = "Неудачных остановок нет"
+    else:
+        text = ("Не удалось остановить: %d %s, попыток: %d — карточки могут работать "
+                "на чужой модели" % (count, models_ru(count, "карточка", "карточки", "карточек"),
+                                     attempts))
+    return {"count": count, "attempts": attempts, "cards": cards[:20], "text": text}
+
+
 def _park(cfg, room, card, *, room_id, root_id, profile, expected, actual, gmode,
           con=None) -> bool:
     """После 2 перезапусков: остановить, поставить на паузу, спросить человека.
@@ -1139,10 +1444,15 @@ def _park(cfg, room, card, *, room_id, root_id, profile, expected, actual, gmode
     Остановка и пауза — одно действие (`card_stop`, W23-AT1): карточка ни на миг не остаётся
     в очереди. Дальше карточку ведёт человек (`card_model` / `card_resume`).
 
-    Возвращает True, если карточка действительно запаркована. ПЕРЕД парковкой статус
-    перечитывается из доски: пока тик разбирал комнату, карточку могли довести до
-    ``done``/``archived`` или увести из работы — такую не паркуем (иначе завершённая
-    задача встаёт «на паузу» и человек видит ложное «ждёт решения»).
+    W34-F1 (Д83, P0): результат остановки ПРОВЕРЯЕТСЯ. Раньше исключение глушилось и
+    `mark_stopped` писалось всегда — карточка `t_cf08e0ca` из `review` не удерживалась,
+    каждую минуту поднималась снова и 288 раз попадала в «parked», а человек видел
+    «остановлено». Теперь:
+      * удержали (`blocked`/`todo`) — только тогда `mark_stopped` и `parked`;
+      * не удержали — НЕ «остановлено», а `stop_failed` (health/«Проверки»/деталь),
+        повтор не чаще `STOP_RETRY_S`, новая строка в журнал не чаще `STOP_LOG_S`.
+
+    Возвращает True, только если карточка действительно остановлена и удержана.
     """
     cid = str(card.get("id") or "")
     now_status = _status_now(con, cid)
@@ -1150,26 +1460,62 @@ def _park(cfg, room, card, *, room_id, root_id, profile, expected, actual, gmode
         return False
     if now_status and now_status not in PENDING_STATUSES and now_status not in RUNNING_STATUSES:
         return False
+    stamp = int(time.time())
+    state = read_state(cfg, room_id)
+    failed = (state.get("stop_failed") or {}).get(cid) or {}
+    if failed and stamp - int(failed.get("at") or 0) < STOP_RETRY_S:
+        return False                         # уже пробовали недавно — не долбим каждую секунду
     board = str((room or {}).get("board") or getattr(cfg, "board", "") or "team")
+    res: dict = {}
+    error = ""
     try:
         # Остановка и пауза — ОДНО действие (W23-AT1): воркер завершается и карточка сразу
         # удерживается, поэтому диспетчер не подхватывает её между `reclaim` и `block`.
-        _ew().card_stop(cfg, board, cid, reason="модель не совпадает, нужно решение",
-                        kind="needs_input")
-    except Exception:                        # noqa: BLE001 - пауза не встала: человек увидит текст
-        pass
+        res = _ew().card_stop(cfg, board, cid, reason="модель не совпадает, нужно решение",
+                              kind="needs_input") or {}
+    except Exception as exc:                 # noqa: BLE001 - пауза не встала: человек увидит
+        error = str(exc)[:200]
+        res = {}
+    status = _status_now(con, cid) or str(res.get("status") or "")
+    held = bool(res.get("held")) or status in ("blocked", "todo")
+    if not held:
+        if status in LOCKED_STATUSES:
+            return False                     # карточку уже завершили — это не наша неудача
+        attempts = int(failed.get("attempts") or 0) + 1
+        logged_at = int(failed.get("logged_at") or 0)
+        first = not failed
+        entry = _set_stop_failed(cfg, room_id, cid, profile=profile, root_id=root_id,
+                                 expected=expected, actual=actual, status=status,
+                                 error=error or str(res.get("detail") or ""),
+                                 attempts=attempts, logged_at=logged_at, now=stamp)
+        if first or stamp - logged_at >= STOP_LOG_S:
+            text = entry["text"]
+            record(cfg, room_id, "stop_failed", card_id=cid, root_id=root_id, profile=profile,
+                   expected=expected, actual=actual, cost_usd=(actual or {}).get("cost_usd"),
+                   text=text)
+            incident(cfg, room_id, "stop_failed", card_id=cid, profile=profile, root_id=root_id,
+                     path="tick", con=con, expected=expected, actual=actual, text=text)
+            _set_stop_failed(cfg, room_id, cid, profile=profile, root_id=root_id,
+                             expected=expected, actual=actual, status=status,
+                             error=error or str(res.get("detail") or ""), attempts=attempts,
+                             logged_at=stamp, now=stamp)
+            if first:                        # в ветку — один раз, без спама
+                _note(cfg, room, root_id or cid,
+                      "%s Повторю остановку через %d мин; если не выйдет — увидите в "
+                      "«Проверках системы»." % (text, max(1, STOP_RETRY_S // 60)))
+        return False
+    # Удержали: только теперь это действительно «остановлено».
+    _clear_stop_failed(cfg, room_id, cid)
     mark_stopped(cfg, room_id, cid, by="guard", reason="модель не совпадает")
-
-    def _remember(data):
-        data.setdefault("park_once", {})[cid] = {"at": int(time.time()), "reason": "tick"}
     try:
-        _mutate(cfg, room_id, _remember)
+        _mutate(cfg, room_id, lambda data: data.setdefault("park_once", {}).__setitem__(
+            cid, {"at": int(time.time()), "reason": "tick"}))
     except Exception:                        # noqa: BLE001 - память вторична
         pass
     text = ("Карточка %s (%s) идёт на %s вместо ожидаемой %s. Перезапускала %d раза — "
-            "нужно решение" % (cid, profile, short(actual.get("provider"), actual.get("model")),
-                               short(expected.get("provider"), expected.get("model")),
-                               GUARD_MAX_RESTARTS))
+            "остановлена, нужно решение"
+            % (cid, profile, short(actual.get("provider"), actual.get("model")),
+               short(expected.get("provider"), expected.get("model")), GUARD_MAX_RESTARTS))
     record(cfg, room_id, "stopped", card_id=cid, root_id=root_id, profile=profile,
            expected=expected, actual=actual, cost_usd=actual.get("cost_usd"), text=text)
     incident(cfg, room_id, "parked", card_id=cid, profile=profile, root_id=root_id,
@@ -1211,8 +1557,11 @@ def _park(cfg, room, card, *, room_id, root_id, profile, expected, actual, gmode
 
 #: свой цикл «модель до старта» (секунды): быстрее общего сторожа (3 с), чем и закрываем гонку
 PREFLIGHT_TICK = 1.0
-#: карточки этого статуса ещё не у воркера — здесь ставим модель с запасом
-PREFLIGHT_SCAN_STATUSES = ("triage", "todo", "ready", "blocked", "queued", "scheduled")
+#: карточки этого статуса ещё не у воркера — здесь ставим модель с запасом.
+#: `review` обязателен (W34-F1): после раунда проверки движок возвращает карточку
+#: проверяющему и НЕ меняет `model_override` — именно так `t_cf08e0ca` осталась с
+#: моделью юриста (`deepseek`) и пять часов стартовала на ней.
+PREFLIGHT_SCAN_STATUSES = ("triage", "todo", "ready", "blocked", "queued", "scheduled", "review")
 #: сколько карточек комнаты смотрим за один проход (одно чтение доски)
 PREFLIGHT_LIMIT = 300
 #: сколько карточек обновляем одним вызовом моста
@@ -1465,27 +1814,52 @@ def close_attempt(cfg, room_id, card_id, session_id, *, profile="", model="", pr
 
 
 def _claimed_wrong(cfg, con, room, room_id, board: str, card: dict, want: dict,
-                   out: dict) -> None:
-    """Карточка уже взята на чужой модели: остановить ОДИН раз и закрыть попытку."""
+                   out: dict, *, prior: int = 0) -> bool:
+    """Карточка уже взята на чужой модели: остановить и закрыть попытку.
+
+    W34-F1: остановка разрешена на КАЖДУЮ новую попытку (не «один раз за жизнь»):
+    раньше запись `reclaimed` навсегда закрывала карточку, и после первого снятия
+    `t_cf08e0ca` ещё 953 раза стартовала на `deepseek` — сторож её больше не трогал.
+    Ограничение — `RECLAIM_MAX` попыток на карточку в окне; каждая новая попытка
+    (новый run) снова проверяется.
+    """
     cid = str((card or {}).get("id") or "")
     profile = str((card or {}).get("assignee") or "")
     if not cid or not want.get("model"):
-        return
+        return False
+    if prior >= RECLAIM_MAX:
+        return False
     got = _actual_of(cfg, con, card)
     if not got.get("model"):
-        return                               # воркер ещё не записал сессию: мерить нечего
+        return False                         # воркер ещё не записал сессию: мерить нечего
     if same_model(want, got) or same_name(want, got):
-        return
+        return False
     try:
         res = _ew().card_restart_on_model(cfg, board, cid, model=want.get("model"),
                                           provider=str(want.get("provider") or ""),
                                           reason="контроль моделей: карточка взята на чужой модели")
     except Exception as exc:                 # noqa: BLE001 - одна карточка не рушит проход
         out["errors"].append("остановка %s: %s" % (cid, str(exc)[:120]))
-        return
+        return False
     if not res.get("ok"):
         out["errors"].append("не удалось остановить %s" % cid)
-        return
+        status = _status_now(con, cid)
+        _set_stop_failed(cfg, room_id, cid, profile=profile,
+                         root_id=str((card or {}).get("root_id") or ""),
+                         expected=want, actual=got, status=status,
+                         error=str(res.get("detail") or "движок не удержал карточку"),
+                         attempts=prior + 1)
+        if not prior:
+            text = _stop_failed_text(cid, profile, want, got, status,
+                                     str(res.get("detail") or ""), prior + 1)
+            record(cfg, room_id, "stop_failed", card_id=cid,
+                   root_id=str((card or {}).get("root_id") or ""), profile=profile,
+                   expected=want, actual=got, text=text)
+            incident(cfg, room_id, "stop_failed", card_id=cid, profile=profile,
+                     root_id=str((card or {}).get("root_id") or ""), path="preflight",
+                     con=con, expected=want, actual=got, text=text)
+            _note(cfg, room, cid, text)
+        return False
     out["reclaimed"].append(cid)
     actual_label = short(got.get("provider"), got.get("model"))
     expected_label = short(want.get("provider"), want.get("model"))
@@ -1494,16 +1868,17 @@ def _claimed_wrong(cfg, con, room, room_id, board: str, card: dict, want: dict,
                   cost_usd=got.get("cost_usd"))
     record(cfg, room_id, "stopped", card_id=cid, root_id=str((card or {}).get("root_id") or ""),
            profile=profile, expected=want, actual=got, cost_usd=got.get("cost_usd"),
-           text="Карточку взяли на %s вместо %s — остановлено один раз, попытка закрыта "
+           text="Карточку взяли на %s вместо %s — остановлено, попытка закрыта "
                 "(guard_reclaimed)" % (actual_label or "модель профиля", expected_label))
     incident(cfg, room_id, "reclaimed", card_id=cid, profile=profile,
              root_id=str((card or {}).get("root_id") or ""), path="preflight", con=con,
              expected=want, actual=got,
-             text="Карточку взяли на %s вместо %s — остановлено один раз"
+             text="Карточку взяли на %s вместо %s — остановлено"
                   % (actual_label or "модель профиля", expected_label))
     _note(cfg, room, cid, "Попытка остановлена контролем моделей: работа пошла на %s вместо %s. "
                           "Дальше карточка пойдёт на выбранной в комнате модели."
           % (actual_label or "модели профиля", expected_label))
+    return True
 
 
 def preflight(cfg, room, *, now=None, limit: int = PREFLIGHT_LIMIT) -> dict:
@@ -1520,8 +1895,8 @@ def preflight(cfg, room, *, now=None, limit: int = PREFLIGHT_LIMIT) -> dict:
     room = room if isinstance(room, dict) else {}
     room_id = str(room.get("id") or "")
     out = {"room": room_id, "at": int(now or time.time()), "checked": 0, "delta": 0,
-           "pinned": [], "reclaimed": [], "held": [], "released": [], "errors": [],
-           "warnings": [], "skipped_reason": ""}
+           "pinned": [], "reclaimed": [], "held": [], "released": [], "stop_failed": [],
+           "errors": [], "warnings": [], "skipped_reason": ""}
     if not room_id or room.get("archived"):
         out["skipped_reason"] = "no_room"
         return out
@@ -1587,7 +1962,19 @@ def preflight(cfg, room, *, now=None, limit: int = PREFLIGHT_LIMIT) -> dict:
             wants[cid] = want
             pinned = bool(card.get("model") or card.get("provider"))
             if not want.get("model") and not pinned:
-                continue                     # комната не выбирала и пина нет — нечего делать
+                # W34-F1: модель не определена ни комнатой, ни карточкой. Не молчим:
+                # пишем человеку в ветку/журнал (раз в сутки) и называем в health.
+                try:
+                    exp = expected_model(cfg, room, profile, card_id=cid)
+                except Exception:            # noqa: BLE001 - конфиг не читается
+                    exp = {}
+                if not exp.get("model"):
+                    out["warnings"].append("%s: модель не определена — запуск без модели" % cid)
+                    _unknown_once(cfg, room_id, cid, profile=profile, expected=exp,
+                                  text=("Карточка %s (%s) не запускается: модель не определена "
+                                        "ни в комнате, ни в профиле. Выберите модель в комнате."
+                                        % (cid, profile)))
+                continue                 # комната не выбирала и пина нет — нечего делать
             # Пустой реестр комнаты целиком (рассинхрон/свежая копия) отсечён выше
             # (`no_agent_models`): именно он 21.11 снёс пины. Остаток — устаревший пин
             # участника, которому комната модель не выбрала, снимается как и раньше.
@@ -1696,6 +2083,14 @@ def preflight(cfg, room, *, now=None, limit: int = PREFLIGHT_LIMIT) -> dict:
                              con=con, expected=wants.get(cid) or {},
                              actual={"provider": card.get("provider"), "model": card.get("model")},
                              text="Карточка удержана: модель не встала, диспетчеру не отдаём")
+                    # W34-A1 п.3: причина видна человеку в ветке задачи, а не только в
+                    # состоянии доски: карточка НЕ запускается, пока модель не встанет.
+                    _note(cfg, room, cid,
+                          "Карточка не запущена: не удалось записать модель комнаты (%s). "
+                          "Диспетчеру не отдаю, пока модель не встанет; причина паузы — «%s»."
+                          % (short((wants.get(cid) or {}).get("provider"),
+                                   (wants.get(cid) or {}).get("model")) or "не задана",
+                             PARK_REASON))
         # Паузы снимаются ТОЛЬКО свои (W29-I1): карточка в НАШИХ `holds` с точной причиной
         # `PARK_REASON` — или пауза, у которой последнее событие `blocked` несёт ТУ ЖЕ причину
         # дословно (пауза до W29). Пауза человека и других механизмов не трогается никогда.
@@ -1731,16 +2126,25 @@ def preflight(cfg, room, *, now=None, limit: int = PREFLIGHT_LIMIT) -> dict:
                          text=("Пауза снята сама: модель верна" if ok else
                                "Пауза снята по потолку %d с: модель так и не встала"
                                % HOLD_MAX_S))
-        # Взятые на чужой модели — остановить один раз (п.4)
+        # Взятые на чужой модели — остановить (каждую новую попытку, W34-F1).
+        reclaimed_state = state.get("reclaimed") or {}
+        failed_state = state.get("stop_failed") or {}
         for cid, card in cards.items():
-            if str(card.get("status") or "") != "running":
+            if str(card.get("status") or "") not in ("running", "review"):
                 continue
-            if (state.get("reclaimed") or {}).get(cid):
+            fail = failed_state.get(cid) or {}
+            if fail and int(stamp) - int(fail.get("at") or 0) < STOP_RETRY_S:
+                continue                     # недавно не удалось — не долбим каждую секунду
+            entry = reclaimed_state.get(cid) or {}
+            prior = int((entry or {}).get("count") or 0)
+            if prior >= RECLAIM_MAX:
                 continue
             want = wants.get(cid) or _want_with(user, room, str(card.get("assignee") or ""), cid)
-            _claimed_wrong(cfg, con, room, room_id, board, card, want, out)
-            if cid in out["reclaimed"]:
-                changes["reclaimed"][cid] = {"at": stamp, "count": 1}
+            done = _claimed_wrong(cfg, con, room, room_id, board, card, want, out, prior=prior)
+            if done:
+                changes["reclaimed"][cid] = {"at": stamp, "count": prior + 1}
+            elif cid in (read_state(cfg, room_id).get("stop_failed") or {}):
+                out["stop_failed"].append(cid)
         changes["cursor"] = cursor
         if out["pinned"]:
             record(cfg, room_id, "pinned", card_id=", ".join(out["pinned"][:5]),
@@ -1844,93 +2248,73 @@ def _session_spend(cfg, profile, session_id) -> dict:
 
 
 def wrong_model_spend(cfg, room, root_id=None) -> dict:
-    """«Ушло на не ту модель» по запросу/комнате: вызовы, токены, деньги (`mode=ro`).
+    """«Ушло на не ту модель» по задаче/комнате — ТОЛЬКО через `thread_usage` (K1).
 
-    Считается по факту сессий воркеров (`state.db` профилей) и ожидаемой модели
-    исполнителя. Карточка без сессии в расчёт не идёт (неизвестно — не выдумываем).
-    Это функция-ответ для пакета C2/E и для строки «потрачено на ошибочных запусках».
+    Раньше считался здесь своим сравнением по буквам; в волне 34 один расчёт на все
+    экраны — `server/thread_usage.py`. Главное число — карточки с вердиктом ≠
+    `label_only` (K1: `wrong` + `restart_waste`, настоящие перезапуски не скрываются);
+    `wrong` — отдельно реально чужая модель, `verdicts` — раскладка по сессиям.
     """
     room = room if isinstance(room, dict) else {}
     room_id = str(room.get("id") or "")
-    out = {"room": room_id, "root_id": str(root_id or ""), "cards": [], "checked": 0,
-           "calls": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
-           "cache_write_tokens": 0, "cost_usd": 0.0, "text": ""}
+    out = {"room": room_id, "root_id": str(root_id or ""), "cards": [], "items": [],
+           "count": 0, "checked": 0, "calls": 0, "tokens": 0, "input_tokens": 0,
+           "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
+           "cost_usd": 0.0, "verdicts": {"wrong": 0, "label_only": 0, "restart_waste": 0},
+           "wrong": 0, "restarts": 0, "label_only": 0, "wrong_calls": 0,
+           "text": ""}
     if not room_id or getattr(cfg, "mock", False) or getattr(cfg, "demo", False):
+        out["text"] = wrong_spend_text(out)
         return out
-    board = str(room.get("board") or getattr(cfg, "board", "") or "team")
     try:
-        cards = models.card_map(cfg, room, board=board)
-    except Exception:                        # noqa: BLE001 - доска вторична
-        return out
-    ids = dict(cards)
+        from . import thread_usage as thread
+    except ImportError:                      # pragma: no cover - плоский импорт
+        import thread_usage as thread        # type: ignore
+    ids = None
     if str(root_id or "").strip():
+        ids = [str(root_id)]
         try:
             from .engine_write_guard import tree_ids
-            allowed = {str(i) for i in tree_ids(cfg, board, str(root_id))}
+            ids = [str(i) for i in tree_ids(cfg, str(room.get("board") or ""), str(root_id))]
         except Exception:                    # noqa: BLE001 - дерева нет: только корень
-            allowed = {str(root_id)}
-        ids = {cid: card for cid, card in cards.items() if cid in allowed}
-    con = _connect(cfg, board)
-    if con is None:
-        return out
+            ids = [str(root_id)]
     try:
-        for cid, card in ids.items():
-            profile = str(card.get("assignee") or "")
-            if not profile:
-                continue
-            expected = expected_model(cfg, room, profile, card_id=cid)
-            try:
-                runs = con.execute("SELECT id, profile, metadata FROM task_runs WHERE task_id = ? "
-                                   "ORDER BY id", (cid,)).fetchall()
-            except sqlite3.Error:
-                continue
-            spend = None
-            session = ""
-            use_profile = profile
-            for run in runs:
-                sid = models._session_id(run["metadata"])      # noqa: SLF001 - общий разбор
-                if not sid:
-                    continue
-                got = _session_spend(cfg, str(run["profile"] or profile), sid)
-                if not got.get("model"):
-                    continue
-                use_profile = str(run["profile"] or profile)
-                spend, session = got, sid
-            if not spend:
-                continue
-            out["checked"] += 1
-            if expected.get("model") and same_model(expected, spend):
-                continue
-            if expected.get("model") and same_name(expected, spend):
-                continue                     # та же модель, иной ярлык провайдера
-            calls = int(spend.get("calls") or 0)
-            tokens_in = int(spend.get("input_tokens") or 0)
-            tokens_out = int(spend.get("output_tokens") or 0)
-            cost = spend.get("cost_usd")
-            out["cards"].append({"card_id": cid, "profile": use_profile, "session_id": session,
-                                 "model": spend.get("model") or "", "provider": spend.get("provider") or "",
-                                 "expected": {"provider": expected.get("provider") or "",
-                                              "model": expected.get("model") or ""},
-                                 "calls": calls, "input_tokens": tokens_in,
-                                 "output_tokens": tokens_out, "cost_usd": cost})
-            out["calls"] += calls
-            out["input_tokens"] += tokens_in
-            out["output_tokens"] += tokens_out
-            out["cache_read_tokens"] += int(spend.get("cache_read_tokens") or 0)
-            out["cache_write_tokens"] += int(spend.get("cache_write_tokens") or 0)
-            if cost:
-                out["cost_usd"] += float(cost)
-    finally:
-        con.close()
-    out["cost_usd"] = round(out["cost_usd"], 2)
-    out["text"] = wrong_spend_text(out)
+        data = thread.summarize(cfg, room, ids or thread.all_cards(cfg, room), fresh=True)
+    except Exception:                        # noqa: BLE001 - счётчик не валит страницу
+        out["text"] = wrong_spend_text(out)
+        return out
+    wrong = data.get("wrong_model") or {}
+    items = list(wrong.get("items") or [])
+    for item in items:
+        out["verdicts"][str(item.get("verdict") or "wrong")] = \
+            int(out["verdicts"].get(str(item.get("verdict") or "wrong")) or 0) + 1
+    # K1: главное число — карточки с вердиктом ≠ label_only (перезапуски видны),
+    # `wrong` — отдельно реально чужая модель.
+    counted = [i for i in items if i.get("verdict") != "label_only"]
+    only = [i for i in counted if i.get("verdict") == "wrong"]
+    out["items"] = items
+    out["cards"] = counted
+    out["count"] = int(wrong.get("count") or 0)
+    out["tokens"] = int(wrong.get("tokens") or 0)
+    out["cost_usd"] = round(float(wrong.get("cost_usd") or 0), 2)
+    out["wrong"] = int(wrong.get("wrong") if wrong.get("wrong") is not None
+                       else len({i.get("card_id") for i in only}))
+    out["restarts"] = int(wrong.get("restarts") or 0)
+    out["label_only"] = int(wrong.get("label_only") or 0)
+    for name in ("calls", "input_tokens", "output_tokens", "cache_read_tokens",
+                 "cache_write_tokens"):
+        out[name] = sum(int(i.get(name) or 0) for i in counted)
+    out["wrong_calls"] = sum(int(i.get("calls") or 0) for i in only)
+    out["checked"] = int((data.get("usage") or {}).get("by_card") and
+                         len((data.get("usage") or {}).get("by_card") or []) or 0)
+    out["text"] = wrong_spend_text(out)      # старая подпись функции сохранена
     return out
 
 
 def wrong_spend_text(data) -> str:
     """Готовая строка «потрачено на ошибочных запусках» (для интерфейса и отчёта)."""
     data = data if isinstance(data, dict) else {}
-    cards = int(len(data.get("cards") or []))
+    cards = int(data.get("count") or 0) or len(data.get("cards") or [])
     if not cards:
         return "Ошибочных запусков не было"
     tokens = int(data.get("input_tokens") or 0) + int(data.get("output_tokens") or 0)
@@ -1939,6 +2323,9 @@ def wrong_spend_text(data) -> str:
                         models_ru(int(data.get("calls") or 0), "вызов", "вызова", "вызовов")),
              "%s %s" % ("{:,.0f}".format(tokens).replace(",", " "),
                         models_ru(tokens, "токен", "токена", "токенов"))]
+    restarts = int(data.get("restarts") or 0)
+    if restarts:
+        parts.append("повторных запусков: %d" % restarts)
     text = "Потрачено на ошибочных запусках: " + ", ".join(parts)
     if float(data.get("cost_usd") or 0) > 0:
         text += ", ≈ $%.2f" % float(data.get("cost_usd") or 0)
@@ -2114,6 +2501,23 @@ def attach(detail, room, cfg) -> None:
         items = []
     detail["model_guard"] = items
     stopped_nodes(detail, room, cfg)         # W23-ST: `stopped` у карточки в дереве
+    # W34-F1: «не удалось остановить» — отдельное поле, НЕ `stopped`. Человек видит
+    # в детали, что карточка не остановлена и может работать на чужой модели.
+    try:
+        failed = stop_failures(cfg, room_id)
+    except Exception:                        # noqa: BLE001 - деталь важнее
+        failed = []
+    if failed:
+        by_id = {str(item.get("card_id") or ""): item for item in failed}
+        detail["model_guard_stop_failed"] = failed
+        for node in detail.get("tree") or []:
+            if not isinstance(node, dict):
+                continue
+            item = by_id.get(str(node.get("id") or ""))
+            if item:
+                node["model_guard_stop_failed"] = {
+                    "at": int(item.get("at") or 0), "attempts": int(item.get("attempts") or 0),
+                    "status": str(item.get("status") or ""), "text": str(item.get("text") or "")}
 
 
 def diag_item(cfg, room=None, *, rooms=None) -> dict:
@@ -2147,9 +2551,58 @@ def diag_item(cfg, room=None, *, rooms=None) -> dict:
                            "saved_usd_est": 0}, mode)
     item = _item(status, value, problems)
     # W29-P1 п.6: цель сторожа — 0 вмешательств; счётчик за неделю рядом со строкой.
-    item["details"] = ([incidents_text(interventions)]
-                       + list(item.get("details") or []))[:5]
-    item["incidents_7d"] = interventions
+    # W34-A1 (доводчик): подпись объясняет состав (354 → 21), а не одна голая цифра.
+    try:
+        incidents = incidents_breakdown(cfg, targets)
+    except Exception:                        # noqa: BLE001 - раскладка вторична
+        incidents = {"count": interventions, "total": interventions, "service": 0,
+                     "by_kind": {}, "text": incidents_text(interventions)}
+    item["incidents_7d"] = int(incidents.get("count") or 0)
+    item["incidents_total"] = int(incidents.get("total") or 0)
+    item["incidents_by_kind"] = dict(incidents.get("by_kind") or {})
+    # «Не на ту модель» — ТА ЖЕ цифра, что health и деталь задачи (снимок thread_usage).
+    wrong_line = None
+    try:
+        from . import thread_usage as thread
+    except ImportError:                      # pragma: no cover - плоский импорт
+        import thread_usage as thread        # type: ignore
+    try:
+        wrong = thread.health_state(cfg, targets, wait=0.5)
+        item["wrong_model"] = {"count": int(wrong.get("count") or 0),
+                               "tokens": int(wrong.get("tokens") or 0),
+                               "wrong": int(wrong.get("wrong") or 0),
+                               "restarts": int(wrong.get("restarts") or 0),
+                               "pending": bool(wrong.get("pending")),
+                               "text": str(wrong.get("text") or "")}
+        wrong_line = str(wrong.get("text") or "")
+        restarts = int(wrong.get("restarts") or 0)
+        if restarts:
+            wrong_line += " · повторных запусков: %d — токены ушли дважды" % restarts
+    except Exception:                        # noqa: BLE001 - строка вторична
+        item.setdefault("wrong_model", {"count": 0, "tokens": 0, "wrong": 0,
+                                        "restarts": 0, "pending": True, "text": ""})
+    # W34-F1: «не удалось остановить» — отдельное состояние, не «остановлено».
+    # Сюда попадают карточки, которые сторож пытался снять с чужой модели, но движок
+    # вернул их в очередь (например, из `review`). Человек должен видеть их в «Проверках».
+    try:
+        failed = stop_failed_summary(cfg, targets)
+    except Exception:                        # noqa: BLE001 - сводка вторична
+        failed = {"count": 0, "attempts": 0, "cards": [], "text": ""}
+    item["stop_failed"] = {"count": int(failed.get("count") or 0),
+                           "attempts": int(failed.get("attempts") or 0),
+                           "text": str(failed.get("text") or "")}
+    if int(failed.get("count") or 0):
+        status = "fail"
+        item["status"] = status
+        item["hint"] = ("Карточки, которые не удалось остановить, могут работать на чужой "
+                        "модели. Откройте задачу, проверьте карточку и остановите её вручную "
+                        "или смените модель.")
+    details = [str(failed.get("text") or "") if int(failed.get("count") or 0) else "",
+               str(incidents.get("text") or "")]
+    if wrong_line:
+        details.append(wrong_line)
+    details += list(item.get("details") or [])
+    item["details"] = [line for line in details if line][:5]
     return item
 
 
@@ -2269,17 +2722,46 @@ def card_stop(cfg, room, board: str, task_id: str, *, note: str = "") -> dict:
                              {"task_id": task_id}) from exc
         error = str(exc)[:200]
     stopped = bool(res.get("terminated")) or status == "running"
-    paused = bool(res.get("ok"))
-    mark_stopped(cfg, room.get("id"), task_id, by="user", reason=note or "остановлено пользователем",
-                 model=str(actual.get("model") or card.get("model_override") or ""),
-                 provider=str(actual.get("provider") or card.get("provider_override") or ""),
-                 cost_usd=actual.get("cost_usd"))
-    record(cfg, room.get("id"), "stopped_by_user", card_id=task_id, root_id=card.get("root_id"),
-           profile=str(card.get("assignee") or ""),
-           expected=expected_model(cfg, room, card.get("assignee"), card_id=task_id),
-           actual={"provider": card.get("provider_override"), "model": card.get("model_override")},
-           text="Карточка %s (%s) остановлена вами" % (task_id, card.get("assignee") or "—"),
-           actor="mikhail")
+    # W34-F1: «пауза» — только реально удержанная карточка. `ok` у движка значит
+    # «работу снял», а не «удержал»: из `review` карточка возвращается в очередь.
+    paused = bool(res.get("held")) or str(res.get("status") or "") in ("blocked", "todo")
+    if paused:
+        mark_stopped(cfg, room.get("id"), task_id, by="user",
+                     reason=note or "остановлено пользователем",
+                     model=str(actual.get("model") or card.get("model_override") or ""),
+                     provider=str(actual.get("provider") or card.get("provider_override") or ""),
+                     cost_usd=actual.get("cost_usd"))
+        record(cfg, room.get("id"), "stopped_by_user", card_id=task_id,
+               root_id=card.get("root_id"), profile=str(card.get("assignee") or ""),
+               expected=expected_model(cfg, room, card.get("assignee"), card_id=task_id),
+               actual={"provider": card.get("provider_override"),
+                       "model": card.get("model_override")},
+               text="Карточка %s (%s) остановлена вами" % (task_id, card.get("assignee") or "—"),
+               actor="mikhail")
+    elif error or status not in LOCKED_STATUSES:
+        # НЕ «остановлено»: карточка снова в работе/очереди. Человек увидит правду.
+        text = _stop_failed_text(task_id, str(card.get("assignee") or ""),
+                                 expected_model(cfg, room, card.get("assignee"), card_id=task_id),
+                                 {"provider": card.get("provider_override"),
+                                  "model": card.get("model_override")},
+                                 str(res.get("status") or ""), error, 1)
+        _set_stop_failed(cfg, room.get("id"), task_id,
+                         profile=str(card.get("assignee") or ""),
+                         root_id=str(card.get("root_id") or ""),
+                         expected=expected_model(cfg, room, card.get("assignee"), card_id=task_id),
+                         actual={"provider": card.get("provider_override"),
+                                 "model": card.get("model_override")},
+                         status=str(res.get("status") or ""), error=error, attempts=1)
+        record(cfg, room.get("id"), "stop_failed", card_id=task_id,
+               root_id=card.get("root_id"), profile=str(card.get("assignee") or ""),
+               text=text, actor="mikhail")
+        incident(cfg, room.get("id"), "stop_failed", card_id=task_id,
+                 profile=str(card.get("assignee") or ""),
+                 root_id=str(card.get("root_id") or ""), path="card_stop",
+                 expected=expected_model(cfg, room, card.get("assignee"), card_id=task_id),
+                 actual={"provider": card.get("provider_override"),
+                         "model": card.get("model_override")},
+                 text=text)
     if paused:
         message = ("Карточка остановлена. Работа и папка сохранены — «Продолжить» вернёт её "
                    "в очередь")
@@ -2471,7 +2953,8 @@ __all__ = ["MODES", "DEFAULT_MODE", "MODE_LABELS", "MODE_HINTS", "GUARD_TICK", "
            "HOLD_MAX_S", "EFFORT_RETRY_S", "INCIDENT_WINDOW", "PARK_REASON",
            "preflight", "close_attempt", "wrong_model_spend", "wrong_spend_text",
            "room_model_table", "incident", "incidents", "incidents_count", "incidents_count_all",
-           "incidents_text",
+           "incidents_text", "incidents_by_kind", "incidents_breakdown",
+           "stop_failures", "stop_failed_summary", "INCIDENT_KINDS",
            "GUARD_MAX_RESTARTS", "PENDING_STATUSES", "RUNNING_STATUSES", "ALIASES",
            "GuardError", "canon_model", "canon_provider", "same_model", "same_name", "short",
            "normalize_mode", "mode_of", "mode_block", "expected_model", "override_for_card",

@@ -105,6 +105,16 @@ class TaskSpecRoutes:
             else:                             # pragma: no cover - маршрут не наш
                 raise err(400, "Неизвестное действие ТЗ", action=action)
         except spec_mod.SpecError as exc:
+            if str(getattr(exc, "code", "")) == "open_items":
+                # W34-C1 (K3): список открытых пунктов — И в понятном тексте, И полем
+                # верхнего уровня (клиент не обязан лезть в detail).
+                detail = dict(getattr(exc, "detail", {}) or {})
+                return 400, {"error": {"code": "open_items",
+                                       "message": str(getattr(exc, "message", exc)),
+                                       "detail": detail},
+                             "open_items": detail.get("open_items") or [],
+                             "count": int(detail.get("count") or 0)}, \
+                    {"Cache-Control": "no-store"}
             raise _fail(exc) from exc
         payload = {"root_id": rid}
         payload.update(result)

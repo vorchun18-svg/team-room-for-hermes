@@ -52,7 +52,7 @@ class AttachPreviewRoutes:
     def _attach_mod(self):
         return self.mod("attach_preview")
 
-    def _attach_roots(self, room_id: str):
+    def _attach_preview_roots(self, room_id: str):
         """Корни комнаты (папка проекта, зеркало) — как у показа файлов (B-22)."""
         from server import config as config_mod
         room_id = str(room_id or "").strip()
@@ -79,7 +79,7 @@ class AttachPreviewRoutes:
         if not path:
             raise err(400, "Нужен параметр path", field="path")
         room = (query.get("room") or [""])[0].strip()
-        roots = self._attach_roots(room)
+        roots = self._attach_preview_roots(room)
         mod = self._attach_mod()
         try:
             return 200, mod.preview(self.cfg, path, roots=roots, room=room), {}
@@ -96,7 +96,7 @@ class AttachPreviewRoutes:
         if not path:
             raise err(400, "Нужен параметр path", field="path")
         room = (query.get("room") or [""])[0].strip()
-        roots = self._attach_roots(room)
+        roots = self._attach_preview_roots(room)
         mod = self._attach_mod()
         try:
             data, ctype = mod.file_bytes(self.cfg, path, roots=roots)
@@ -119,7 +119,7 @@ class AttachPreviewRoutes:
         if not path:
             raise err(400, "Нужен path к голосовому файлу", field="path")
         room = str(payload.get("room") or "").strip()
-        roots = self._attach_roots(room)
+        roots = self._attach_preview_roots(room)
         mod = self._attach_mod()
         try:
             return 202, mod.start_transcribe(self.cfg, path, roots=roots), {}
@@ -151,7 +151,7 @@ class AttachPreviewRoutes:
         if not path:
             raise err(400, "Нужен path к картинке", field="path")
         room = str(payload.get("room") or "").strip()
-        roots = self._attach_roots(room)
+        roots = self._attach_preview_roots(room)
         mod = self._attach_mod()
         try:
             # Проверка пути — та же, что у предпросмотра (комната/корни/секреты).

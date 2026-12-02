@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -446,12 +447,21 @@ def _merge_reports(cfg, room_id: str, root_id: str, at: int, report: dict | None
     path = _reports_path(cfg, room_id)
     title = report.get("title") or Path(report["path"]).stem
     key = rooms_mod.slugify(title) or root_id
+    # Вид — по файлу: markdown-отчёт пользователя не JSON-состояние (даже если
+    # старый вызывающий код назвал его kind=spec). Читаем как JSON ТОЛЬКО .json,
+    # и обычным json.load — файл отчёта не попадает в проблемы /api/health.
+    suffix = Path(report["path"]).suffix.lower()
+    kind = "html" if suffix in (".html", ".htm") else ("md" if suffix in (".md", ".markdown", ".txt")
+                                                       else ("spec" if suffix == ".json" else "other"))
     blocks = 0
-    if report.get("kind") == "spec":
-        spec = sf.read_json(report["path"], None)
+    if kind == "spec":
+        try:
+            spec = json.loads(Path(report["path"]).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            spec = None
         if isinstance(spec, dict) and isinstance(spec.get("blocks"), list):
             blocks = len(spec["blocks"])
-    item = {"key": key, "title": title, "subtitle": "", "kind": report.get("kind") or "spec",
+    item = {"key": key, "title": title, "subtitle": "", "kind": kind,
             "path": report["path"], "request_id": root_id, "blocks": blocks,
             "created_at": at or _now(), "updated_at": at or _now(),
             "exists": Path(report["path"]).is_file()}

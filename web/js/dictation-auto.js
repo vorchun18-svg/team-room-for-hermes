@@ -29,7 +29,7 @@
  * не получают по смыслу: там выбирают из готового списка — см. isCombobox().
  */
 
-import { createMic } from './dictation.js';
+import { createMic, decorateField } from './dictation.js';
 
 const INPUT_TYPES = new Set(['text', 'search']);
 
@@ -105,12 +105,18 @@ export function noMicPlace(el) {
   ];
   const text = marks.filter(Boolean).join(' ');
   if (text && NO_MIC_NAME.test(text)) return true;
+  // W34-fix (находка доводчика): подпись поля «Ответ на вопрос: Страхование
+  // партии на время перевозки» содержит слово «время», «…12 месяцев с даты
+  // отгрузки» — «даты». Regex ловил слово В ЛЮБОМ месте длинного текста и
+  // выключал микрофон у вопроса, где диктовать как раз нужно. Смотрим только
+  // КОРОТКИЕ служебные подписи (дата/путь/ссылка), а не текст вопроса.
   const hints = [
     el.getAttribute && el.getAttribute('aria-label'),
     el.getAttribute && el.getAttribute('placeholder'),
-  ].filter(Boolean).join(' ');
-  if (!hints) return false;
-  return NO_MIC_TEXT.test(hints) || PATH_LIKE.test(hints.trim());
+  ].filter(Boolean).map((h) => String(h).trim()).filter(Boolean);
+  const shortHints = hints.filter((h) => h.length <= 60);
+  if (!shortHints.length) return false;
+  return shortHints.some((h) => NO_MIC_TEXT.test(h) || PATH_LIKE.test(h));
 }
 
 /** Поле, где микрофон уместен и ещё не стоит. */
@@ -179,14 +185,17 @@ export function actionSibling(el) {
 
 /**
  * Чистое правило размещения — его и проверяют тесты.
+ *
+ * Волна 34 (D1): микрофон больше НЕ выносится отдельной кнопкой перед
+ * действием и не висит absolute поверх поля. Он всегда живёт в нижней панели
+ * СВОЕГО поля (у однострочного — в той же строке справа). Поэтому правило
+ * одно: `field`. Функция оставлена ради совместимости вызовов.
  * @param {Element} el
- * @param {Element|null} action кнопка-действие рядом (или null)
- * @returns {'action'|'field'} action — отдельная кнопка перед действием; field — в обёртке поля
+ * @param {Element|null} action кнопка-действие рядом (не влияет)
+ * @returns {'field'}
  */
 export function placement(el, action) {
-  const tag = tagOf(el);
-  if (tag !== 'textarea' && tag !== 'input') return 'field';
-  return action ? 'action' : 'field';
+  return 'field';
 }
 
 /* ─────────────────────────────────────────────── обёртка вокруг поля */
@@ -240,9 +249,9 @@ function fitLabel(btn, row) {
 /* ─────────────────────────────────────────── поставить кнопку в поле */
 
 /**
- * Поставить кнопку микрофона в поле (data-mic="auto", повторно не ставим).
- * Место — по общему правилу `placement()`: перед кнопкой-действием или
- * в обёртке .mic-field. Никакого absolute у родителя-строки.
+ * Поставить микрофон в поле (data-mic="auto", повторно не ставим).
+ * Волна 34 (D1): поле целиком строит общий компонент — рамка, нижняя панель
+ * с микрофоном, счётчик и состояние (у textarea), панель записи ПОД полем.
  * @param {HTMLInputElement|HTMLTextAreaElement} el
  * @param {object} [opts]
  * @returns {HTMLButtonElement|null}
@@ -250,25 +259,20 @@ function fitLabel(btn, row) {
 export function attachMic(el, opts = {}) {
   if (!eligible(el)) return null;
   el.setAttribute('data-mic', 'auto');
-  const parent = el.parentNode;
-  if (!parent) { el.removeAttribute('data-mic'); return null; }
-
-  const action = actionSibling(el);
-  if (placement(el, action) === 'action') {
-    const btn = createMic(el, Object.assign({
-      label: true, variant: 'secondary', className: 'mic-btn--action',
+  const tag = tagOf(el);
+  try {
+    const ctl = decorateField(el, Object.assign({
+      box: true,
+      micLabel: tag === 'textarea',
+      counter: tag === 'textarea',
+      attach: opts.attach !== false,
     }, opts || {}));
-    parent.insertBefore(btn, action);
-    fitLabel(btn, parent);
-    return btn;
+    return ctl.mic || null;
+  } catch (err) {
+    el.removeAttribute('data-mic');
+    warn('не удалось поставить микрофон', err);
+    return null;
   }
-
-  const holder = wrapField(el);
-  if (!holder) { el.removeAttribute('data-mic'); return null; }
-  const btn = createMic(el, Object.assign({ label: false, className: 'mic-btn--field' }, opts || {}));
-  btn.classList.add(tagOf(el) === 'textarea' ? 'mic-btn--area' : 'mic-btn--input');
-  holder.appendChild(btn);
-  return btn;
 }
 
 /**

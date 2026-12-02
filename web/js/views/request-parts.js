@@ -24,6 +24,7 @@ import {
 import { toast, changed, postAction, button, lock, focusTreeTask } from './rp-shared.js';
 import { renderTree } from './request-parts-tree.js';
 import { createNotices } from './notice-state.js';
+import { getOwnerName } from '../participant-label.js';
 import { firstLine, blockHead, personName } from './request-util.js';
 import { countNoun, FILES_RU } from '../text-ru.js';
 import { createSection, sectionDefaults, artifactsSummaryChips } from './section-collapse.js';
@@ -740,7 +741,7 @@ function timelineItem(row) {
   const ev = row.event;
   const meta = timelineMeta(ev.kind);
   const rawActor = String(ev.actor || '');
-  const who = ev.actor === 'mikhail' ? 'Михаил' : ev.actor === 'system' ? 'Система' : (personName(ev.actor) || '—');
+  const who = ev.actor === 'mikhail' ? getOwnerName() : ev.actor === 'system' ? 'Система' : (personName(ev.actor) || '—');
   const li = h('li', { class: ['rp-event', row.newest ? 'rp-event--newest' : ''] });
   li.appendChild(h('span', { class: 'rp-event__dot', 'aria-hidden': 'true' }, icon(meta.icon, { size: 11 })));
   const body = h('div', { class: 'rp-event__body' },

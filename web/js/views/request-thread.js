@@ -41,15 +41,109 @@ import { ensureCss, avatar } from '../ui.js';
 import { createAttachPicker } from '../attach-picker.js';
 import { countNoun, errorText } from '../text-ru.js';
 import { profileName } from './request-util.js';
+import { getOwnerName, displayOwnerMarks } from '../participant-label.js';
 import { createSection } from './section-collapse.js';
+// W34-G2: поле диалога — ОБЩИЙ компонент поля (K5): рамка, микрофон, счётчик,
+// панель записи под полем, вставка из буфера. Своего textarea-хелпера нет.
+import { equipField } from '../dictation.js';
 
 const CSS_HREF = 'css/view-thread.css';
 export const EMPTY_TEXT = 'Здесь можно уточнить задачу, пока команда работает, или задать вопрос после ответа';
 export const SEND_HINT = 'Сообщение получит руководитель комнаты, он передаст нужным участникам';
 const URGENT_LABEL = 'Срочно: пересмотреть план целиком';
 const SEND_LABEL = 'Отправить руководителю';
+/** С какого числа знаков сообщение считается длинным (волна 34, Д77). */
+export const LONG_TEXT = 600;
 
 const FINAL = new Set(['done', 'failed']);
+
+/* ─────────────────────────────────────────── доставка ввода (волна 34, K3) */
+
+/**
+ * Что стало с сообщением человека — словами, без технических кодов.
+ * Контракт K3: `delivery: {state, chars, chars_delivered, truncated, card_id,
+ * version_accounted, reason, at}`. Старое поле `text` (волна 20) остаётся
+ * совместимым: если сервер прислал готовую подпись — показываем её.
+ */
+export const DELIVERY_RU = {
+  sent: { label: 'Передано руководителю', tone: 'info', icon: 'send' },
+  received: { label: 'Руководитель прочитал', tone: 'info', icon: 'check' },
+  working: { label: 'В работе у руководителя', tone: 'info', icon: 'sync' },
+  accounted: { label: 'Учтено в версии', tone: 'ok', icon: 'check-all' },
+  not_accounted: { label: 'Не учтено', tone: 'warn', icon: 'warning' },
+  failed: { label: 'Не дошло до руководителя', tone: 'danger', icon: 'error' },
+};
+
+/** Старые состояния волны 20 → прежние слова (совместимость вида). */
+const LEGACY_RU = {
+  applied: 'Учтено в версии',
+  applied_nochange: 'Учтено: свод не изменился',
+  declined: 'Учтено не будет',
+  working: 'Ждёт обновления свода',
+  waiting: 'Ждёт руководителя',
+};
+
+/**
+ * Вид статуса доставки для одного сообщения.
+ * @param {object|null} delivery
+ * @returns {{present:boolean, state:string, known:boolean, label:string, tone:string,
+ *   icon:string, chars:number, charsDelivered:number, truncated:boolean,
+ *   reason:string, version:number, cardId:string, at:number, legacyText:string}}
+ */
+export function deliveryModel(delivery) {
+  const d = delivery && typeof delivery === 'object' ? delivery : null;
+  const empty = {
+    present: false, state: '', known: true, label: '', tone: 'muted', icon: 'clock',
+    chars: 0, charsDelivered: 0, truncated: false, reason: '', version: 0, cardId: '', at: 0,
+    legacyText: '',
+  };
+  if (!d) return empty;
+  const state = String(d.state || '').trim();
+  const legacyText = String(d.text || '').trim();
+  // Пустой объект — не статус: подписи нет, как и до волны 34.
+  if (!state && !legacyText) return empty;
+  const chars = Number(d.chars) || 0;
+  const charsDelivered = Number(d.chars_delivered) || 0;
+  const version = Number(d.version_accounted) || 0;
+  const reason = String(d.reason || '').trim();
+  const meta = Object.prototype.hasOwnProperty.call(DELIVERY_RU, state) ? DELIVERY_RU[state] : null;
+  const legacy = Object.prototype.hasOwnProperty.call(LEGACY_RU, state);
+  const known = Boolean(meta) || Boolean(legacyText) || legacy;
+  // Старая готовая подпись сервера (`text`, волна 20) главнее словаря: сервер
+  // уже сказал, что показать, и клиент не переписывает его слова.
+  let label = legacyText || (meta ? meta.label : (LEGACY_RU[state] || ''));
+  if (meta && state === 'accounted' && version) label += ' ' + version;
+  if (!label) label = 'Состояние доставки неизвестно';
+  // Класс тона: у состояний K3 — по смыслу, у старых — прежнее имя состояния
+  // (на него завязаны стили и тесты волны 20).
+  const cls = meta ? meta.tone : (state ? state.replace(/[^a-z0-9_]/gi, '') : 'waiting');
+  return {
+    present: true,
+    state,
+    known,
+    label,
+    tone: meta ? meta.tone : (state === 'declined' ? 'warn' : 'muted'),
+    cls: cls || 'waiting',
+    icon: meta ? meta.icon : (state === 'declined' ? 'warning' : 'clock'),
+    chars,
+    charsDelivered,
+    truncated: d.truncated === true,
+    reason,
+    version,
+    cardId: String(d.card_id == null ? '' : d.card_id),
+    at: Number(d.at) || 0,
+    legacyText,
+  };
+}
+
+/** «Знаков: 1280» — счётчик длины сообщения человека. */
+export function charsLabel(n) {
+  const value = Number(n) || 0;
+  if (!value) return '';
+  const word = value % 10 === 1 && value % 100 !== 11 ? 'знак'
+    : (value % 10 >= 2 && value % 10 <= 4 && (value % 100 < 10 || value % 100 >= 20)) ? 'знака' : 'знаков';
+  return value + ' ' + word;
+}
 
 /* ─────────────────────────────────────────── роли по-русски */
 
@@ -79,14 +173,15 @@ export function ruText(text) {
 }
 
 /**
- * Роль участника для подписи: «team-ops» → «операции», «mikhail» → «Михаил».
+ * Роль участника для подписи: «team-ops» → «операции», «mikhail» → подпись
+ * владельца из настройки (по умолчанию «Вы», волна 34 / K3).
  * @param {{author?: string, author_kind?: string}} item
  * @param {object} [room]
  * @returns {string}
  */
 export function roleLabel(item, room) {
   const raw = String((item && item.author) || '').trim();
-  if (raw === 'mikhail') return 'Михаил';
+  if (raw === 'mikhail') return getOwnerName();
   if (raw === 'system') return 'Система';
   if (!raw) return 'команда';
   return ruText(profileName(raw, room) || raw);
@@ -100,6 +195,10 @@ export function roleLabel(item, room) {
  * @returns {string}
  */
 export function authorTitle(item, room) {
+  // Волна 34 (K3): подпись владельца — только из настройки. Серверная
+  // `author_label` могла быть собрана до смены имени; внутренний id `mikhail`
+  // неизменен, поэтому здесь его и узнаём.
+  if (item && (item.author === 'mikhail' || item.author_kind === 'mikhail')) return getOwnerName();
   const raw = String((item && item.author_label) || '').trim();
   if (raw) return ruText(raw);
   return roleLabel(item, room);
@@ -244,6 +343,9 @@ function stateFor(ctx, rid) {
       thread: [], text: '', attach: [], urgent: false, revise: false,
       focus: false, feedScroll: 0, atBottom: true,
       sending: false, error: '', seq: 0, clientId: '',
+      // Волна 34 (Д77): какие длинные сообщения человек раскрыл — переживает
+      // перерисовку ленты (опрос раз в 5 с).
+      expanded: new Set(),
     };
     byRid.set(rid, st);
   }
@@ -291,22 +393,56 @@ export function mountThread(container, ctx, opts = {}) {
     'aria-label': 'Диалог по задаче', tabindex: '0',
   });
 
+  /**
+   * Текст сообщения. Длинное — свёрнуто до трёх строк с кнопкой «Показать
+   * полностью» (волна 34, Д77): человек не теряет ни одной буквы и не читает
+   * простыню, если не хочет. Состояние раскрытия живёт в `st.expanded`.
+   */
+  function textBlock(item) {
+    const text = displayOwnerMarks(String(item.text || ''));
+    const id = itemKey(item);
+    const long = text.length > LONG_TEXT || text.split('\n').length > 14;
+    const open = st.expanded instanceof Set && st.expanded.has(id);
+    const body = h('div', {
+      class: 'thr-msg__text' + (long ? ' thr-msg__text--long' : '') + (long && !open ? ' is-clamped' : ''),
+      'data-long': long ? '1' : null,
+    }, text);
+    if (!long) return body;
+    const btn = h('button', {
+      type: 'button', class: 'thr-msg__more', 'data-action': 'toggle-long',
+      'aria-expanded': open ? 'true' : 'false',
+      onclick: () => {
+        if (!(st.expanded instanceof Set)) st.expanded = new Set();
+        if (st.expanded.has(id)) st.expanded.delete(id); else st.expanded.add(id);
+        paintFeed();
+      },
+    }, open ? 'Свернуть' : 'Показать полностью');
+    return h('div', { class: 'thr-msg__textbox' }, body, btn);
+  }
+
   function messageNode(item) {
     const mine = isMine(item);
     const title = authorTitle(item, ctx && ctx.room);
     const role = mine || title.indexOf('·') !== -1 ? '' : roleLabel(item, ctx && ctx.room);
-    const person = title.split('·')[0].trim() || (mine ? 'Михаил' : role || 'команда');
+    const person = title.split('·')[0].trim() || (mine ? getOwnerName() : role || 'команда');
 
     const body = h('div', { class: 'thr-msg__body' },
       h('div', { class: 'thr-msg__head' },
         h('span', { class: 'thr-msg__who' }, title),
         role ? h('span', { class: 'thr-msg__role' }, role) : null,
         h('span', { class: 'thr-msg__time tnum', title: fmtDateTime(item.at) }, clock(item.at))),
-      h('div', { class: 'thr-msg__text' }, String(item.text || '')));
+      textBlock(item));
 
     // W20 §1.1 (B-36): у каждого сообщения человека — что с ним стало в своде.
     const delivery = deliveryNode(item);
     if (delivery) body.appendChild(delivery);
+    else if (mine) {
+      // Волна 34 (Д77): даже без статуса с сервера человек видит длину ввода —
+      // «сколько ушло» не догадка, а счётчик.
+      const n = String(item.text || '').length;
+      if (n) body.appendChild(h('div', { class: 'thr-msg__dline thr-msg__dline--plain small muted' },
+        h('span', { class: 'thr-msg__chars', 'data-chars': String(n) }, charsLabel(n))));
+    }
     // W20 §1.2 (B-38): у сообщения руководителя с вопросами — «ждёт ваших ответов».
     const asks = asksNode(item);
     if (asks) body.appendChild(h('div', { class: 'thr-msg__asks' }, asks));
@@ -322,7 +458,7 @@ export function mountThread(container, ctx, opts = {}) {
 
   function systemNode(item) {
     return h('div', { class: 'thr-ev', title: fmtDateTime(item.at), 'data-kind': 'system' },
-      h('span', { class: 'thr-ev__text' }, String(item.text || '')));
+      h('span', { class: 'thr-ev__text' }, displayOwnerMarks(String(item.text || ''))));
   }
 
   /** Показать вопрос в колонке справа (там ответ и реакция руководителя). */
@@ -360,17 +496,35 @@ export function mountThread(container, ctx, opts = {}) {
    * @returns {HTMLElement|null}
    */
   function deliveryNode(item) {
-    const d = item && item.delivery;
-    if (!d || typeof d !== 'object') return null;
-    const state = String(d.state || '');
-    const text = String(d.text || '').trim();
-    if (!text) return null;
-    const iconName = (state === 'applied' || state === 'applied_nochange') ? 'check'
-      : state === 'declined' ? 'warning' : state === 'working' ? 'sync' : 'clock';
-    return h('div', {
-      class: 'thr-msg__delivery thr-msg__delivery--' + (state || 'waiting'),
-      'data-delivery': state || 'waiting',
-    }, icon(iconName, { size: 11 }), h('span', null, text));
+    const m = deliveryModel(item && item.delivery);
+    if (!m.present) return null;
+    const line = h('div', {
+      class: 'thr-msg__dline',
+      'data-delivery': m.state || 'unknown',
+    });
+    const chip = h('span', {
+      class: 'thr-msg__delivery thr-msg__delivery--' + (m.cls || m.tone || 'waiting'),
+      'data-delivery': m.state || 'waiting',
+      title: m.reason || null,
+    }, icon(m.icon, { size: 11 }),
+      // Пока сервер не подтвердил, честнее «передаю», а не «передано».
+      h('span', null, item.pending && m.state === 'sent' ? 'Передаю руководителю…' : m.label));
+    line.appendChild(chip);
+    // Волна 34 (Д77): длина исходного ввода и — если сервер резал — сколько
+    // дошло. «Не учтено» без причины не показываем: причина стоит рядом.
+    if (m.truncated) {
+      line.appendChild(h('span', {
+        class: 'thr-msg__warn small',
+        title: m.reason || 'Часть текста не поместилась в передачу',
+      }, 'передано ' + (m.charsDelivered || 0) + ' из ' + (m.chars || 0) + ' знаков'));
+    } else if (m.chars) {
+      line.appendChild(h('span', { class: 'thr-msg__chars small muted', 'data-chars': String(m.chars) },
+        charsLabel(m.chars)));
+    }
+    if (m.reason && (m.state === 'not_accounted' || m.state === 'failed' || m.state === 'declined')) {
+      line.appendChild(h('span', { class: 'thr-msg__why small muted' }, 'причина: ' + m.reason));
+    }
+    return line;
   }
 
   /**
@@ -412,7 +566,7 @@ export function mountThread(container, ctx, opts = {}) {
         h('span', { class: 'req-ans__kind' }, ask ? 'просит пояснить' : 'ответ на вопрос'),
         h('span', { class: 'thr-msg__time tnum', title: fmtDateTime(item.at) }, clock(item.at))),
       qtext ? h('div', { class: 'req-ans__quote' }, '«' + qtext + '»') : null,
-      h('div', { class: 'thr-msg__text' }, String(item.text || '')),
+      h('div', { class: 'thr-msg__text' }, displayOwnerMarks(String(item.text || ''))),
       h('div', { class: 'req-ans__foot' }, go)));
   }
 
@@ -744,8 +898,10 @@ export function mountThread(container, ctx, opts = {}) {
     if (reviseToo) { st.revise = false; if (reviseInput) reviseInput.checked = false; }
     const local = {
       id: localId, at: Math.floor(Date.now() / 1000), author: 'mikhail', author_kind: 'mikhail',
-      author_label: 'Михаил', text, task_id: null, kind: 'message', pending: true,
+      author_label: getOwnerName(), text, task_id: null, kind: 'message', pending: true,
       attach: (st.attach || []).slice(),
+      // Волна 34 (Д77): пока сервер не ответил — «передаю руководителю», а не пустота.
+      delivery: { state: 'sent', chars: String(text).length, chars_delivered: String(text).length, at: Math.floor(Date.now() / 1000) },
     };
     st.thread = mergeThreads(st.thread, [local]);
     st.sending = true;
@@ -861,6 +1017,22 @@ export function mountThread(container, ctx, opts = {}) {
     hintRevise,
     h('div', { class: 'thr__hint' }, SEND_HINT),
     errLine);
+
+  // W34-G2 (P1-2): поле «Диалог по задаче» собирает ОБЩИЙ компонент D1 —
+  // .mic-field с рамкой, микрофон, счётчик знаков, панель записи ПОД полем,
+  // вставка Ctrl+V через скрепку этого поля. Кнопка отправки остаётся ОДНА
+  // (своя, уже стоящая в .thr__bar): helper её не создаёт.
+  const micBar = h('div', { class: 'mic-bar thr__micbar' });
+  let fieldCtl = null;
+  try {
+    fieldCtl = equipField(ta, {
+      box: true, footer: micBar, sendBtn, panelHost: form,
+      counter: true, autosize: false,
+      api, picker, room: roomId, rid, toast,
+      onChange: (items) => { st.attach = (items || []).map((item) => item.path); },
+    });
+    form.insertBefore(micBar, filesHost);
+  } catch { fieldCtl = null; }
 
   // У-1 (волна 21): «Диалог по запросу» по умолчанию СВЁРНУТ — один общий
   // компонент заголовка со стрелкой (section-collapse.js). Лента и поле ввода
@@ -999,6 +1171,9 @@ export function mountThread(container, ctx, opts = {}) {
     },
     destroy() {
       if (st.sync === syncButtons) st.sync = null;
+      // Поле снято со страницы — снимаем и его микрофон/вставку (иначе панель
+      // записи осталась бы слушать отсоединённое поле).
+      try { if (fieldCtl && typeof fieldCtl.destroy === 'function') fieldCtl.destroy(); } catch { /* уже снят */ }
       if (sec) sec.destroy();
       if (section && section.parentNode) section.parentNode.removeChild(section);
     },

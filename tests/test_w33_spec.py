@@ -133,8 +133,10 @@ class TaskSpecTest(unittest.TestCase):
         self.assertEqual(spec["final_check"]["state"], "none")
         self.assertFalse(spec_mod.spec_path(self.cfg, root_id).exists(),
                          "старой задаче пустой файл ТЗ не заводим")
-        self.assertEqual(spec_mod.summary(self.cfg, ROOM, root_id),
+        summary = spec_mod.summary(self.cfg, ROOM, root_id)
+        self.assertEqual({key: summary[key] for key in ("state", "version", "passed", "total")},
                          {"state": "none", "version": 0, "passed": 0, "total": 0})
+        self.assertEqual(summary["open_items"], [])       # W34-C1 (K3)
 
     def test_02_validation_unique_ids_limit_and_text(self):
         root_id = self._root("Валидация пунктов")
@@ -217,8 +219,12 @@ class TaskSpecTest(unittest.TestCase):
         self.sim.comment(root_id, "team-director", tz_comment(TZ, PLAN_ITEMS))
         with self.assertRaises(spec_mod.SpecError) as ctx:
             spec_mod.approve(self.cfg, ROOM, root_id)
-        self.assertEqual(ctx.exception.code, "disputed_items",
+        # W34-C1 (K3, Д77 г): отказ теперь называет СПИСОК открытых пунктов
+        # (`open_items` с якорями), а не безымянное «есть несогласованные».
+        self.assertEqual(ctx.exception.code, "open_items",
                          "пока пункты плана не отвечены, одобрять нельзя")
+        self.assertTrue(ctx.exception.detail.get("open_items"),
+                        "в отказе обязан быть список пунктов")
         for item in PLAN_ITEMS:
             plan_mod.item_response(self.cfg, ROOM, root_id, item["id"], "agree")
         approved = spec_mod.approve(self.cfg, ROOM, root_id)
@@ -488,8 +494,14 @@ class LiveTaskSpecHttpTest(unittest.TestCase):
 
         status, detail = self.http("GET", "/api/requests/%s" % root_id)
         self.assertEqual(status, 200, detail)
-        self.assertEqual(detail["spec"], {"state": "draft", "version": 1,
-                                          "passed": 0, "total": 3})
+        self.assertEqual(detail["spec"]["state"], "draft")
+        self.assertEqual(detail["spec"]["version"], 1)
+        self.assertEqual(detail["spec"]["passed"], 0)
+        self.assertEqual(detail["spec"]["total"], 3)
+        # W34-C1 (K3): рядом появились открытые пункты и флаг согласования — они
+        # не отменяют прежних полей, а добавляются к ним.
+        self.assertIn("open_items", detail["spec"])
+        self.assertIn("can_approve", detail["spec"])
 
     def test_02_actions_over_http(self):
         root_id = self._root("Действия ТЗ")

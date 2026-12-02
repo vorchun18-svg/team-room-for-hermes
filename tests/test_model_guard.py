@@ -606,8 +606,12 @@ class NormalizationTests(unittest.TestCase):
     def test_same_model_false(self):
         self.assertFalse(guard.same_model({"model": "qwen36v"}, {"model": "qwen36"}))
         self.assertFalse(guard.same_model({"model": "glm-5.3"}, {"model": "glm-5.3-flash"}))
-        self.assertFalse(guard.same_model({"model": "deepseek-v4-pro"},
-                                           {"model": "deepseek-v4-pro:0813"}))
+        # W34-A1 (K1): числовой суффикс `:NNNN`/`-NNNN` — номер сборки, а не другая модель
+        # (`deepseek-v4.1-flash:1017` и `deepseek-v4.1-flash` — одна модель на живых данных).
+        self.assertTrue(guard.same_model({"model": "deepseek-v4-pro"},
+                                         {"model": "deepseek-v4-pro:0813"}))
+        self.assertFalse(guard.same_model({"model": "deepseek-v4-pro:0813"},
+                                          {"model": "deepseek-v4.1-pro:0813"}))
         self.assertFalse(guard.same_model({"provider": "llamacpp", "model": "qwen36v"},
                                            {"provider": "anthropic", "model": "qwen36v"}))
         self.assertFalse(guard.same_model({"model": "qwen36v"}, {"model": ""}))

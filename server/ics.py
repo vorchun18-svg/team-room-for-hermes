@@ -120,11 +120,25 @@ def _uid(item: dict) -> str:
     return ("%s-%s@%s" % (_slug(room), base, UID_DOMAIN)) if room else ("%s@%s" % (base, UID_DOMAIN))
 
 
+def _owner_label() -> str:
+    """Подпись владельца в календаре (волна 34, K3): настройка, иначе «Вы»."""
+    for module_name in ("routes_settings_owner", "settings_owner", "routes_settings_w34"):
+        try:
+            module = __import__(module_name, fromlist=["owner_name"])
+            getter = getattr(module, "owner_name", None)
+            name = str(getter() or "").strip() if callable(getter) else ""
+            if name:
+                return name
+        except Exception:  # noqa: BLE001 - нет настройки — подпись по умолчанию
+            continue
+    return "Вы"
+
+
 def _description(item: dict) -> str:
     parts = []
     owner = item.get("owner")
     if owner:
-        parts.append("Кто: " + ("Михаил" if str(owner) == "mikhail" else str(owner)))
+        parts.append("Кто: " + (_owner_label() if str(owner) == "mikhail" else str(owner)))
     status = STATUS_RU.get(str(item.get("status") or ""), str(item.get("status") or ""))
     if status:
         parts.append("Статус: " + status)

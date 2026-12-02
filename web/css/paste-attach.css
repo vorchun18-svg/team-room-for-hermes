@@ -1,0 +1,81 @@
+/* paste-attach.css — вставка из буфера и перетаскивание (W34-D2, Д82).
+ *
+ * Миниатюра вставленной картинки и метка «вставлено» живут в общем чипе
+ * `attach-picker.css`; здесь — подсветка поля при перетаскивании и строка
+ * состояния («Прикрепляю…», «Прикреплено: …», причина отказа).
+ *
+ * Правила: подсказка не перекрывает текст и кнопки; на узком экране строка
+ * переносится, горизонтального скролла нет; обе темы — через переменные.
+ */
+
+.paste-attach-host { position: relative; }
+
+.paste-attach__drop {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2, 8px);
+  padding: var(--space-2, 8px);
+  border: 2px dashed var(--accent, var(--focusBorder));
+  border-radius: var(--radius-md, 8px);
+  background: color-mix(in srgb, var(--ui-surface, var(--surface)) 88%, transparent);
+  color: var(--fg, var(--foreground));
+  font-size: var(--text-sm, 13px);
+  font-weight: 600;
+  pointer-events: none;
+  text-align: center;
+}
+
+.paste-attach__drop[hidden] { display: none; }
+
+.paste-attach__status {
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm, 6px);
+  color: var(--muted, var(--descriptionForeground));
+  overflow-wrap: anywhere;
+}
+
+.paste-attach__status[hidden] { display: none; }
+
+.paste-attach__status[data-kind="work"] {
+  color: var(--fg, var(--foreground));
+  background: var(--ui-surface-2, var(--inputBackground));
+}
+
+.paste-attach__status[data-kind="ok"] {
+  color: var(--success, var(--testing-iconPassed, #2e7d32));
+}
+
+.paste-attach__status[data-kind="error"] {
+  color: var(--danger, var(--errorForeground));
+  background: color-mix(in srgb, var(--danger, var(--errorForeground)) 8%, transparent);
+}
+
+.attach-chip__thumb {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  object-fit: cover;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--ui-border, var(--border));
+  background: var(--ui-surface-2, var(--inputBackground));
+}
+
+.attach-chip__badge {
+  font-size: var(--text-xs, 11px);
+  line-height: 1.5;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--muted, var(--descriptionForeground));
+  background: var(--ui-surface-2, var(--inputBackground));
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .paste-attach__drop { font-size: var(--text-xs, 12px); }
+  .attach-chip__thumb { width: 28px; height: 28px; flex-basis: 28px; }
+}

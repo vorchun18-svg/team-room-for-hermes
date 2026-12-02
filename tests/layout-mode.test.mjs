@@ -115,7 +115,7 @@ function fakeShell(widths) {
   return { app, view, docEl };
 }
 
-test('installLayoutMode пишет data-layout/data-aside/data-density на #app', () => {
+test('installLayoutMode пишет data-layout/data-aside/data-density на #app', async () => {
   const { app, view } = fakeShell({ app: 1640, view: 1580 });
   const seen = [];
   const m = installLayoutMode({
@@ -129,7 +129,12 @@ test('installLayoutMode пишет data-layout/data-aside/data-density на #app
   assert.equal(app.dataset.viewWidth, '1580');
   assert.equal(m.mode, 'xl');
   assert.equal(m.width, 1580);
+  // W34-G1 (P1-1): первое уведомление приходит после возврата ручки — иначе
+  // подписчик читает `layoutMode.width`, когда переменная ещё null.
+  assert.deepEqual(seen, [], 'во время установки подписчик ещё не зван');
+  await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(seen.map((s) => s.mode), ['xl']);
+  assert.equal(seen[0].width, 1580, 'в уведомлении есть ширина — подписчику не нужен объект');
   m.destroy();
 });
 

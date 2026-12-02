@@ -10,8 +10,6 @@
  *     механизм вложений `attach-picker.js`), «Обсудить»;
  *   * итог «согласовано N из M» и кнопка «Согласовать план» — при спорных
  *     пунктах сначала подтверждение (что именно спорно и что будет дальше);
- *   * после согласования — «Утверждённый пакет» (ссылки на файлы) и
- *     «Передать в комнату…»;
  *   * ветки работы — карточки «Да / Нет / Свой вариант» теми же классами, что
  *     «Предложение руководителя» (`view-proposal.css`, подписи — `branchMeta`).
  *
@@ -22,8 +20,6 @@
  *   plan_item {item_id, response: agree|disagree|material|discuss, text?, attachments?}
  *   plan_approve {allow_disputed?: bool} · plan_reopen
  *   branch_decide {branch_id, decision: yes|no|custom, text?}
- * Пакет (контракт B2): GET `/api/requests/<rid>/package`, действия
- * `package_build`, `package_handover {room_id}`.
  */
 
 import { h, timeAgo, shortId } from '../util.js';
@@ -32,8 +28,8 @@ import { ensureCss, confirmDialog } from '../ui.js';
 import { createSection } from './section-collapse.js';
 import { createAttachPicker } from '../attach-picker.js';
 import { branchMeta, taskHref } from './proposal-card.js';
-import { planModel, planSummaryChips, packageModel, specModel, specSummaryChips } from './task-plan-model.js';
-import { buildSpecPanel, SPEC_HINTS } from './task-spec.js';   // W33-C1: единый блок «ТЗ и план» (K1)
+import { planModel, planSummaryChips, specModel, specSummaryChips } from './task-plan-model.js';
+import { buildSpecPanel, SPEC_HINTS, approveState } from './task-spec.js';   // W33-C1: единый блок «ТЗ и план» (K1)
 
 /** Стили блока — отдельным файлом (ensureCss дедуплицирует по href). */
 export const PLAN_CSS = 'css/task-plan.css';
@@ -49,8 +45,6 @@ export const PLAN_HINTS = {
   approve: 'План уходит в работу: шаги станут заданиями команды. Согласовать можно и с расхождениями — их будет видно.',
   approveDisputed: 'В плане есть спорные пункты. Согласование пройдёт, только если вы это подтвердите.',
   reopen: 'Вернуть план в обсуждение: работа по нему приостанавливается, пункты снова можно менять.',
-  build: 'Собрать файлы пакета: утверждённый план и журнал обсуждения.',
-  handover: 'Передать пакет в другую комнату — там появится задача со ссылкой на пакет. Работа не запускается.',
 };
 
 /* ─────────────────────────────────────────────────────────────── помощники */
@@ -80,7 +74,6 @@ function when(ts) {
  * @param {Function} [opts.toast]
  * @param {Function} [opts.refresh] перечитать страницу
  * @param {Function} [opts.confirm] подтверждение (по умолчанию `confirmDialog`)
- * @param {Array<{id:string,title:string}>} [opts.rooms] комнаты для «Передать в комнату…»
  * @returns {HTMLElement|null} `null`, если плана нет (состояние `none`)
  */
 export function buildTaskPlan(opts = {}) {
@@ -155,8 +148,6 @@ export function buildTaskPlan(opts = {}) {
     }
 
     if (model.branches.length) body.appendChild(branchesBlock(model));
-
-    if (model.approved) body.appendChild(packageBlock());
   } else if (hasSpec) {
     // ТЗ есть, плана ещё нет — это не ошибка: план приходит вместе с ТЗ или
     // после замечания. Решение человека (согласование) доступно и без пунктов.
@@ -198,7 +189,22 @@ export function buildTaskPlan(opts = {}) {
     // с версией, без чисел и без кнопок решения.
     if (spec.known) pin.appendChild(specTotals(spec));
     if (model.present) pin.appendChild(totalsRow(model, true));
-    if (spec.canApprove) pin.appendChild(specApproveButton());
+    // P3-2 волны 34: «Согласовать» — СВОЯ кнопка блока ТЗ (внутри `.task-spec`),
+    // а не отдельная строка над ним. При открытых пунктах неактивна и называет
+    // причину (Д80), чтобы запрет не был молчаливым.
+    const gate = approveState(detail.spec);
+    if (!spec.known) {
+      // Неизвестное состояние — без кнопок решения (правило волны 32): сервер
+      // такого состояния не знает, нажимать нечего.
+    } else if (gate.present && gate.canApprove) specPanel.actions.appendChild(specApproveButton());
+    else if (gate.present && !gate.canApprove) {
+      // Кнопка остаётся видимой и неактивной: человек видит, чего не хватает,
+      // а не пустое место. Причина — из `spec.block_reason`, иначе честная общая.
+      specPanel.actions.appendChild(specApproveButton({
+        canApprove: false,
+        blockReason: gate.blockReason || 'Согласовать пока нельзя: остались открытые пункты.',
+      }));
+    } else if (spec.canApprove) specPanel.actions.appendChild(specApproveButton());
   } else {
     pin.appendChild(totalsRow(model, true));
     if (model.canApprove) pin.appendChild(approveButton(model));
@@ -392,7 +398,7 @@ export function buildTaskPlan(opts = {}) {
         + 'состояние покажет сервер.';
     }
     if (m.state === 'approved') {
-      return 'План согласован — по нему можно собрать пакет и передать в другую комнату.';
+      return 'План согласован — шаги уходят в работу.';
     }
     if (m.state === 'handed_over') {
       return 'План передан в работу другой комнаты. Изменения здесь уже не применяются.';
@@ -458,13 +464,21 @@ export function buildTaskPlan(opts = {}) {
     return row;
   }
 
-  /** «Согласовать ТЗ и план» — одно решение на обе части (K1: spec_approve). */
-  function specApproveButton() {
+  /**
+   * «Согласовать ТЗ и план» — одно решение на обе части (K1: spec_approve).
+   * Волна 34 (Д80): при открытых пунктах кнопка неактивна, а подсказка называет
+   * причину (`spec.block_reason`) — человек видит, чего не хватает, а не гадает.
+   */
+  function specApproveButton(gate) {
+    const blocked = Boolean(gate && gate.canApprove === false && gate.blockReason);
     const approve = h('button', {
       type: 'button', class: 'btn btn--primary btn--sm task-plan__approve',
-      'data-action': 'spec-approve', title: SPEC_HINTS.approve,
-    }, icon('check-all', { size: 12 }), 'Согласовать ТЗ и план');
-    approve.addEventListener('click', () => approveSpec(approve));
+      'data-action': 'spec-approve',
+      disabled: blocked ? true : null,
+      'aria-disabled': blocked ? 'true' : 'false',
+      title: blocked ? gate.blockReason : SPEC_HINTS.approve,
+    }, icon('check-all', { size: 12 }), blocked ? 'Согласовать — пока нельзя' : 'Согласовать ТЗ и план');
+    if (!blocked) approve.addEventListener('click', () => approveSpec(approve));
     return approve;
   }
 
@@ -476,7 +490,7 @@ export function buildTaskPlan(opts = {}) {
       const ok = await ask({
         title: 'В плане есть спорные пункты',
         text: 'Спорных: ' + disputed + ' из ' + model.total + '. Если согласовать ТЗ и план сейчас, '
-          + 'они уйдут в работу как есть — расхождение останется видно в пакете. Продолжить?',
+          + 'они уйдут в работу как есть — расхождение останется видно в плане. Продолжить?',
         confirmLabel: 'Согласовать с расхождениями',
         cancelLabel: 'Вернуться к пунктам',
         danger: false,
@@ -496,7 +510,7 @@ export function buildTaskPlan(opts = {}) {
       const ok = await ask({
         title: 'В плане есть спорные пункты',
         text: 'Спорных: ' + m.disputed + ' из ' + m.total + '. Если согласовать сейчас, они уйдут в работу '
-          + 'как есть — расхождение останется видно в пакете. Продолжить?',
+          + 'как есть — расхождение останется видно в плане. Продолжить?',
         confirmLabel: 'Согласовать с расхождениями',
         cancelLabel: 'Вернуться к пунктам',
         danger: false,
@@ -506,7 +520,7 @@ export function buildTaskPlan(opts = {}) {
     }
     const body = allowDisputed ? { allow_disputed: true } : {};
     await send('plan_approve', body, btn,
-      allowDisputed ? 'План согласован с расхождениями — можно собрать пакет'
+      allowDisputed ? 'План согласован с расхождениями — шаги уходят в работу'
         : 'План согласован — шаги уходят в работу');
   }
 
@@ -624,154 +638,11 @@ export function buildTaskPlan(opts = {}) {
     return wrap;
   }
 
-  /* ── «Утверждённый пакет» (Д40) ─────────────────────────────────────── */
-
-  function packageBlock() {
-    const box = h('div', { class: 'task-plan__package', 'data-plan-package': '' });
-    box.appendChild(h('div', { class: 'task-plan__cap' }, 'Утверждённый пакет'));
-    const filesHost = h('div', { class: 'task-plan__package-files' });
-    const handoverHost = h('div', { class: 'task-plan__handover' });
-    const status = h('div', { class: 'small muted task-plan__package-state' }, 'Загружаю пакет…');
-    box.appendChild(status);
-    box.appendChild(filesHost);
-    box.appendChild(handoverHost);
-    // Куда пакет уже передан — из пакета (переживает перерисовку страницы).
-    const sentHost = h('div', { class: 'task-plan__handover-sent' });
-    box.appendChild(sentHost);
-
-    let pkg = null;
-    // Комнаты для передачи: сначала из памяти страницы (`ctx.store.rooms`), при
-    // отсутствии — один вызов `/api/rooms`.
-    let fetchedRooms = [];
-    let roomsAsked = false;
-
-    function roomsOf() {
-      const passed = Array.isArray(o.rooms) ? o.rooms.filter((r) => r && txt(r.id, 32)) : [];
-      if (passed.length) return passed;
-      return fetchedRooms.filter((r) => r && txt(r.id, 32));
-    }
-
-    function renderNoRooms() {
-      handoverHost.appendChild(h('div', { class: 'small muted' },
-        'Других комнат в этом приложении нет — передавать некуда.'));
-    }
-
-    function paint() {
-      const p = packageModel(pkg);
-      filesHost.replaceChildren();
-      status.replaceChildren();
-      if (p.files.length) {
-        status.appendChild(h('span', null,
-          'Файлов: ' + p.files.length + ' · только согласованное, журнал обсуждения — целиком'));
-        filesHost.appendChild(h('ul', { class: 'task-plan__files' },
-          p.files.map((f) => h('li', { class: 'task-plan__file' },
-            h('a', {
-              class: 'task-plan__file-link',
-              href: (api && typeof api.fileUrl === 'function') ? api.fileUrl(f.path)
-                : '/api/file?path=' + encodeURIComponent(f.path),
-              title: 'Открыть файл пакета: ' + f.name,
-            }, icon('file', { size: 11 }), ' ' + f.name)))));
-      } else {
-        status.appendChild(h('span', null, 'Пакет ещё не собран: файлы появятся после сборки.'));
-        const build = h('button', {
-          type: 'button', class: 'btn btn--secondary btn--sm task-plan__build',
-          'data-action': 'plan-package-build', title: PLAN_HINTS.build,
-        }, icon('archive', { size: 11 }), 'Собрать пакет');
-        build.addEventListener('click', async () => {
-          const res = await send('package_build', {}, build,
-            'Пакет собран: утверждённый план и журнал обсуждения');
-          if (res) { pkg = res.package || pkg; load(); }
-        });
-        filesHost.appendChild(build);
-      }
-      paintSent(p);
-      paintHandover();
-    }
-
-    /** Строки «передано в комнату … · задача …» — из пакета, не из памяти узла. */
-    function paintSent(p) {
-      sentHost.replaceChildren();
-      for (const h0 of p.handovers || []) {
-        const label = roomLabel(h0.roomId) || h0.roomId || 'другая комната';
-        const line = h('div', { class: 'task-plan__handover-done small' },
-          icon('check', { size: 11 }),
-          h('span', null, ' передано в комнату «' + label + '»'));
-        if (h0.taskId) {
-          line.appendChild(h('span', null, ' · задача: '));
-          line.appendChild(h('a', {
-            class: 'task-plan__file-link', href: taskHref(h0.roomId || roomId, h0.taskId),
-            title: 'Открыть задачу с пакетом',
-          }, shortId(h0.taskId)));
-        }
-        sentHost.appendChild(line);
-      }
-    }
-
-    /** Название комнаты по id — из того же списка, что и выбор. */
-    function roomLabel(id) {
-      const key = txt(id, 32);
-      const hit = roomsOf().find((r) => txt(r.id, 32) === key);
-      return hit ? txt(hit.title, 80) : '';
-    }
-
-    /** «Передать в комнату…» — селект комнат и одна кнопка. */
-    function paintHandover() {
-      handoverHost.replaceChildren();
-      const rooms = roomsOf();
-      const options = rooms.filter((r) => txt(r.id, 32) && txt(r.id, 32) !== roomId);
-      if (!options.length && !roomsAsked) {
-        // Комнат ещё нет в памяти страницы — спросим один раз, чтобы не
-        // показывать «передавать некуда» там, где комнаты есть.
-        roomsAsked = true;
-        if (api && typeof api.get === 'function') {
-          api.get('/api/rooms').then((res) => {
-            const list = Array.isArray(res) ? res : (res && Array.isArray(res.rooms) ? res.rooms : []);
-            if (list.length) { fetchedRooms = list; paintHandover(); }
-            else renderNoRooms();
-          }).catch(() => renderNoRooms());
-          return;
-        }
-      }
-      if (!options.length) { renderNoRooms(); return; }
-      const select = h('select', { class: 'select task-plan__room', 'aria-label': 'Комната для передачи пакета' },
-        options.map((r) => h('option', { value: txt(r.id, 32) }, txt(r.title, 80) || txt(r.id, 32))));
-      const btn = h('button', {
-        type: 'button', class: 'btn btn--secondary btn--sm task-plan__handover-btn',
-        'data-action': 'plan-package-handover', title: PLAN_HINTS.handover,
-      }, icon('arrow-right', { size: 11 }), 'Передать в комнату…');
-      btn.addEventListener('click', async () => {
-        const room = txt(select.value, 32);
-        if (!room) { toast('Выберите комнату для передачи', 'warn'); return; }
-        const label = txt((options.find((r) => txt(r.id, 32) === room) || {}).title, 80) || room;
-        const res = await send('package_handover', { room_id: room }, btn,
-          'Пакет передан в комнату «' + label + '» — там создана задача, работа не запускается');
-        if (res && res.package) {
-          // Передача запомнилась в пакете — рисуем из него, а не из этого узла:
-          // страница перерисовывается, и ссылка на задачу должна остаться.
-          pkg = res.package;
-          paint();
-        } else if (res && res.task_id) {
-          paintSent({ handovers: [{ roomId: room, taskId: res.task_id, at: 0 }] });
-        }
-      });
-      handoverHost.appendChild(h('div', { class: 'task-plan__handover-row' }, select, btn));
-    }
-
-    async function load() {
-      if (!api || typeof api.get !== 'function') return;
-      try {
-        pkg = await api.get(base + '/package');
-        paint();
-      } catch (err) {
-        // Причина названа — не тупик: пакет собирается кнопкой ниже.
-        status.textContent = 'Пакет не загрузился: ' + ((err && err.message) || 'нет связи') + '. Попробуйте собрать его.';
-        paintHandover();
-      }
-    }
-
-    load();
-    return box;
-  }
+  /* ── Пакет (Д40) убран из интерфейса в волне 34 (Д81) ────────────────── */
+  // Серверный код пакета (`server/package_export.py`, действия `package_build`/
+  // `package_handover`, GET …/package) сохранён для старых данных и тестов.
+  // Экран задачи его больше не показывает и не запрашивает: ТЗ живёт в блоке
+  // «ТЗ и план», результат человек берёт из свода.
 }
 
 export default { buildTaskPlan, PLAN_CSS, PLAN_HINTS };

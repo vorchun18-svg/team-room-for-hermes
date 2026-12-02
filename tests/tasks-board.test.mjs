@@ -311,6 +311,35 @@ test('W31: прошлые данные видны сразу, обновлени
   await inst.unmount();
 });
 
+test('W34: композер монтируется РОВНО один раз (две «Отправить» из ?focus=input)', async () => {
+  resetMiniDom();
+  try { localStorage.removeItem(cacheKey('freight')); } catch { /* нет хранилища */ }
+  const api = { get: async () => ({ tasks: [task({ id: 't_1', title: 'Задача' })] }), post: async () => ({}) };
+  const el = h('div', { class: 'view' });
+  DOC.body.appendChild(el);
+  // Медленный монтаж: первый вызов (фоном) ещё не вернулся, когда экран
+  // дорисовывает ?focus=input и зовёт focusComposer(). Раньше это давало
+  // ДВА композера и две кнопки «Отправить» на одном экране.
+  const calls = { mounted: 0 };
+  const factory = async (target) => {
+    calls.mounted += 1;
+    await tick();
+    const input = h('textarea', { class: 'textarea cmp-input', id: 'cmp-input' });
+    target.appendChild(input);
+    return { focus() { input.focus(); }, unmount() { input.remove(); } };
+  };
+  const inst = await mount(el, {
+    route: { roomId: 'freight', query: { focus: 'input' } },
+    api, toast: () => {}, navigate: () => {}, composerMount: factory,
+  });
+  await tick();
+  await tick();
+  assert.equal(calls.mounted, 1, 'один композер на экране — и фон, и ?focus=input дают один монтаж');
+  assert.equal(el.querySelectorAll('.tasks-compose__body').length, 1);
+  assert.equal(el.querySelectorAll('textarea.cmp-input').length, 1);
+  await inst.unmount();
+});
+
 test('W31: «Задача команде» стоит над доской, «+» ставит фокус в поле', async () => {
   resetMiniDom();
   try { localStorage.removeItem(cacheKey('laundry')); } catch { /* нет хранилища */ }

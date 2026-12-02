@@ -97,8 +97,10 @@ class MarkdownTest(unittest.TestCase):
 
     def test_questions(self):
         self.assertIn("## Вопросы к тебе", self.md)
-        self.assertIn("**Михаил** — Какой канал для D19?", self.md)
-        self.assertIn("✓ **Михаил** — Подтвердить состав?", self.md)
+        # Волна 34 (K3): подпись владельца — из настройки, по умолчанию «Вы».
+        # Внутренний id `mikhail` не менялся, меняется только видимый текст.
+        self.assertIn("**Вы** — Какой канал для D19?", self.md)
+        self.assertIn("✓ **Вы** — Подтвердить состав?", self.md)
         self.assertIn("ответ: Да, подтверждаю", self.md)
 
     def test_decisions(self):
@@ -151,7 +153,7 @@ class MarkdownTest(unittest.TestCase):
         self.assertNotIn("None", md)
         self.assertIn("Статус:", md)
         self.assertIn("| просто строка | — | — | open |", md)
-        self.assertIn("**Михаил** — Строковый вопрос?", md)
+        self.assertIn("**Вы** — Строковый вопрос?", md)
         self.assertIn("Строковое решение", md)
         self.assertIn("`C:/TeamRoom/Vault/Projects/Лето/x.md`", md)
 

@@ -40,6 +40,19 @@ ENTRY_RE = r"(?P<entry_id>[A-Za-z0-9_\-]{2,40})"
 EVENT_RE = r"(?P<event_id>[A-Za-z0-9_\-]{2,40})"
 BASE = r"/api/rooms/" + ROOM_RE
 
+
+def _owner_name(cfg) -> str:
+    """Подпись владельца из настройки (Д79). Внутренний id `mikhail` не меняется."""
+    try:
+        try:
+            from . import delivery as delivery_mod
+        except ImportError:                  # pragma: no cover - плоский импорт
+            import delivery as delivery_mod   # type: ignore
+        return str(delivery_mod.owner(cfg).get("name") or "Вы")
+    except Exception:                        # noqa: BLE001 - подпись вторична
+        return "Вы"
+
+
 ROUTES = [
     ("GET", BASE + r"/notes", "h_notes_room"),
     ("GET", BASE + r"/agents/" + PROFILE_RE + r"/notes", "h_notes_get"),
@@ -248,7 +261,7 @@ class NotesRoutes:
         apply = data.get("apply")
         apply = False if apply is False or str(apply).lower() in ("0", "false", "no") else True
         res = self._notes_call("review", (self.cfg, room_id, name), {
-            "apply": apply, "actor": str(data.get("actor") or "Михаил"),
+            "apply": apply, "actor": str(data.get("actor") or _owner_name(self.cfg)),
             "source": "user" if data.get("by") == "user" else "auto",
             "why": str(data.get("why") or ""), "origin": str(data.get("origin") or "")})
         payload = {"ok": True}
@@ -273,7 +286,7 @@ class NotesRoutes:
         room = self._notes_room(room_id)
         data = self._body(body)
         res = self._notes_call("rollback", (self.cfg, room_id, event_id), {
-            "actor": str(data.get("actor") or "Михаил"),
+            "actor": str(data.get("actor") or _owner_name(self.cfg)),
             "why": str(data.get("why") or "")})
         payload = {"ok": True}
         payload.update(res if isinstance(res, dict) else {})

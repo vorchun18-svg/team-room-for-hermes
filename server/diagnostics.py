@@ -649,10 +649,16 @@ def _model_guard_check(cfg, room=None) -> dict:
             except Exception:  # noqa: BLE001 - без комнат проверять нечего
                 rooms = []
         item = guard.diag_item(cfg, room, rooms=rooms)
-        return _item(str(item.get("id") or "model_guard"),
-                     str(item.get("title") or "Контроль моделей"),
-                     str(item.get("status") or "warn"), value=str(item.get("value") or ""),
-                     hint=str(item.get("hint") or ""), details=item.get("details") or [])
+        out = _item(str(item.get("id") or "model_guard"),
+                    str(item.get("title") or "Контроль моделей"),
+                    str(item.get("status") or "warn"), value=str(item.get("value") or ""),
+                    hint=str(item.get("hint") or ""), details=item.get("details") or [])
+        # W34-A1 (доводчик): те же числа, что health и деталь задачи — не терять
+        # при сборке пункта (иначе «Проверки системы» показывают другую цифру).
+        for key in ("incidents_7d", "incidents_total", "incidents_by_kind", "wrong_model"):
+            if key in item:
+                out[key] = item[key]
+        return out
     except Exception as exc:  # noqa: BLE001 - проверка не должна ронять весь отчёт
         return _item("model_guard", "Контроль моделей", "warn",
                      value="Проверка недоступна",
@@ -682,6 +688,29 @@ def _model_trigger_check(cfg, room=None) -> dict:
         return _item("model_trigger", "Защита выбора модели", "warn",
                      value="Проверка недоступна",
                      hint="Модуль защиты выбора модели не загрузился",
+                     details=[str(exc)[:200]])
+
+
+def _spend_check(cfg, room=None) -> dict:
+    """Пункт «Расход и лимит стоимости» (волна 34, A2; дефекты Д83 д, е).
+
+    Считает не здесь: снимок пишет сторож (`server/cost_guard.py`), аудит — раз в
+    сутки (`server/audit_spend.py`). Модуля нет или он упал — честный `warn`.
+    """
+    try:
+        try:
+            from . import cost_guard as mod
+        except ImportError:  # pragma: no cover - плоский импорт
+            import cost_guard as mod  # type: ignore
+        item = mod.diag_item(cfg, room)
+        return _item(str(item.get("id") or "spend"),
+                     str(item.get("title") or "Расход и лимит стоимости"),
+                     str(item.get("status") or "warn"), value=str(item.get("value") or ""),
+                     hint=str(item.get("hint") or ""), details=item.get("details") or [])
+    except Exception as exc:  # noqa: BLE001 - проверка не должна ронять весь отчёт
+        return _item("spend", "Расход и лимит стоимости", "warn",
+                     value="Проверка недоступна",
+                     hint="Модуль защиты денег не загрузился",
                      details=[str(exc)[:200]])
 
 
@@ -715,6 +744,8 @@ def report(cfg, *, port=None, board: str = "team", room: dict | None = None,
         checks.append(_project_check(room))
     checks.append(_model_guard_check(cfg, room))
     checks.append(_model_trigger_check(cfg, room))
+    # Волна 34 (A2): «Расход и лимит стоимости» — статус, находки аудита, что делать.
+    checks.append(_spend_check(cfg, room))
     checks += [
         _port_check(cfg, port),
         _autostart_check(),

@@ -41,6 +41,8 @@ import { blockedCards, inboxSummary, systemPauses } from './backlog-model.js';
 import { createApprovals } from './approvals.js';
 import { foldCard, foldState, setFoldState } from './aside-fold.js';
 import { requestStoreFor, bindLive } from './request-store.js';
+// W34-E (Д75): расход таблицей — из полей `usage`/`wrong_model` детали (K1).
+import { mountUsageTable } from './usage-table.js';
 // W27-E2 §1: счётчик с сервера, «Не актуально» с возвратом, тихий 409.
 import {
   needsYouCount, staleSummary, dismissBody, restoreBody, isAlreadyDecided, toastOnce,
@@ -132,6 +134,8 @@ export function createAside(R) {
   ensureCss('css/view-proposal.css');
   // W20-U4 (P9): строка «Ответ учтён: …» у вопроса.
   ensureCss('css/reaction-notice.css');
+  // W34-E (Д75): таблица расхода — свои стили (узкая колонка, обе темы).
+  ensureCss('css/usage.css');
   // W14-H §12: шаги — план руководителя с окном шага, не галочки.
   const stepsBlock = createSteps(R);
   // W22-AP2: «Участник хочет выполнить команду» — отдельный вид элемента в
@@ -174,10 +178,14 @@ export function createAside(R) {
           : answerBodyFor(q, text);
         if (needExplanation && text) body.text = text;
         if (needExplanation) body.need_explanation = true;
-        await ctx.api.post(`/api/requests/${encodeURIComponent(rid)}/actions`, body);
+        const res = await ctx.api.post(`/api/requests/${encodeURIComponent(rid)}/actions`, body);
         keepValues.delete('q:' + q.id);
+        // W34 (C-13): сервер решает, ответ это или «не знаю» (вопрос отложен).
+        const answerState = String((res && res.answer && res.answer.state) || '');
         ctx.toast(needExplanation ? ANSWERS_RU.explainSent
-          : 'Ответ отправлен — руководитель увидит его у вопроса', 'ok');
+          : (answerState === 'postponed'
+            ? 'Вы ответили «не знаю» — вопрос отложен и остался открытым'
+            : 'Ответ отправлен — руководитель увидит его у вопроса'), 'ok');
         await refresh({ force: true });
       } catch (err) {
         ctx.toast((err && err.message) || 'Не удалось отправить ответ', 'danger');
@@ -647,7 +655,7 @@ export function createAside(R) {
     const send = h('button', {
       type: 'button', class: 'btn btn--primary btn--sm req-q__send', 'data-action': 'answer',
       title: 'Отправить ответ руководителю (Ctrl+Enter)',
-    }, icon('send', { size: 12 }), 'Отправить');
+    }, icon('send', { size: 12 }), 'Отправить ответ');
     send.addEventListener('click', () => answerQuestion(q, ta, send));
     ta.addEventListener('keydown', (ev) => {
       if (ev && ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
@@ -1000,7 +1008,9 @@ export function createAside(R) {
     const details = h('details', {
       class: 'req-side__fold',
       'data-fold': 'answers',
-      open: foldState(rid, 'answers', Boolean(total)) ? true : null,
+      // W34-G3 (P1-5): повторы сами раскрывают блок — иначе «Скрыто повторов»
+      // остаётся за закрытой створкой «Нужен ваш ответ 0» и его не видно.
+      open: foldState(rid, 'answers', Boolean(total || view.repeats)) ? true : null,
     });
     const summary = h('summary', { class: 'req-side__fold-head req-side__fold-head--pin' });
     const box = h('div', { class: 'req-side__fold-body', 'data-answers-body': '' });
@@ -1193,30 +1203,6 @@ export function createAside(R) {
   }
 
   /**
-   * W30-C: «пакет решений» — неблокирующие вопросы одним компактным списком.
-   * Свёрнут: работу они не держат, но ответить можно здесь же (без тупика).
-   */
-  function packageBlock(questions) {
-    const body = h('div', {
-      class: 'req-side__body req-q__list req-q__packet-list',
-      'data-question-list': 'packet',
-      'data-scroll-key': 'questions-packet',
-    });
-    reconcileQuestions(body, questions);
-    const n = questions.length;
-    return h('details', {
-      class: 'req-side__packet', 'data-question-packet': String(n),
-      'data-key': 'blk-packet',
-    },
-    h('summary', { class: 'req-side__packet-sum small' },
-      icon('chevron-right', { size: 11 }),
-      h('span', null, 'Пакет решений: ' + countNoun(n, ['вопрос', 'вопроса', 'вопросов'])
-        + ' — работу не блокируют, можно ответить позже'),
-      h('span', { class: 'chip chip--muted tnum' }, String(n))),
-    body);
-  }
-
-  /**
    * W30-C: отложенные вопросы — свёрнутый список с «Вернуть» у каждого.
    *
    * «Отложить» не должен превращаться в чёрную дыру: пункт уходит из счёта
@@ -1242,6 +1228,55 @@ export function createAside(R) {
   }
 
   /**
+   * W34-G3 (P1-5): «Это не повтор, показать» — вернуть скрытый повтор в список.
+   * Тот же механизм, что «Вернуть» у снятого вопроса: отметка в реестре ответов
+   * задачи, данные карточки не меняются.
+   */
+  async function unrepeatQuestion(item, btn) {
+    const qid = String((item && (item.id || item.question_id)) || '').trim();
+    if (!qid || !ctx || !ctx.api) return;
+    await locked(btn, async () => {
+      try {
+        await ctx.api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
+          { action: 'question_unrepeat', question_id: qid });
+        if (ctx.toast) ctx.toast('Вопрос вернулся в список: это не повтор', 'ok');
+        if (typeof refresh === 'function') await refresh({ force: true, quiet: true });
+      } catch (err) {
+        if (ctx.toast) {
+          ctx.toast((err && err.message) || 'Не удалось вернуть вопрос', 'danger');
+        }
+      }
+    }, { label: 'Возврат вопроса' });
+  }
+
+  /**
+   * Блок «Скрыто повторов: N» (K2, Д78): свёрнутая строка с раскрытием.
+   * W34-G3: показывается и при нуле открытых вопросов (раньше ранний выход
+   * «Сейчас от вас ничего не нужно» не давал блоку отрисоваться — P1-5 QA).
+   * У каждого повтора — чей ответ его закрыл и кнопка «Вернуть в список».
+   */
+  function repeatQuestionsBlock(view) {
+    const rows = (view.repeatItems || []).map((it) => {
+      const ref = String((it && it.answered_ref) || '');
+      return h('li', { class: 'req-side__repeat-row', 'data-repeat-id': String((it && it.id) || '') },
+        h('span', null, String(it && it.text || '')),
+        ref ? h('span', { class: 'muted' }, ' · отвечено ранее: ' + ref) : null,
+        h('button', {
+          class: 'btn btn--ghost btn--sm', type: 'button', 'data-act': 'repeat-undo',
+          title: 'Это не повтор: вернуть вопрос в список открытых',
+          onclick: (e) => unrepeatQuestion(it, e && e.currentTarget),
+        }, 'Вернуть в список'));
+    });
+    return h('details', {
+      class: 'req-side__hint small muted', 'data-repeat-questions': String(view.repeats),
+      'data-key': 'blk-repeats',
+      title: 'Эти вопросы повторяют темы, на которые вы уже ответили. Ответ окончательный — спрашивать заново не нужно. Если вопрос всё-таки новый, верните его в список.',
+    },
+    h('summary', null, 'Скрыто повторов: ' + String(view.repeats)),
+    rows.length ? h('ul', null, rows) : null);
+  }
+
+  /**
    * Содержимое «Нужен ваш ответ»: только пункты с действием (W26 §1, T1).
    * Перерисовывается из стора, не дожидаясь опроса страницы.
    */
@@ -1257,6 +1292,15 @@ export function createAside(R) {
         title: (total ? 'Из чего складывается число: ' + view.inbox.full : 'Сейчас от вас ничего не нужно')
           + (view.inbox.fromServer ? ' · счёт сервера' : ''),
       }, String(total)));
+    // W34-G3 (P1-5): счётчик повторов виден и в свёрнутой створке — человек
+    // не должен открывать «Нужен ваш ответ 0», чтобы узнать о скрытых повторах.
+    if (view.repeats) {
+      summary.appendChild(h('span', {
+        class: 'chip chip--muted req-side__fold-repeat tnum',
+        'data-repeat-badge': String(view.repeats),
+        title: 'Скрыто повторов: ' + String(view.repeats) + ' — раскройте блок, чтобы увидеть',
+      }, 'Скрыто повторов: ' + String(view.repeats)));
+    }
     fill(box);
 
     // W27-E2 §1: массовое закрытие неактуального у завершённого запроса — в самом
@@ -1275,6 +1319,9 @@ export function createAside(R) {
     if (!total) {
       box.appendChild(h('div', { class: 'req-side__body' },
         h('div', { class: 'req-aside-empty' }, 'Сейчас от вас ничего не нужно: команда продолжает работу.')));
+      // W34-G3 (P1-5): «Скрыто повторов» не прячется за «ничего не нужно»:
+      // повторы есть и тогда, когда открытых вопросов нет (все закрыты ответом).
+      if (view.repeats) box.appendChild(repeatQuestionsBlock(view));
       // W29-P2 п.2: системная пауза видна и здесь — человек должен понимать, почему
       // карточка стоит, даже когда от него ничего не требуется.
       if (view.pauses && view.pauses.length) box.appendChild(pausesBlock(view.pauses));
@@ -1300,13 +1347,16 @@ export function createAside(R) {
     // Одна общая подсказка блока — над вопросами, а не у каждого (B15).
     if (view.openQs.length) box.appendChild(answerHintLine());
 
-    if (view.blockingQs.length) {
+    if (view.blockingQs.length || view.packetQs.length) {
+      // Список открытых вопросов — ОДИН: блокирующие и неблокирующие вместе.
+      // F3 волны 34: отдельного входа «Пакет решений» больше нет (Д81 — слово
+      // «пакет» с экрана убрано), но неблокирующие вопросы не пропали: они
+      // здесь же, полными карточками с полем ответа.
+      const answerQs = view.blockingQs.concat(view.packetQs);
       // Первый вопрос списка открыт по умолчанию (R5 §7.2): пока человек не
-      // выбрал другой, `openQId` = null и раскрыт ровно первый. W30-C: этот
-      // первый — БЛОКИРУЮЩИЙ: иначе форма оказывалась в свёрнутом «пакете
-      // решений», а список начинался с одних заголовков без поля ответа.
-      if (openQId == null && view.blockingQs[0] && view.blockingQs[0].id) {
-        openQId = String(view.blockingQs[0].id);
+      // выбрал другой, `openQId` = null и раскрыт ровно первый.
+      if (openQId == null && answerQs[0] && answerQs[0].id) {
+        openQId = String(answerQs[0].id);
       }
       const list = h('div', {
         class: 'req-side__body req-q__list', 'data-question-list': '',
@@ -1314,14 +1364,9 @@ export function createAside(R) {
         title: 'J — следующий вопрос, K — предыдущий',
         'data-scroll-key': 'questions-open',
       });
-      reconcileQuestions(list, view.blockingQs);
+      reconcileQuestions(list, answerQs);
       box.appendChild(list);
     }
-
-    // W30-C (§1 п.3): «пакет решений» — неблокирующие вопросы компактным
-    // списком. Они не держат работу, поэтому не спорят с блокирующими за место
-    // на экране; каждый по-прежнему открывается и отвечается.
-    if (view.packetQs.length) box.appendChild(packageBlock(view.packetQs));
 
     // W30-C: отложенные вопросы — свёрнуто, с возвратом (без тупиков).
     if (view.postponedQs.length) box.appendChild(postponedBlock(view.postponedQs));
@@ -1333,6 +1378,10 @@ export function createAside(R) {
       }, icon('list-unordered', { size: 11 }),
       h('span', null, 'Похожие вопросы скрыты как дубли: ' + String(view.duplicates))));
     }
+
+    // W34-B (Д78, K2): повторы уже отвеченных тем — счётчик с раскрытием.
+    // Вопрос не «потерян»: видно, что именно скрыто и что вы уже ответили.
+    if (view.repeats) box.appendChild(repeatQuestionsBlock(view));
 
     if (view.openDecisions.length) {
       box.appendChild(h('div', { class: 'req-side__subhead small muted' },
@@ -1697,11 +1746,11 @@ export function createAside(R) {
     const future = Array.isArray(detail.future_questions) ? detail.future_questions : [];
 
     const openQs = questions.filter((q) => q && qOpen(q));
-    // W30-C (§1 п.3): блокирующие вопросы — первыми и полными карточками;
-    // неблокирующие — «пакетом решений» (компактный список, работу не держат).
+    // W30-C (§1 п.3): блокирующие вопросы — первыми и полными карточками.
+    // F3 волны 34: неблокирующие больше НЕ прячутся в отдельный «пакет» — они
+    // идут в общем списке (packetQs), чтобы «Ждёт вашего ответа» вело к вопросу.
     // Если поле `blocking` не пришло вовсе (старый сервер), вопрос считается
-    // блокирующим: раньше любой открытый вопрос держал работу, и прятать его в
-    // свёрнутый пакет было бы враньём.
+    // блокирующим: раньше любой открытый вопрос держал работу.
     const blockingQs = openQs.filter((q) => q.blocking !== false);
     const packetQs = openQs.filter((q) => q.blocking === false);
     // W30-C: отложенные — отдельный свёрнутый список с «Вернуть».
@@ -1740,6 +1789,10 @@ export function createAside(R) {
       counts: needsYouCount(detail),
       // W30-C: сколько похожих вопросов сервер скрыл как дубли темы (§1).
       duplicates: Math.max(0, Number(detail.questions_summary && detail.questions_summary.hidden_duplicates) || 0),
+      // W34-B (Д78, K2): повторы уже отвеченных тем — счётчик и раскрытие.
+      repeats: Math.max(0, Number(detail.questions_repeat && detail.questions_repeat.hidden_count) || 0),
+      repeatItems: Array.isArray(detail.questions_repeat && detail.questions_repeat.items)
+        ? detail.questions_repeat.items.slice(0, 20) : [],
       // W27-E2 §1: сколько пунктов можно закрыть разом у завершённого запроса.
       stale: staleSummary(detail, {
         isOpenQuestion: (q) => Boolean(q) && !q.answered && !q.dismissed && !qPostponed(q),
@@ -1870,10 +1923,21 @@ export function createAside(R) {
         h('a', { class: 'req-aside__scope-link', href: backlogHref, title: 'Все дела комнаты: шаги, вопросы, решения' },
           'Все дела комнаты →'))));
 
-    // W28-E: строка расхода запроса — «Расход: N вызовов, M тыс. токенов (база/тело/инструменты)».
-    // Модуль грузится лениво: колонка не ждёт расхода и не падает, если его нет.
-    import('./usage-line.js').then((m) => m.mountUsage(wrap, rid, (ctx && ctx.api) || null))
-      .catch(() => {});
+    // W34-E (Д75): расход — таблицей по моделям, если сервер отдал поля K1
+    // (`usage`/`wrong_model` в детали задачи). Старые задачи без полей получают
+    // прежнюю строку (`usage-line.js`) — открываются как раньше, без ошибок.
+    if (R.detail && R.detail.usage) {
+      mountUsageTable(wrap, {
+        rid,
+        usage: R.detail.usage,
+        wrongModel: R.detail.wrong_model,
+      });
+    } else {
+      // Прежний путь (W28-E): строка расхода из `GET /api/requests/<rid>/usage`.
+      // Модуль грузится лениво: колонка не ждёт расхода и не падает, если его нет.
+      import('./usage-line.js').then((m) => m.mountUsage(wrap, rid, (ctx && ctx.api) || null))
+        .catch(() => {});
+    }
 
     // Закреплённый блок: то, что ждёт Михаила, — первым и всегда раскрытым.
    

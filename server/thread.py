@@ -49,7 +49,15 @@ NOTE_MARK = "[Михаил · уточнение]"
 ACK_MARK = "[Михаил · учтено]"
 #: метка передачи работы руководителем участнику
 LEAD_MARK = "[Руководитель → "
+#: Заголовок карточек-сообщений, созданных до волны 34: по нему их ищут
+#: `svod_live.py`/`card_budget.py` и старые записи. НЕ видимое имя: новые карточки
+#: получают `note_title(cfg)` — имя владельца из настройки (Д79).
 NOTE_TITLE = "Уточнение от Михаила"
+#: С какого текста начинается ЛЮБОЙ заголовок карточки-сообщения (старый и новый).
+NOTE_TITLE_PREFIX = "Уточнение от "
+#: Подпись по умолчанию, когда имя владельца не задано («Вы» — форма обращения,
+#: в заголовке карточки она читалась бы как «Уточнение от Вы»).
+NOTE_TITLE_ANON = "Уточнение от человека"
 NOTE_KEY_PREFIX = "tr-note-"
 URGENT_LINE = ("СРОЧНО: пересмотри план целиком — перечитай все карточки запроса, "
                "пересобери оставшиеся шаги (новые карточки — kanban_create) и отрази новый "
@@ -193,10 +201,10 @@ def role_label(profile: str, room: dict) -> str:
 
 
 def author_label(cfg, room: dict, profile: str, roster: dict | None = None) -> str:
-    """Подпись автора: «Михаил» или «Антон · исполнитель» (не `team-lawyer`)."""
+    """Подпись автора: имя владельца из настройки или «Антон · исполнитель»."""
     name = str(profile or "").strip()
     if not name or name == "mikhail":
-        return "Михаил"
+        return _owner_name(cfg)
     if name == "system":
         return "Диалог задачи"
     roster = _profiles(cfg) if roster is None else roster
@@ -207,19 +215,23 @@ def author_label(cfg, room: dict, profile: str, roster: dict | None = None) -> s
 
 # ---------------------------------------------------------------- карточки «Уточнение»
 
-def _note_cards(con, root_id: str, tenant: str) -> list[dict]:
-    """Карточки «Уточнение от Михаила» этого запроса (не дочерние корня, tenant комнаты).
+def _note_cards(con, root_id: str, tenant: str, titles=None) -> list[dict]:
+    """Карточки «Уточнение от …» этого запроса (не дочерние корня, tenant комнаты).
 
     Префикс ключа экранируется (`like_prefix`): `_` в id запроса — не «любой символ», иначе
     шаблон цеплял бы карточки чужих запросов с похожим id (B-49b).
+
+    `titles` — оба допустимых заголовка: новый (имя владельца из настройки) и
+    прежний «Уточнение от Михаила» (карточки, созданные до волны 34).
     """
     key_like = like_prefix(NOTE_KEY_PREFIX + root_id)
     rows = _rows(con, "SELECT id,title,body,status,assignee,created_at,idempotency_key "
                       "FROM tasks WHERE COALESCE(idempotency_key,'') LIKE ? ESCAPE '\\'", (key_like,))
     if not rows and tenant:
+        want = tuple(titles or (NOTE_TITLE,))
         rows = _rows(con, "SELECT id,title,body,status,assignee,created_at,idempotency_key "
-                          "FROM tasks WHERE title = ? AND COALESCE(tenant,'') = ?",
-                     (NOTE_TITLE, tenant))
+                          "FROM tasks WHERE title IN (%s) AND COALESCE(tenant,'') = ?"
+                     % _marks(want), list(want) + [tenant])
     out = []
     for row in rows:
         body = str(row["body"] or "")
@@ -235,7 +247,7 @@ def _open_note(cfg, board: str, root_id: str, tenant: str) -> dict:
     if con is None:
         return {}
     try:
-        cards = _note_cards(con, root_id, tenant)
+        cards = _note_cards(con, root_id, tenant, (note_title(cfg), NOTE_TITLE))
     finally:
         con.close()
     for card in cards:
@@ -270,7 +282,7 @@ def _comment_item(cfg, room: dict, row, roster: dict) -> dict:
     item = {"id": "c%d" % int(row["id"]), "at": int(row["created_at"] or 0),
             "author_kind": "mikhail" if mikhail else "agent",
             "author": "mikhail" if mikhail else author,
-            "author_label": "Михаил" if mikhail else author_label(cfg, room, author, roster),
+            "author_label": _owner_name(cfg) if mikhail else author_label(cfg, room, author, roster),
             "text": body, "task_id": str(row["task_id"] or "") or None,
             "kind": "message" if mikhail else "comment"}
     if mikhail:
@@ -329,6 +341,61 @@ def _short(text: str, limit: int = 90) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+#: Размер части длинного сообщения. Режем ТОЛЬКО по границе части и с явной
+#: пометкой «часть i из n» — текст человека не теряется (Д80, W34-C1).
+PART_MAX = 3500
+
+
+def _split_text(text: str, limit: int = PART_MAX) -> list:
+    """Длинный текст → части без потери знаков (по строкам, затем по словам)."""
+    value = str(text or "")
+    if len(value) <= limit:
+        return [value] if value else [""]
+    parts, buf = [], ""
+    for line in value.split("\n"):
+        while len(line) > limit:                 # строка длиннее части — режем по словам
+            cut = line.rfind(" ", 0, limit)
+            cut = cut if cut > limit // 2 else limit
+            piece, line = line[:cut], line[cut:].lstrip()
+            if buf:
+                parts.append(buf)
+                buf = ""
+            parts.append(piece)
+        if buf and len(buf) + 1 + len(line) > limit:
+            parts.append(buf)
+            buf = line
+        else:
+            buf = (buf + "\n" + line) if buf else line
+    if buf:
+        parts.append(buf)
+    return parts or [""]
+
+
+def _owner_name(cfg) -> str:
+    """Подпись владельца из настроек (Д79). Внутренний id `mikhail` не меняется."""
+    try:
+        try:
+            from . import delivery as delivery_mod
+        except ImportError:                      # pragma: no cover - плоский импорт
+            import delivery as delivery_mod       # type: ignore
+        return str(delivery_mod.owner(cfg).get("name") or "Вы")
+    except Exception:                            # noqa: BLE001 - подпись вторична
+        return "Вы"
+
+
+def note_title(cfg) -> str:
+    """Заголовок НОВОЙ карточки-сообщения — имя владельца из настройки (Д79).
+
+    Внутренний id и прежний заголовок (`NOTE_TITLE`) остаются для поиска старых
+    карточек. «Вы» — форма обращения, в заголовке она не читается («Уточнение от
+    Вы»), поэтому по умолчанию — «Уточнение от человека».
+    """
+    name = str(_owner_name(cfg) or "").strip()
+    if not name or name == "Вы":
+        return NOTE_TITLE_ANON
+    return NOTE_TITLE_PREFIX + "«%s»" % name
+
+
 def _run_rows(con, ids: list) -> list:
     if not ids:
         return []
@@ -362,7 +429,7 @@ def get_thread(cfg, root_id, *, room=None, board=None, limit: int = _MAX_ITEMS) 
     if con is None:
         return []
     try:
-        notes = _note_cards(con, root, _tenant(room))
+        notes = _note_cards(con, root, _tenant(room), (note_title(cfg), NOTE_TITLE))
         tree = set(tree_ids(cfg, board, root)) or {root}
         tree |= {str(note["id"]) for note in notes}
         ids = sorted(tree)
@@ -497,7 +564,7 @@ def note_contract_text(cfg, room: dict, root: str, lead: str, urgent: bool = Fal
     tenant = _tenant(room)
     team = _team_line(cfg, room)
     lines = [
-        "Подробная инструкция к карточке «%s» (краткая версия — в карточке)." % NOTE_TITLE,
+        "Подробная инструкция к карточке «%s» (краткая версия — в карточке)." % note_title(cfg),
         "Запрос: %s. Руководитель комнаты: %s." % (root, lead),
         "Что сделать:",
         "а) Перечитай корень и все карточки запроса: kanban_show(task_id=\"%s\") — статусы, тела, "
@@ -511,7 +578,7 @@ def note_contract_text(cfg, room: dict, root: str, lead: str, urgent: bool = Fal
         "kanban_link. Переназначить существующую карточку инструментом нельзя — создавай новую."
         % (root, tenant),
         "г) Остальных не трогай, работу не останавливай: kanban_block — только если без ответа "
-        "Михаила продолжать нельзя.",
+        "владельца продолжать нельзя.",
         "д) На корне оставь комментарий: kanban_comment(task_id=\"%s\", body=\"Принял; передал: "
         "<кому и что>\")." % root,
         "е) Заверши СВОЮ карточку: kanban_complete(summary=<короткий свод: что учтено и кому "
@@ -531,7 +598,7 @@ def note_contract_text(cfg, room: dict, root: str, lead: str, urgent: bool = Fal
             "\"note\":\"почему меняешь карту\"}}. Поля направления те же, что в карте: title, goal, "
             "owner, members, depends_on, due, reason (и status). Правки текста, сроков, "
             "исполнителей и статуса приложение применит само; новые направления и перезапуск "
-            "сделанного ждут «Запустить» у Михаила. Исполнители — только из состава комнаты.",
+            "сделанного ждут «Запустить» у владельца. Исполнители — только из состава комнаты.",
         ]
     lines += [
         "Твой свод и комментарии попадут в диалог запроса автоматически. Работать можно только "
@@ -614,7 +681,7 @@ def build_note_body(cfg, room: dict, root: str, row: dict, text: str, attach=Non
     title = str(row.get("title") or "")
     status = _STATUS_RU.get(str(row.get("status") or ""), str(row.get("status") or ""))
     lines = [
-        "СООБЩЕНИЕ МИХАИЛА (дословно, передано приложением «Комната команды»):",
+        "СООБЩЕНИЕ ВЛАДЕЛЬЦА (дословно, передано приложением «Комната команды»):",
         "<<<УТОЧНЕНИЕ>>>", text, "<<<КОНЕЦ УТОЧНЕНИЯ>>>", "",
         "Запрос: %s «%s» (сейчас %s)." % (root, _short(title, 120), status or "неизвестно"),
     ]
@@ -646,7 +713,7 @@ def _create_note(cfg, room: dict, board: str, root: str, row: dict, text: str, a
     # модель для рутинного сведения, если комната её выбрала, иначе модель руководителя.
     model_args, settings = _routine_args(cfg, room, lead)
     try:
-        args = ["create", NOTE_TITLE, opt("assignee", lead), opt("tenant", _tenant(room)),
+        args = ["create", note_title(cfg), opt("assignee", lead), opt("tenant", _tenant(room)),
                 opt("created-by", CREATED_BY), *model_args, opt("idempotency-key", key),
                 opt("body-file", path), "--json"]
         data, _ms = _run_json(cfg, board, args)
@@ -720,7 +787,7 @@ def _last_comment_text(cfg, board: str, root: str) -> dict:
         return {}
     row = rows[0]
     return {"id": "c%d" % int(row["id"]), "at": int(row["created_at"] or 0),
-            "author_kind": "mikhail", "author": "mikhail", "author_label": "Михаил",
+            "author_kind": "mikhail", "author": "mikhail", "author_label": _owner_name(cfg),
             "text": str(row["body"] or ""), "task_id": root, "kind": "message"}
 
 
@@ -748,8 +815,8 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False) -> dic
     comment = NOTE_MARK + " " + value
     if attach:
         comment += "\n\nПриложенные файлы:\n" + "\n".join("- " + path for path in attach)
-    _comment(cfg, board, root, comment)                      # 1) сразу видно в диалоге
-    note = _open_note(cfg, board, root, _tenant(room))       # 2) пакетирование
+    comment_id = _comment(cfg, board, root, comment)   # 1) сразу видно в диалоге
+    note = _open_note(cfg, board, root, _tenant(room))  # 2) пакетирование
     if note:                                                 #    открытая — дописываем
         card_id = assert_task_id(str(note["id"]), "task_id")
         _comment(cfg, board, card_id, comment)
@@ -759,6 +826,17 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False) -> dic
         merged = False
     result = {"routed_to": lead, "merged": merged, "task_id": card_id,
               "status": str(row.get("status") or "")}
+    # W34-C1 (Д77 б): журнал доставки — что и сколько знаков реально ушло.
+    try:
+        try:
+            from . import delivery as delivery_mod
+        except ImportError:                      # pragma: no cover - плоский импорт
+            import delivery as delivery_mod       # type: ignore
+        delivery_mod.record(cfg, root, "c%d" % int(comment_id or 0), card_id=card_id,
+                            chars=len(comment), chars_delivered=len(comment),
+                            truncated=False, kind="message")
+    except Exception:                            # noqa: BLE001 - журнал вторичен
+        pass
     if result["status"] == "done":                            # 3) готово → на доработку
         result["revision"] = _revise(cfg, room, board, root, value)
     elif _failed(row):                                       #    упало → повтор
@@ -766,7 +844,7 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False) -> dic
     thread = get_thread(cfg, root, room=room, board=board)
     message = _last_comment_text(cfg, board, root) or {
         "id": "c0", "at": int(time.time()), "author_kind": "mikhail", "author": "mikhail",
-        "author_label": "Михаил", "text": comment, "task_id": root, "kind": "message"}
+        "author_label": _owner_name(cfg), "text": comment, "task_id": root, "kind": "message"}
     result["message"], result["thread"] = message, thread
     _sync_vault(cfg, room, root)
     return result
@@ -812,7 +890,7 @@ def build_answer_body(cfg, room: dict, root: str, row: dict, question: dict, tex
                        if need_explanation else
                        ("<<<ОТВЕТ>>>", "ОТВЕТ МИХАИЛА НА ВОПРОС (отвечено именно на этот вопрос)"))
     lines = [
-        "СООБЩЕНИЕ МИХАИЛА (дословно, передано приложением «Комната команды»):",
+        "СООБЩЕНИЕ ВЛАДЕЛЬЦА (дословно, передано приложением «Комната команды»):",
         caption + ":",
         "Вопрос: %s «%s»" % (qid, qtext),
         marker, text, "<<<КОНЕЦ>>>", "",
@@ -829,7 +907,7 @@ def build_answer_body(cfg, room: dict, root: str, row: dict, question: dict, tex
             "б) Ответь ПОЯСНЕНИЕМ в ветке простым русским языком, 2–4 предложения, без жаргона: "
             "kanban_comment(task_id=\"%s\", body=\"[Руководитель · пояснение по вопросу %s] …\") — "
             "что это такое, зачем нужно и какие есть варианты выбора." % (root, qid),
-            "в) После пояснения снова жди решения Михаила; остальную работу не останавливай.",
+            "в) После пояснения снова жди решения владельца; остальную работу не останавливай.",
             "г) Заверши свою карточку: kanban_complete(summary=<что пояснил и по-русски>, "
             "metadata={\"explained\":[\"%s\"]})." % qid,
         ]
@@ -1177,7 +1255,12 @@ def build_svod_feedback_body(cfg, room: dict, root: str, row: dict, items: list,
                        "file": "файл"}.get(str(anchor.get("kind") or ""), "место свода")
             where = "%s «%s»" % (kind_ru, anchor.get("title") or anchor.get("id") or "")
         lines.append("%d)%s" % (number, (" " + where) if where else ""))
-        lines.append("   %s" % str(item.get("text") or "")[:4000])
+        # W34-C1 (Д80): не режем молча на 4000 знаках — длинное делим на части
+        # с явной пометкой «часть i из n»; текст человека доходит целиком.
+        parts = _split_text(item.get("text") or "")
+        for part_no, part in enumerate(parts, start=1):
+            mark = ("   (часть %d из %d)" % (part_no, len(parts))) if len(parts) > 1 else ""
+            lines.append("   %s%s" % (part, mark))
     files = [str(path) for path in (attachments or []) if str(path or "").strip()]
     if files:
         lines.append("вложения человека: " + ", ".join(files[:10]))
@@ -1236,11 +1319,25 @@ def post_svod_feedback(cfg, room, rid, items, version: int = 0,
     head = ("[сборка картины свода v%d]" % max(0, int(version or 0))
             if str(intent) == "build_picture" else
             "[обсуждение свода v%d]" % max(0, int(version or 0)))
-    text = "\n".join([head] + ["%d) %s%s" % (
-        number,
-        ("%s: " % _svod_anchor_ru(item.get("anchor"))) if item.get("anchor") else "",
-        _short(item.get("text") or "", 1200)) for number, item in enumerate(rows, start=1)])
-    _comment(cfg, board, root, text)
+    lines = [head]
+    for number, item in enumerate(rows, start=1):
+        parts = _split_text(item.get("text") or "", limit=1200)
+        where = ("%s: " % _svod_anchor_ru(item.get("anchor"))) if item.get("anchor") else ""
+        for part_no, part in enumerate(parts, start=1):
+            mark = (" (часть %d из %d)" % (part_no, len(parts))) if len(parts) > 1 else ""
+            lines.append("%d) %s%s%s" % (number, where if part_no == 1 else "", part, mark))
+    text = "\n".join(lines)
+    comment_id = _comment(cfg, board, root, text)
+    try:                                         # W34-C1 (Д77 б): журнал доставки
+        try:
+            from . import delivery as delivery_mod
+        except ImportError:                      # pragma: no cover - плоский импорт
+            import delivery as delivery_mod       # type: ignore
+        delivery_mod.record(cfg, root, "c%d" % int(comment_id or 0),
+                            chars=len(text), chars_delivered=len(text),
+                            truncated=False, kind="svod_feedback", version=int(version or 0))
+    except Exception:                            # noqa: BLE001 - журнал вторичен
+        pass
     note = _open_note(cfg, board, root, _tenant(room))
     if note:
         card_id = assert_task_id(str(note["id"]), "task_id")
@@ -1267,7 +1364,8 @@ def _svod_anchor_ru(anchor) -> str:
     return "%s «%s»" % (kind_ru, title) if title else kind_ru
 
 
-__all__ = ["NOTE_MARK", "ACK_MARK", "LEAD_MARK", "NOTE_TITLE", "URGENT_LINE", "LEAD_TOOLS", "ROLE_RU",
+__all__ = ["NOTE_MARK", "ACK_MARK", "LEAD_MARK", "NOTE_TITLE", "NOTE_TITLE_PREFIX",
+           "NOTE_TITLE_ANON", "note_title", "URGENT_LINE", "LEAD_TOOLS", "ROLE_RU",
            "get_thread", "post_message", "post_ack", "build_note_body", "build_note_instruction",
            "note_contract_path", "ensure_note_contract_file", "author_label", "role_label",
            "card_row", "NOTE_KEY_PREFIX",

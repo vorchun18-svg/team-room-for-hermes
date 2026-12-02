@@ -220,7 +220,8 @@ test('stepWhy / stepOwner / stepReactionLine', () => {
 
   assert.equal(stepOwner({ owner: 'team-cfo' }, { members: [{ profile: 'team-cfo', role: 'worker' }] }).profile, 'team-cfo');
   assert.equal(stepOwner({}).title, 'не назначен');
-  assert.equal(stepOwner({ owner: 'mikhail' }).title, 'Михаил');
+  // Волна 34 (K3): подпись владельца — из настройки, по умолчанию «Вы».
+  assert.equal(stepOwner({ owner: 'mikhail' }).title, 'Вы');
 
   assert.equal(stepReactionLine(STEPS[0]), null);
   const pending = stepReactionLine(STEPS[2]);

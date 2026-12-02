@@ -415,6 +415,7 @@ export async function mount(el, ctx) {
   let disposed = false;
   let seq = 0;
   let composerInst = null;
+  let composerPromise = null;
   let composerFailed = false;
 
   const head = h('div', { class: 'tasks__head' },
@@ -481,32 +482,45 @@ export async function mount(el, ctx) {
     composeToggle.setAttribute('title', state.composeCollapsed ? 'Развернуть поле задачи' : 'Свернуть поле задачи');
   }
 
-  /** Смонтировать композер один раз (фоном: доска уже на экране). */
-  async function ensureComposer() {
-    if (composerInst || composerFailed || disposed) return composerInst;
-    try {
-      const factory = typeof ctx.composerMount === 'function'
-        ? ctx.composerMount
-        : async (target, c) => {
-          const mod = await import('./composer.js');
-          return mod.mount(target, c);
-        };
-      composerInst = await factory(composerBody, Object.assign({}, ctx, {
-        room: ctx.room && ctx.room.id ? ctx.room : { id: roomId },
-        embed: true,
-        heading: false,
-        onSent: () => {
-          state.composeNote = 'Задача отправлена — она появится на доске';
-          load({ quiet: true });
-        },
-      }));
-    } catch (err) {
-      composerFailed = true;
-      composerBody.replaceChildren(h('div', { class: 'tasks-compose__fallback small muted' },
-        'Поле задачи не загрузилось. Обновите страницу (Ctrl+R) — доска работает и без него.'));
-      if (typeof console !== 'undefined' && console.warn) console.warn('[tasks] композер не смонтирован', err);
-    }
-    return composerInst;
+  /**
+   * Смонтировать композер ОДИН раз (фоном: доска уже на экране).
+   *
+   * W34-fix (жалоба «две кнопки Отправить»): экран монтирует композер сразу
+   * (`ensureComposer()`), а `?focus=input` после загрузки доски зовёт
+   * `focusComposer()` — второй вызов успевал пройти проверку `composerInst`
+   * ДО того, как первый `await` вернётся, и в доску вставлялись ДВА композера
+   * (две «Отправить» в двух `.cmp-compose`). Держим ОДИН общий промис:
+   * сколько бы раз ни позвали, монтаж ровно один.
+   */
+  function ensureComposer() {
+    if (composerInst || composerFailed || disposed) return Promise.resolve(composerInst);
+    if (composerPromise) return composerPromise;
+    composerPromise = (async () => {
+      try {
+        const factory = typeof ctx.composerMount === 'function'
+          ? ctx.composerMount
+          : async (target, c) => {
+            const mod = await import('./composer.js');
+            return mod.mount(target, c);
+          };
+        composerInst = await factory(composerBody, Object.assign({}, ctx, {
+          room: ctx.room && ctx.room.id ? ctx.room : { id: roomId },
+          embed: true,
+          heading: false,
+          onSent: () => {
+            state.composeNote = 'Задача отправлена — она появится на доске';
+            load({ quiet: true });
+          },
+        }));
+      } catch (err) {
+        composerFailed = true;
+        composerBody.replaceChildren(h('div', { class: 'tasks-compose__fallback small muted' },
+          'Поле задачи не загрузилось. Обновите страницу (Ctrl+R) — доска работает и без него.'));
+        if (typeof console !== 'undefined' && console.warn) console.warn('[tasks] композер не смонтирован', err);
+      }
+      return composerInst;
+    })();
+    return composerPromise;
   }
 
   /** «+ Новая задача» и «+» в колонках: развернуть поле и поставить фокус. */

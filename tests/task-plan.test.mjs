@@ -51,9 +51,10 @@ function build(plan, opts = {}) {
   resetMiniDom();
   const posts = [];
   const toasts = [];
+  const gets = [];
   const api = {
     post: async (path, body) => { posts.push({ path, body }); return { ok: true }; },
-    get: async () => opts.package || { state: 'none', files: [] },
+    get: async (path) => { gets.push(String(path)); return opts.package || { state: 'none', files: [] }; },
     fileUrl: (p) => '/api/file?path=' + encodeURIComponent(String(p)),
   };
   const el = buildTaskPlan({
@@ -71,7 +72,7 @@ function build(plan, opts = {}) {
     const body = byClass(el, 'sec__body')[0];
     if (body && body.hasAttribute('hidden')) byClass(el, 'sec__toggle')[0].dispatch('click');
   }
-  return { el, posts, toasts, api };
+  return { el, posts, toasts, gets, api };
 }
 
 /** Найти поле ввода внутри конкретного блока ответа. */
@@ -316,37 +317,22 @@ test('ветка «Свой вариант»: текст обязателен и
   assert.match(posts[0].body.text, /химчистке/);
 });
 
-/* ───────────────────────────────────── 6. пакет и передача (Д40) */
+/* ─────────────────────── 6. пакет и передача убраны из интерфейса (Д81) */
 
-test('согласованный план: пакет собирается, файлы — ссылки, передача в комнату', async () => {
-  const { el, posts } = build(planFixture({ state: 'approved' }), {
+test('согласованный план: ни пакета, ни передачи, ни запроса /package', async () => {
+  const { el, gets } = build(planFixture({ state: 'approved' }), {
     package: { state: 'built', files: [{ name: 'Утверждённый план.md', path: 'data/plan/p.md' }] },
   });
   await tick();
-  const links = byClass(el, 'task-plan__file-link');
-  assert.equal(links.length, 1);
-  assert.match(String(links[0].getAttribute('href')), /^\/api\/file\?path=/);
-  assert.match(textOf(el), /Утверждённый пакет/);
-
-  const handover = byData(el, 'data-action', 'plan-package-handover')[0];
-  assert.ok(handover, 'кнопка «Передать в комнату…» есть');
-  // Комната «Кофейня» — своя: в списке только другие.
-  const select = byClass(el, 'task-plan__room')[0];
-  select.value = 'laundry';
-  handover.dispatch('click');
-  await tick();
-  const sent = posts.find((p) => p.body.action === 'package_handover');
-  assert.deepEqual(sent.body, { action: 'package_handover', room_id: 'laundry' });
+  assert.equal(byClass(el, 'task-plan__file-link').length, 0, 'ссылок на файлы пакета нет');
+  assert.equal(byData(el, 'data-action', 'plan-package-build').length, 0, 'кнопки сборки нет');
+  assert.equal(byData(el, 'data-action', 'plan-package-handover').length, 0, 'передачи нет');
+  assert.equal(byClass(el, 'task-plan__room').length, 0, 'выбора комнаты нет');
+  assert.doesNotMatch(textOf(el), /пакет|Передать в комнату/i);
+  assert.equal(gets.filter((p) => /\/package$/.test(p)).length, 0, 'страница не спрашивает пакет');
 });
 
-test('пакета нет — «Собрать пакет» вместо пустых ссылок', async () => {
-  const { el } = build(planFixture({ state: 'approved' }), { package: { state: 'none', files: [] } });
-  await tick();
-  assert.equal(byClass(el, 'task-plan__file-link').length, 0);
-  assert.ok(byData(el, 'data-action', 'plan-package-build')[0], 'кнопка сборки — не тупик');
-});
-
-test('передача пакета видна из пакета — переживает перерисовку страницы', async () => {
+test('переданная задача: строк «передано в комнату» больше нет', async () => {
   const { el } = build(planFixture({ state: 'handed_over' }), {
     package: {
       state: 'handed_over',
@@ -355,17 +341,12 @@ test('передача пакета видна из пакета — переж�
     },
   });
   await tick();
-  const lines = byClass(el, 'task-plan__handover-done');
-  assert.equal(lines.length, 1, 'строка «передано в комнату …» из пакета, а не из памяти узла');
-  assert.match(textOf(lines[0]), /Химчистка/);
-  const link = byClass(el, 'task-plan__handover-done')[0].querySelector('a');
-  assert.match(String(link.getAttribute('href')), /t_1000c003/,
-    'ссылка на задачу целевой комнаты');
-  // Переданный план открыт: итог не прячется за стрелку.
-  assert.equal(el.getAttribute('data-open'), '1');
+  assert.equal(byClass(el, 'task-plan__handover-done').length, 0);
+  assert.doesNotMatch(textOf(el), /передано в комнату|пакет/i);
+  assert.equal(el.getAttribute('data-open'), '1', 'итог не прячется за стрелку');
 });
 
-test('модель пакета терпима к форме ответа и не рисует пустых ссылок', () => {
+test('модель пакета сохранена для старых данных, но экран её не рисует', () => {
   assert.equal(packageModel(null).present, false);
   assert.equal(packageModel({ state: 'built', files: [] }).files.length, 0);
   assert.deepEqual(packageModel({ approved: { files: [{ name: 'План.md', path: 'data/p.md' }] } }).files,

@@ -196,6 +196,115 @@ export function participantLabel(profile, opts = {}) {
   });
 }
 
+/* ───────────────────────────────────────────── подпись владельца (волна 34, K3) */
+
+/**
+ * Внутренний id владельца НЕ меняется (K3 волны 34): на сервере и в профилях он
+ * остаётся `mikhail`. Меняется только подпись — человек задаёт своё имя в
+ * настройке, и все видимые тексты берут его отсюда. По умолчанию — «Вы».
+ */
+export const OWNER_ID = 'mikhail';
+
+/** Подпись владельца, пока настройка не задана. */
+export const DEFAULT_OWNER_NAME = 'Вы';
+
+const OWNER_KEY = 'teamroom.owner_name';
+
+/** Имя владельца на этой странице (пусто — берём «Вы»). */
+let ownerName = '';
+
+/** localStorage может отсутствовать (тесты Node, приватный режим). */
+function ownerStorage() {
+  try {
+    const ls = globalThis.localStorage;
+    return ls && typeof ls.getItem === 'function' ? ls : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Задать подпись владельца. Пустое имя не затирает прежнее: у настройки есть
+ * значение по умолчанию, и «Вы» — тоже осмысленный выбор.
+ * @param {string} name
+ * @returns {string} действующая подпись
+ */
+export function setOwnerName(name) {
+  const text = String(name == null ? '' : name).replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (!text) return getOwnerName();
+  ownerName = text;
+  const ls = ownerStorage();
+  if (ls && typeof ls.setItem === 'function') {
+    try { ls.setItem(OWNER_KEY, text); } catch { /* хранилище переполнено — живём в памяти */ }
+  }
+  return ownerName;
+}
+
+/**
+ * Подпись владельца для интерфейса: `viewer.name` с сервера, иначе сохранённая,
+ * иначе «Вы». Никогда не отдаёт внутренний id.
+ * @returns {string}
+ */
+export function getOwnerName() {
+  if (ownerName) return ownerName;
+  const ls = ownerStorage();
+  if (ls && typeof ls.getItem === 'function') {
+    try {
+      const saved = String(ls.getItem(OWNER_KEY) || '').trim();
+      if (saved) { ownerName = saved; return ownerName; }
+    } catch { /* хранилище недоступно */ }
+  }
+  return DEFAULT_OWNER_NAME;
+}
+
+/** Сбросить подпись к «Вы» (тесты, смена настройки). */
+export function resetOwnerName() {
+  ownerName = '';
+  const ls = ownerStorage();
+  if (ls && typeof ls.removeItem === 'function') {
+    try { ls.removeItem(OWNER_KEY); } catch { /* нечего удалять */ }
+  }
+  return DEFAULT_OWNER_NAME;
+}
+
+/**
+ * Взять подпись из детали задачи (`viewer: {id, name}` — контракт K3).
+ * Внутренний id не трогаем, даже если сервер пришлёт другое имя.
+ * @param {object} detail
+ * @returns {string} действующая подпись
+ */
+export function applyViewer(detail) {
+  const v = detail && typeof detail === 'object' ? detail.viewer : null;
+  const name = v && typeof v === 'object' ? String(v.name || '').trim() : '';
+  return name ? setOwnerName(name) : getOwnerName();
+}
+
+/**
+ * Подпись участника: `mikhail` — имя владельца из настройки, остальные — как дали.
+ * @param {string} id
+ * @param {string} [fallback]
+ * @returns {string}
+ */
+export function ownerNameOf(id, fallback) {
+  const key = String(id == null ? '' : id).trim();
+  if (key === OWNER_ID) return getOwnerName();
+  return String(fallback == null ? '' : fallback);
+}
+
+/**
+ * Служебные метки в ДАННЫХ комментариев («[Михаил · решение …]», «[Михаил]»)
+ * сервер разбирает сам (решения, закрытия, разрешения) — в доске их НЕ меняем.
+ * Но человек не должен читать чужое имя: при отображении маркер получает
+ * подпись владельца из настройки. Одна функция на все места ленты.
+ * @param {string} text
+ * @returns {string}
+ */
+export function displayOwnerMarks(text) {
+  const s = String(text == null ? '' : text);
+  if (!s) return s;
+  return s.replace(/\[Михаил(?=\s*(?:·|\]))/g, '[' + getOwnerName());
+}
+
 export default {
   assembleLabel,
   shortJob,
@@ -207,4 +316,12 @@ export default {
   roleOf,
   labelOf,
   participantLabel,
+  OWNER_ID,
+  DEFAULT_OWNER_NAME,
+  setOwnerName,
+  getOwnerName,
+  resetOwnerName,
+  applyViewer,
+  ownerNameOf,
+  displayOwnerMarks,
 };

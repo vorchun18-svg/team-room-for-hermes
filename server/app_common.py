@@ -101,13 +101,20 @@ ACTION_ALLOWED = ("dispatch", "comment", "answer", "unblock", "reassign", "rewor
                   # W33-C2 (Д68): обсуждение ВНУТРИ свода — «Отправить» = доработка
                   # (server/svod_feedback.py) и просьба собрать картину
                   # (server/routes_picture.py). Тело — в docs/status/w33-c2-api.md.
+                  # W34-C1 (Д79): подпись владельца — меняется имя, внутренний id
+                  # `mikhail` остаётся (server/delivery.py, routes_delivery.py).
                   "spec_comment", "spec_approve", "spec_reopen",
-                  "svod_feedback", "picture_request")
+                  "svod_feedback", "picture_request", "set_owner_name",
+                  # W34-G3 (P1-5): «Это не повтор, показать» — повтор, скрытый
+                  # правилом темы, возвращается в список (отметка в реестре ответов).
+                  "question_unrepeat")
 ACTION_REQUIRED = {"answer": ("question_id",), "reassign": ("task_id", "profile"),
                    "answer_remind": ("question_id",), "step_drop": ("step_id",),
                    "step_agree": ("step_id",), "step_comment": ("step_id",),
                    "step_move": ("step_id",), "decision": ("decision_id",),
                    "question_dismiss": ("question_id",),
+                   # W34-G3 (P1-5): вернуть скрытый повтор в список.
+                   "question_unrepeat": ("question_id",),
                    "answer_option": ("question_id", "option_id"),
                    "answer_custom": ("question_id",),
                    "explain_more": ("question_id",),
@@ -233,14 +240,23 @@ def _backlog_counts(items) -> dict:
 
 
 def card_metadata(app, room: dict, rid: str, rec: dict | None = None):
-    """Metadata карточки руководителя (W33 P0-1) — первый источник блоков `tz`/`picture`/`plan`.
+    """Metadata карточки руководителя (W33 P0-1; дешёвое чтение — W34-F).
 
-    Руководитель пишет ТЗ, картину и план в `kanban_complete(metadata=…)`; normalize
-    кладёт их в `canon.extra`, а `engine_read.request_detail` отдаёт вместе с деталью.
-    Отдельные маршруты (`/spec`, `/picture`, `/plan`) берут её тем же путём, чтобы не
-    зависеть от того, положил ли руководитель JSON ещё и в комментарий.
+    Руководитель пишет ТЗ, картину и план в `kanban_complete(metadata=…)`;
+    `engine_read.card_metadata` читает только ряды карточек и их metadata — без
+    полной детали (комментарии, события, попытки). Полная деталь остаётся
+    запасным путём: если дешёвое чтение недоступно, поведение прежнее.
     """
     rec = rec if isinstance(rec, dict) else {}
+    board = room.get("board") if isinstance(room, dict) else None
+    board = board or getattr(app, "board", None)
+    try:
+        meta = app.call("engine_read", "card_metadata",
+                        ((app.cfg, board, rid, list(rec.get("extra_cards") or [])), {}))
+        if isinstance(meta, dict):
+            return meta
+    except Exception:                             # noqa: BLE001 - запасной путь ниже
+        pass
     try:
         detail = app._detail(room, rid, rec.get("extra_cards"), rec.get("critic"),
                              rec.get("answers"))

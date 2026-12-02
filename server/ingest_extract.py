@@ -160,9 +160,25 @@ def _extract(detail: dict) -> dict:
     if isinstance(report, str):
         report = {"path": report}
     if isinstance(report, dict) and report.get("path"):
-        kind = str(report.get("kind") or ("html" if str(report["path"]).lower().endswith(".html") else "spec"))
+        # Д60-хвост: вид отчёта — по РАСШИРЕНИЮ файла, а не «всё, кроме .html, —
+        # spec». Markdown-отчёт пользователя — текст, не JSON-состояние: раньше он
+        # получал kind=spec, и индексация читала его как JSON (ложное «файл
+        # повреждён» в /api/health).
+        kind = str(report.get("kind") or _report_kind(str(report["path"])))
         out["report"] = {"path": str(report["path"]), "title": _clean(report.get("title")) or None, "kind": kind}
     return out
+
+
+def _report_kind(path: str) -> str:
+    """Вид отчёта по расширению: html | md | spec (JSON) | other."""
+    ext = Path(str(path)).suffix.lower()
+    if ext in (".html", ".htm"):
+        return "html"
+    if ext in (".md", ".markdown", ".txt"):
+        return "md"
+    if ext == ".json":
+        return "spec"
+    return "other"
 
 
 def _artifact_kind(path: str) -> str:

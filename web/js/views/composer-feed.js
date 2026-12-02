@@ -22,6 +22,7 @@ import {
 } from '../ui.js';
 import { briefBadge, briefSummaryChip, summaryOf } from './plan-req.js';
 import { titleShortOf, titleHint } from '../request-title.js';
+import { getOwnerName } from '../participant-label.js';
 import { skeletonCards } from '../shell-skeleton.js';
 
 const ACTIVE = new Set(['working', 'reviewing', 'synthesizing']);
@@ -79,7 +80,7 @@ function activeNames(detail) {
 function personName(id) {
   const raw = String(id == null ? '' : id).trim();
   if (!raw) return '';
-  if (raw === 'mikhail') return 'Михаил';
+  if (raw === 'mikhail') return getOwnerName();
   return raw.replace(/^(?:biz|team|room)-/, '');
 }
 

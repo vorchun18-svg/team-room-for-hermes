@@ -229,7 +229,7 @@ class App(GuardRoutes, ReadRoutes, WriteRoutes, RoomOrderRoutes, SttRoutes):
     # --- политика тела запроса (лимит и бинарность задаёт маршрут)
     def body_policy(self, path: str | None = None) -> dict:
         """Лимит тела по маршруту: по умолчанию 8 МиБ JSON, у диктовки — 64 МиБ аудио."""
-        return stt_body_policy(path or "")
+        return paste_body_policy(path or "") or stt_body_policy(path or "")
 
     # --- маршрутизация ---
     def dispatch(self, method: str, path: str, query: dict, body: dict):
@@ -625,6 +625,24 @@ class App(GuardRoutes, ReadRoutes, WriteRoutes, RoomOrderRoutes, SttRoutes):
                     view, self._records(room_id, quiet=True), states)
             except Exception as exc:  # noqa: BLE001 - бэклог важнее меток
                 self.log.warning("бэклог: наложение ответов %s: %s" % (room_id, exc))
+        # W34-G3 (P1-5): одна цифра «Скрыто повторов» в задаче и на вкладке.
+        # Файл бэклога — снимок приёма карточек и может не знать вопроса, который
+        # уже есть в карточке; деталь читает доску напрямую. Вкладка складывает
+        # те же повторы, что отдаёт деталь каждой задачи (`answers.room_repeats`,
+        # внутри — тот же `questions.shape`). Чтение, не запись; короткий кэш.
+        if self._has_mod("questions"):
+            try:
+                room = self._room(room_id)
+                view = self.mod("answers").room_repeats(
+                    view, self._records(room_id, quiet=True),
+                    lambda root, rec: self._detail(room, root, rec.get("extra_cards"),
+                                                   rec.get("critic"), rec.get("answers")),
+                    lambda detail, stored: self.mod("questions").shape(
+                        detail, room_id=str(room.get("id") or room_id),
+                        cfg=self.cfg, stored=stored),
+                    room_id=room_id, log=self.log)
+            except Exception as exc:  # noqa: BLE001 - повторы вторичны для вкладки
+                self.log.warning("бэклог: повторы задач %s: %s" % (room_id, exc))
         return view
 
     def _report_csp(self) -> str:
@@ -828,6 +846,14 @@ from server.limits import install_limits_routes                                 
 
 install_limits_routes(App, ROUTES)
 
+# --- защита денег: потолок стоимости карточки/задачи (волна 34, A2) -----------
+# ``GET/PUT /api/cost-guard?room=`` — настройка комнаты (умолчание «выключено»).
+# Расход, остановка по потолку и суточный аудит — server/cost_guard.py,
+# server/audit_spend.py (зовёт сторож, не HTTP).
+from server.cost_guard import install_cost_routes                                # noqa: E402
+
+install_cost_routes(App, ROUTES)
+
 # --- экран «Сегодня» (W24 §3.1, пакет N2): что ждёт человека ------------------
 # ``GET /api/today`` — сводка по всем комнатам, ``POST /api/today/seen`` — отметка
 # захода (``data/state/today.json``). Правила — server/today.py.
@@ -934,6 +960,14 @@ install_storage_routes(App, ROUTES)
 from server.routes_attach_preview import install_attach_preview_routes             # noqa: E402
 
 install_attach_preview_routes(App, ROUTES)
+
+
+# --- вставка из буфера (W34-D2, Д82): ``POST /api/attachments/paste`` ---------
+# server/attachments_paste.py, server/routes_attach_paste.py. Base64 до 20 МБ,
+# проверка типа, запись только в ``<data>/attachments/<room>/<дата>/``.
+from server.routes_attach_paste import install_attach_paste_routes, paste_body_policy  # noqa: E402
+
+install_attach_paste_routes(App, ROUTES)
 
 
 # --- результаты агентов (W30-E): кто что сделал, вывод, файлы, что осталось ---
@@ -1062,6 +1096,16 @@ install_package_routes(App, ROUTES)
 from server.routes_picture import install_picture_routes                              # noqa: E402
 
 install_picture_routes(App, ROUTES)
+
+
+# --- Доставка ввода и имя владельца (W34-C1, Д77 б/Д79/Д80) ---
+# ``delivery`` у сообщений человека, ``activity`` и ``viewer`` в детали задачи;
+# ``GET/POST /api/settings/owner`` и действие ``set_owner_name`` — подпись
+# владельца (внутренний id `mikhail` не меняется) — server/delivery.py,
+# server/routes_delivery.py.
+from server.routes_delivery import install_delivery_routes                            # noqa: E402
+
+install_delivery_routes(App, ROUTES)
 
 
 # --- «Обсуждение внутри свода» (W33-S3, Д68/Д42/Д56-сервер) -------------------

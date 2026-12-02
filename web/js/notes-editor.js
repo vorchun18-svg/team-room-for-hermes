@@ -259,17 +259,24 @@ export function openNotesEditor(opts = {}) {
       + 'и только цифрами» или «Локальная модель слабая, но бесплатная — простые задачи ей».',
     'aria-label': 'Текст особенности',
   });
-  const micBtn = createMic(area, { label: 'Надиктовать', className: 'notes-ed__mic' });
   const saveBtn = h('button', { class: 'btn btn--primary notes-ed__save', type: 'button' },
     icon('check', { size: 13 }), 'Сохранить');
   const statusEl = h('span', { class: 'notes-ed__status small muted', role: 'status' });
-  const editRow = h('div', { class: 'notes-ed__editrow' }, micBtn, saveBtn, statusEl);
+  const editRow = h('div', { class: 'notes-ed__editrow' }, saveBtn, statusEl);
 
   const journalBox = h('section', { class: 'notes-ed__journal hidden',
     'aria-label': 'Журнал изменений' });
   const editorHost = h('div', { class: 'notes-ed__editor' },
     h('div', { class: 'notes-ed__entryhead' }, entryMeta, pinMark),
     area, editRow);
+  // W34-D1: микрофон — общий компонент, панель записи встаёт ПОД полем.
+  const micBtn = createMic(area, {
+    label: 'Надиктовать', className: 'notes-ed__mic', panelHost: editorHost,
+  });
+  if (editRow) {
+    if (typeof editRow.insertBefore === 'function') { try { editRow.insertBefore(micBtn, saveBtn); } catch { editRow.appendChild(micBtn); } }
+    else editRow.appendChild(micBtn);
+  }
   const rightPane = h('section', { class: 'notes-ed__right', 'aria-label': 'Редактор записи' },
     editorHost, journalBox);
 

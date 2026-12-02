@@ -80,11 +80,19 @@ def run_ps(args, env=None, timeout=180):
 
 
 def processes_with(fragment: str) -> list[int]:
-    """PID процессов python/pythonw, у которых в командной строке есть fragment."""
+    """PID процессов python/pythonw, у которых в командной строке есть fragment И `server\\app.py`.
+
+    Считаем ТОЛЬКО экземпляры сервера: дочерние helper-процессы (мост каталога моделей
+    `tools/kb_bridge.py --catalog`) живут в той же папке программы, но вторым сервером
+    не являются. Установщик останавливает сервер по тому же признаку (install.ps1:
+    «папка + server\\app.py», см. Stop-старую-копию) — ожидание теста и поведение
+    продукта совпадают, проверка «второй сервер не поднялся» остаётся строгой.
+    """
     script = (
         "@(Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe'\" "
         "| Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf('%s', "
-        "[System.StringComparison]::OrdinalIgnoreCase) -ge 0 } "
+        "[System.StringComparison]::OrdinalIgnoreCase) -ge 0 "
+                "-and $_.CommandLine -match 'app\\.py' } "
         "| Select-Object -ExpandProperty ProcessId) -join ','" % fragment
     )
     result = run_ps(["-Command", script], timeout=60)

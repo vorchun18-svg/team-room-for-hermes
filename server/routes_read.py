@@ -119,6 +119,10 @@ DETAIL_FIELDS = {
     "agent_results": "agent_results",
     # W33-S3 (K3): замечания к своду — отдельным блоком (`?fields=svod_feedback`).
     "svod_feedback": "svod_feedback",
+    # W34-B (K2): повторы уже отвеченных тем — отдельным блоком.
+    "questions_repeat": "questions_repeat",
+    # W34-A1 (K1): расход по моделям и «не на ту модель» — одним блоком.
+    "usage": "usage", "wrong_model": "wrong_model",
 }
 #: поля-ядро (RequestSummary + связи с картой проекта): остаются при любом `fields`
 DETAIL_CORE = frozenset({"id", "room", "title", "title_short", "title_source", "title_locked",
@@ -283,6 +287,8 @@ class ReadRoutes:
                    "models": self._models_state(),
                    # W23-MG1 §2.3: сводка быстрого сторожа моделей (последний тик, ошибка)
                    "guard": self._guard_state(watcher_state),
+                   # Волна 34 (A2): расход и лимит стоимости — строка из снимка сторожа
+                   "spend": self._spend_state(),
                    "watcher": watcher_state, "warnings": warnings}
         if payload["guard"].get("last_error"):
             warnings.append({"code": "model_guard_error",
@@ -294,6 +300,17 @@ class ReadRoutes:
                                  payload["models"].get("reason") or "Hermes не ответил"),
                              "detail": {"source": payload["models"].get("source"),
                                         "text": payload["models"].get("text")}})
+        # Волна 34 (A2): «расход выше потолка» и «расход растёт быстрее нормы».
+        for item in payload["spend"].get("warnings") or []:
+            if isinstance(item, dict) and item.get("code"):
+                warnings.append(item)
+        # W34-F1: карточка не остановлена — это тревога, а не «остановлено».
+        failed = (payload.get("guard") or {}).get("stop_failed") or {}
+        if int(failed.get("count") or 0):
+            warnings.append({"code": "model_stop_failed",
+                             "message": str(failed.get("text") or "Не удалось остановить карточку"),
+                             "detail": {"cards": [c.get("card_id") for c in
+                                                  (failed.get("cards") or [])][:10]}})
         return 200, payload, {}
 
     def _models_state(self) -> dict:
@@ -303,7 +320,9 @@ class ReadRoutes:
         каждый опрос. Любая ошибка — честная строка, а не 500.
         """
         try:
-            data = self.mod("agent_models").catalog_line(self.cfg)
+            mod = self.mod("agent_models")
+            fast = getattr(mod, "catalog_line_fast", None)
+            data = fast(self.cfg) if callable(fast) else mod.catalog_line(self.cfg)
         except Exception as exc:             # noqa: BLE001 - health не должен падать
             return {"ok": False, "text": "Каталог моделей: из профилей — %s" % str(exc)[:120],
                     "source": "", "providers": 0, "models": 0, "reason": str(exc)[:120],
@@ -326,9 +345,90 @@ class ReadRoutes:
                 data.update({k: nested.get(k) for k in ("running", "last_run_at",
                                                         "last_error", "tick_s") if k in nested})
         # W29-P1 §6: счётчик «Вмешательств контроля моделей за 7 дней» — по всем комнатам.
-        data["incidents_7d"] = self._incidents_7d()
-        data["incidents_text"] = self._incidents_text(data["incidents_7d"])
+        # W34-A1 (доводчик): не голая цифра, а раскладка 354 → 21 (исправлено/снято,
+        # остальное — собственная работа сторожа). Настоящие перезапуски не скрываются.
+        incidents = self._incidents_state()
+        data["incidents_7d"] = int(incidents.get("count") or 0)
+        data["incidents_text"] = str(incidents.get("text") or
+                                     self._incidents_text(data["incidents_7d"]))
+        data["incidents"] = incidents
+        # W34-F1: остановки, которые НЕ удались — отдельная цифра, не «остановлено».
+        try:
+            data["stop_failed"] = self.mod("model_guard").stop_failed_summary(self.cfg,
+                                                                             self._rooms())
+        except Exception:                    # noqa: BLE001 - health не должен падать
+            data["stop_failed"] = {"count": 0, "attempts": 0, "cards": [],
+                                   "text": "Неудачных остановок нет"}
+        # W34-A1 (K1): ТА ЖЕ цифра «не на ту модель», что в детали задачи и таблице
+        # расхода — из единственного источника `thread_usage` (а не из журнала сторожа).
+        # Считается в фоне и читается готовым: запрос health не ходит в state.db.
+        wrong = self._wrong_model_state()
+        data["wrong_model"] = wrong
         return data
+
+    def _wrong_model_state(self) -> dict:
+        """«Не на ту модель» по всем комнатам — единственный источник (K1, W34-A1).
+
+        Ничего не считает в запросе: `thread_usage.health_state` отдаёт готовый снимок
+        (свежий, прошлый или «считается…»), пересчёт идёт в фоновом потоке. Поэтому
+        health не висит ни на большой `state.db`, ни на занятой доске (было 27,10 с).
+        """
+        out = {"count": 0, "tokens": 0, "cost_usd": 0.0, "text": "", "wrong": 0,
+               "restarts": 0, "label_only": 0, "restarts_tokens": 0,
+               "by_verdict": {"wrong": 0, "label_only": 0, "restart_waste": 0},
+               "pending": False, "stale": False, "at": 0, "rooms": []}
+        if not self._has_mod("thread_usage"):
+            return out
+        try:
+            mod = self.mod("thread_usage")
+            rooms = self._rooms()
+            data = mod.health_state(self.cfg, rooms)
+        except Exception:  # noqa: BLE001 - health не должен падать из-за счётчика
+            return out
+        if not isinstance(data, dict):
+            return out
+        for key in ("count", "tokens", "cost_usd", "text", "wrong", "restarts",
+                    "label_only", "restarts_tokens", "by_verdict", "pending", "stale",
+                    "at", "rooms"):
+            if key in data:
+                out[key] = data[key]
+        if not out.get("text"):
+            out["text"] = mod.wrong_text(out["count"], out["tokens"], out["cost_usd"],
+                                         wrong=out["wrong"], restarts=out["restarts"])
+        return out
+
+    def _spend_state(self) -> dict:
+        """Строка «расход» для `/api/health` (волна 34, A2).
+
+        Ничего не считает: читает снимок сторожа `<данные>/state/cost_guard/last.json`
+        (`server/cost_guard.py`). Поэтому опрос health не ходит в `state.db`.
+        """
+        try:
+            data = self.mod("cost_guard").health(self.cfg)
+        except Exception as exc:             # noqa: BLE001 - health не должен падать
+            return {"ok": False, "snapshot": False, "growth": [], "warnings": [],
+                    "text": "Расход: проверка недоступна (%s)" % str(exc)[:120]}
+        return data if isinstance(data, dict) else {}
+
+    def _incidents_state(self) -> dict:
+        """Раскладка счётчика вмешательств за 7 дней (все комнаты) — для health/«Проверок».
+
+        `count` — честные вмешательства (fixed/stopped/reclaimed); `total` — все события
+        журнала, включая собственную работу сторожа (pinned/parked/held/released).
+        Именно разница `total - count` объясняла «354 → 21», поэтому подпись больше не
+        одна голая цифра. Сбой — прежний счётчик без раскладки, health не падает.
+        """
+        try:
+            guard_mod = self.mod("model_guard")
+            rooms = self._rooms()
+            data = guard_mod.incidents_breakdown(self.cfg, rooms)
+            if isinstance(data, dict):
+                return data
+        except Exception:  # noqa: BLE001 - раскладка не валит health
+            pass
+        count = self._incidents_7d()
+        return {"count": count, "total": count, "service": 0, "by_kind": {},
+                "text": self._incidents_text(count)}
 
     def _incidents_7d(self) -> int:
         """Сколько раз сторож вмешивался за 7 дней (все комнаты) — для `/api/health`."""
@@ -655,9 +755,11 @@ class ReadRoutes:
         self._svod_view(room, rec, detail)             # W20-S1 §1.1: живой свод + доставка
         self._approvals_view(room, rec, detail)        # W22-AP1 §2.1: разрешения агентам
         self._model_guard_view(room, rec, detail)      # W23-MG1 §2.5: лента контроля моделей
+        self._usage_view(room, rec, detail)            # W34-A1 (K1): расход и «не на ту модель»
         self._project_view(room, rid, rec, detail)     # W30-B §2: proposal и подзадачи проекта
         self._plan_view(room, rid, rec, detail)        # W32-B1: план задачи (пункты, обсуждение)
         self._spec_view(room, rid, rec, detail)
+        self._delivery_view(room, rid, rec, detail)  # W34-C1: доставка ввода, «идёт работа»
         self._picture_view(room, rid, rec, detail)     # W33-S2: картина свода (K2)
         self._svod_feedback_view(room, rid, detail)    # W33-S3 (K3): замечания к своду
         return 200, detail, {"ETag": http_util.etag_of(http_util.json_bytes(detail)),
@@ -691,6 +793,24 @@ class ReadRoutes:
         except Exception as exc:  # noqa: BLE001 - лента вторична для страницы
             self.log.warning("контроль моделей %s: %s" % (detail.get("id"), exc))
             detail.setdefault("model_guard", [])
+
+    def _usage_view(self, room: dict, rec: dict, detail: dict) -> None:
+        """W34-A1 (K1): `usage` и `wrong_model` в детали — один расчёт на все экраны.
+
+        Цифры даёт `server/thread_usage.py` (сессии `mode=ro` + ожидаемая модель через
+        единый разбор имени). Сбой расхода страницу не роняет: поля просто не появятся.
+        """
+        if not isinstance(detail, dict) or not self._has_mod("thread_usage"):
+            return
+        try:
+            mod = self.mod("thread_usage")
+            ids = mod.usage_ids(detail)
+            for extra in (rec or {}).get("extra_cards") or []:
+                if isinstance(extra, dict) and extra.get("id") and extra["id"] not in ids:
+                    ids.append(str(extra["id"]))
+            mod.attach(self.cfg, room, detail, ids=ids)
+        except Exception as exc:  # noqa: BLE001 - расход вторичен для страницы
+            self.log.warning("расход %s: %s" % (detail.get("id"), exc))
 
     def _svod_view(self, room: dict, rec: dict, detail: dict) -> None:
         """W20-S1 (B-36): ``synthesis.live`` и подписи ``delivery`` у сообщений.
@@ -823,7 +943,7 @@ class ReadRoutes:
             if self._has_mod("questions"):
                 try:
                     self.mod("questions").shape(detail, room_id=str(room.get("id") or ""),
-                                                cfg=self.cfg)
+                                                cfg=self.cfg, stored=stored)
                     questions = detail.get("open_questions") or questions
                 except Exception as exc:  # noqa: BLE001 - список важнее формы
                     self.log.warning("вопросы W30 %s: %s" % (detail.get("id"), exc))

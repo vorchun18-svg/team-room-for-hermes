@@ -15,6 +15,7 @@
 import { h, plainTerms } from '../util.js';
 import { icon } from '../icons.js';
 import { countNoun, pluralVerb } from '../text-ru.js';
+import { getOwnerName } from '../participant-label.js';
 
 /** Бейдж в ленте композера: запрос-бриф проекта. */
 export const BRIEF_BADGE = 'бриф';
@@ -125,7 +126,7 @@ export function proposedCount(plan) {
 export function whoName(id) {
   const raw = String(id === null || id === undefined ? '' : id).trim();
   if (!raw) return '';
-  if (raw === 'mikhail') return 'Михаил';
+  if (raw === 'mikhail') return getOwnerName();
   if (raw === 'manager' || raw === 'director') return 'руководитель комнаты';
   return raw.replace(/^(?:biz|team|room)-/, '');
 }
@@ -313,7 +314,8 @@ export function buildPlanCard(opts = {}) {
 
 const LOG_ACTOR = {
   manager: 'руководитель комнаты',
-  mikhail: 'Михаил',
+  // Волна 34 (K3): подпись владельца — из настройки, по умолчанию «Вы».
+  get mikhail() { return getOwnerName(); },
   system: 'система',
 };
 

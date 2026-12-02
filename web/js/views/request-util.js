@@ -7,7 +7,7 @@ import { h } from '../util.js';
 import { sectionHeader, errorBanner, copyText } from '../ui.js';
 import { icon } from '../icons.js';
 import { errorText } from '../text-ru.js';
-import { participantLabel } from '../participant-label.js';
+import { participantLabel, getOwnerName } from '../participant-label.js';
 
 /** Первая непустая строка текста, обрезанная до 140 символов. */
 export function firstLine(text, max = 140) {
@@ -30,7 +30,7 @@ const ROLE_SLUG_RU = {
 export function personName(p) {
   const s = String(p == null ? '' : p).trim();
   if (!s) return '';
-  if (s === 'mikhail') return 'Михаил';
+  if (s === 'mikhail') return getOwnerName();
   const slug = s.replace(/^(?:biz|team|room)-/, '');
   return ROLE_SLUG_RU[slug] || slug;
 }
@@ -55,7 +55,7 @@ export function profileName(profile, room) {
   const raw = String(profile === null || profile === undefined ? '' : profile).trim();
   if (!raw) return '';
   if (raw === 'system') return 'Система';
-  if (raw === 'mikhail') return 'Михаил';
+  if (raw === 'mikhail') return getOwnerName();
   // WAVE13 §11: одна подпись везде — имя из описания профиля («Анна»), иначе
   // прежнее правило (подпись роли из комнаты, затем слаг → русское слово).
   const label = participantLabel(raw, { room });

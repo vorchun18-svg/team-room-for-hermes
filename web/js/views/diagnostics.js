@@ -60,6 +60,31 @@ export function sortChecks(checks) {
     .map((entry) => entry.item);
 }
 
+/**
+ * W34-G1 (P2): подпись области у счётчика «не на той модели».
+ *
+ * Число в «Проверках системы» считается по ВСЕЙ комнате (или по всем комнатам,
+ * если экран открыт без комнаты), а в задаче — по карточкам этой задачи. Это
+ * один и тот же источник (`thread_usage.summarize`), но разные выборки, поэтому
+ * человек должен видеть, ЧТО именно посчитано, — иначе «3 против 2» выглядит
+ * ошибкой счёта.
+ *
+ * @param {object} item пункт проверки (id=model_guard)
+ * @param {string} [room] id комнаты, если известен
+ * @returns {string} текст подписи или ''
+ */
+export function wrongScopeNote(item, room) {
+  const it = item && typeof item === 'object' ? item : {};
+  if (String(it.id || '') !== 'model_guard') return '';
+  const wm = it.wrong_model && typeof it.wrong_model === 'object' ? it.wrong_model : null;
+  if (!wm) return '';
+  const n = Math.max(0, Math.trunc(Number(wm.count) || 0));
+  const where = room ? 'по этой комнате' : 'по всем комнатам';
+  return 'Счётчик «не на той модели» — ' + where + ': ' + n + ' '
+    + plural(n, ['карточка', 'карточки', 'карточек'])
+    + '. В задаче число своё — по её карточкам (блок «Расход» справа).';
+}
+
 /** Убрать пути и секреты из строки отчёта (страховка поверх сервера). */
 export function cleanLine(value) {
   let text = String(value === null || value === undefined ? '' : value).replace(/\s+/g, ' ').trim();
@@ -303,6 +328,16 @@ export async function mount(el, ctx) {
 
     if (item.value) body.appendChild(h('p', { class: 'diag-item__value' }, String(item.value)));
     if (item.hint) body.appendChild(h('p', { class: 'diag-item__hint small muted' }, String(item.hint)));
+    // W34-G1 (P2): у счётчика «не на той модели» называем выборку — комната/все
+    // комнаты против задачи. Иначе «3 здесь и 2 в задаче» читается как ошибка.
+    const scope = wrongScopeNote(item, roomId);
+    if (scope) {
+      body.appendChild(h('p', {
+        class: 'diag-item__scope small muted',
+        'data-wrong-scope': roomId ? 'room' : 'all',
+        'data-wrong-count': String(Math.max(0, Math.trunc(Number((item.wrong_model || {}).count) || 0))),
+      }, scope));
+    }
 
     const details = Array.isArray(item.details) ? item.details.filter(Boolean) : [];
     if (details.length) {

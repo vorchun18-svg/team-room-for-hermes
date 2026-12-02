@@ -46,7 +46,7 @@ if (typeof FakeElement.prototype.removeChild !== 'function') {
   };
 }
 
-const { default: mountView, buildSupportText, summarize, sortChecks, statusLabel } =
+const { default: mountView, buildSupportText, summarize, sortChecks, statusLabel, wrongScopeNote } =
   await import('../web/js/views/diagnostics.js');
 
 /* ──────────────────────────────────────────────────────────────── данные */
@@ -228,6 +228,51 @@ test('«Открыть документацию» показывает docs/INST
     assert.ok(doc, 'нет блока документации');
     assert.ok(doc.textContent.includes('Установка') || doc.textContent.includes('Загружаю'),
       'документация должна показаться текстом: ' + doc.textContent.slice(0, 80));
+  } finally {
+    uninstallFakeDom();
+  }
+});
+
+/* ───────────────────────── W34-G1 (P2): выборка счётчика «не на той модели» */
+
+test('W34-G1: подпись счётчика называет выборку — все комнаты или эта комната', () => {
+  const item = { id: 'model_guard', wrong_model: { count: 3 } };
+  assert.match(wrongScopeNote(item, ''), /по всем комнатам: 3 карточки/);
+  assert.match(wrongScopeNote(item, 'cafe'), /по этой комнате: 3 карточки/);
+  assert.match(wrongScopeNote({ id: 'model_guard', wrong_model: { count: 1 } }, ''), /1 карточка\./);
+  assert.match(wrongScopeNote({ id: 'model_guard', wrong_model: { count: 5 } }, ''), /5 карточек\./);
+  assert.equal(wrongScopeNote({ id: 'board', wrong_model: { count: 3 } }, ''), '', 'не про модели — молчим');
+  assert.equal(wrongScopeNote({ id: 'model_guard' }, ''), '', 'старый сервер без поля — молчим');
+});
+
+test('W34-G1: экран показывает выборку рядом с пунктом «Контроль моделей»', async () => {
+  installFakeDom();
+  try {
+    const data = {
+      ok: true, generated_at: 1762180000,
+      app: { name: 'Комната команды', version: '1.0.0', os: 'Windows 11', python: '3.14.9', sandbox: false },
+      summary: { ok: 1, warn: 1, fail: 0, off: 0, total: 2 },
+      checks: [
+        { id: 'project', title: 'Папка проекта', status: 'ok', value: 'есть', hint: '', fix: null, details: [] },
+        { id: 'model_guard', title: 'Контроль моделей', status: 'warn',
+          value: 'Только предупреждения', hint: 'контроль до запуска',
+          wrong_model: { count: 3, tokens: 0, text: 'Карточек: 3' }, fix: null, details: [] },
+      ],
+    };
+    const host = new FakeElement('div');
+    const { ctx } = makeCtx({
+      api: {
+        async get() { return data; },
+        async text() { return ''; },
+      },
+    });
+    await mountView(host, ctx);
+    const scope = byClass(host, 'diag-item__scope');
+    assert.equal(scope.length, 1, 'подпись выборки ровно одна');
+    assert.equal(scope[0].getAttribute('data-wrong-scope'), 'all');
+    assert.equal(scope[0].getAttribute('data-wrong-count'), '3');
+    assert.match(scope[0].textContent, /по всем комнатам: 3 карточки/);
+    assert.match(scope[0].textContent, /В задаче число своё/);
   } finally {
     uninstallFakeDom();
   }

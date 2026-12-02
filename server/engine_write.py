@@ -438,8 +438,40 @@ def _model_args(cfg, room: dict, profile: str) -> tuple[list, dict]:
         return [], {}
     try:
         settings = _model_guard().override_for_card(room, name)
-    except Exception:  # noqa: BLE001 - выбор модели не должен мешать создать карточку
-        return [], {}
+    except Exception as exc:  # noqa: BLE001 - выбор модели не должен мешать создать карточку
+        # W34-F1: НЕ молчим. Раньше здесь возвращалось `[], {}`, карточка создавалась
+        # без модели, и никто не знал почему. Теперь — явная запись в журнал комнаты
+        # и признак `error` для ответа человеку; preflight всё равно попробует
+        # поставить модель до запуска, а если её нет — удержит карточку.
+        text = ("Не удалось определить модель комнаты для «%s»: %s. Карточка создана "
+                "без переопределения — проверьте выбор модели." % (name, str(exc)[:160]))
+        try:
+            _model_guard().record(cfg, str((room or {}).get("id") or ""), "model_missing",
+                                  profile=name, text=text)
+        except Exception:                    # noqa: BLE001 - запись вторична
+            pass
+        return [], {"error": str(exc)[:200], "model_missing": True, "profile": name}
+    if not settings.get("model"):
+        # Комната модель не выбрала: это нормально, если у профиля есть своя модель.
+        # Если нет ни там, ни там — создание без модели не должно быть тихим.
+        try:
+            try:
+                from . import agent_models as models_mod
+            except ImportError:              # pragma: no cover - плоский импорт
+                import agent_models as models_mod  # type: ignore
+            info = models_mod.default_info(cfg, name) or {}
+        except Exception:                    # noqa: BLE001 - конфиг не читается
+            info = {}
+        if not info.get("model"):
+            text = ("Модель для «%s» не определена: в комнате не выбрана, в профиле "
+                    "тоже нет. Карточка создана без модели — запуск будет остановлен "
+                    "до выяснения." % name)
+            try:
+                _model_guard().record(cfg, str((room or {}).get("id") or ""), "model_missing",
+                                      profile=name, text=text)
+            except Exception:                # noqa: BLE001
+                pass
+            return [], {"model_missing": True, "profile": name, "error": "модель не определена"}
     args: list = []
     if settings.get("model"):
         args.append(opt("model", settings["model"]))
@@ -562,6 +594,11 @@ def create_request(cfg, room: dict, slug: str, title: str, body: str, *,
         raise EngineWriteError("engine_error", "Канбан не вернул id созданной карточки.",
                                json.dumps(data, ensure_ascii=False)[:600])
     warning = _dispatcher_warning(cfg)
+    if settings.get("model_missing"):
+        warning = {"code": "model_missing",
+                   "message": str(settings.get("error") or
+                                  "Модель не определена: карточка создана без модели, "
+                                  "запуск будет остановлен до выяснения.")}
     # Уровень мышления: в CLI `create` флага нет — ставим штатной функцией движка через мост.
     if settings.get("reasoning"):
         try:
@@ -699,6 +736,11 @@ def create_subtask_request(cfg, room: dict, slug: str, title: str, body: str,
         raise EngineWriteError("engine_error", "Канбан не вернул id созданной подзадачи.",
                                json.dumps(data, ensure_ascii=False)[:600])
     warning = _dispatcher_warning(cfg)
+    if settings.get("model_missing"):
+        warning = {"code": "model_missing",
+                   "message": str(settings.get("error") or
+                                  "Модель не определена: подзадача создана без модели, "
+                                  "запуск будет остановлен до выяснения.")}
     if settings.get("reasoning"):
         failed = _push_reasoning(cfg, board, root_id, str(settings["reasoning"]))
         if failed and warning is None:

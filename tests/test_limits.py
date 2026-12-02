@@ -227,9 +227,11 @@ class RequestsTests(LimitsBase):
         self.assertEqual(item["room"], "cafe")
         self.assertEqual(item["calls"], 15)          # обе карточки одного запроса
         self.assertAlmostEqual(item["cost_usd"], 1.5, places=6)
-        self.assertEqual(payload["wasted"]["attempts"], 1)
-        self.assertAlmostEqual(payload["wasted"]["cost_usd"], 0.9, places=6)
-        self.assertIn("Потрачено зря", payload["wasted"]["text"])
+        # W34-A1 (K1): «потрачено зря» — только карточки, реально ушедшие на чужую
+        # модель (из `thread_usage`). Событие `reclaimed` без чужой модели — не трата.
+        self.assertEqual(payload["wasted"]["attempts"], 0)
+        self.assertEqual(payload["wasted"]["cost_usd"], 0.0)
+        self.assertIn("Ошибочных запусков не было", payload["wasted"]["text"])
 
     def test_state_db_is_not_modified(self):
         make_state_db(self.home / "state.db", [

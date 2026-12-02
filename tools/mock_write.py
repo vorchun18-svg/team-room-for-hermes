@@ -26,6 +26,7 @@ import mock_w32plan      # W32-C1: план задачи, ветки и паке
 import mock_w33spec      # W33-C1: замечание, согласование и возврат ТЗ (K1)
 import mock_w33svod      # W33-C2: обсуждение свода и «Собрать картину» (K2/K3)
 import mock_w33report    # W33-R: отчёт задачи — построить и превратить файл (K5)
+import mock_w34delivery  # W34-C1: имя владельца — действие set_owner_name (K3)
 import mock_paths
 import mock_plan
 import mock_stt
@@ -693,6 +694,9 @@ class MockWrite:
                 "at": now()}
 
     def post(self, path: str, query: dict, body: dict) -> tuple:
+        hit = mock_w34delivery.handle(self, "POST", path, query, body or {})
+        if hit is not None:                     # W34-C1: set_owner_name (K3)
+            return hit
         hit = mock_w33report.handle(self, "POST", path, query, body or {})
         if hit is not None:                     # W33-R: report_build / report_import (K5)
             return hit

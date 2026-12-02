@@ -35,6 +35,9 @@ PREFLIGHT_ROOM_BUDGET = 4.0    # секунд на комнату
 PREFLIGHT_PASS_BUDGET = 12.0   # секунд на весь проход
 #: W25-M2: свой цикл сторожа зависаний — пороги в минутах, спешить незачем
 WATCHDOG_TICK = 30.0
+#: Волна 34 (A2): как часто пересчитывать расход и проверять потолок стоимости.
+#: При выключенном лимите (умолчание) проход только пишет снимок «режим off».
+COST_GUARD_TICK = 60.0
 GUARD_ROOM_BUDGET = 8.0  # секунд на комнату: медленная доска не задерживает остальные
 GUARD_PASS_BUDGET = 20.0  # секунд на весь проход сторожа (дальше комнаты уходят на следующий)
 MAX_REQUESTS = 6         # сколько последних запросов комнаты смотреть за тик
@@ -72,6 +75,14 @@ def _module_missing(exc: BaseException) -> bool:
     ``plan`` нет вовсе (старые сборки, тестовые ``FakeApp``).
     """
     return isinstance(exc, (KeyError, AttributeError)) or getattr(exc, "status", None) == 501
+
+
+def _safe_log(app, message: str, exc: BaseException | None = None) -> None:
+    """Записать ошибку в журнал приложения, не падая на подмене (тесты, старый App)."""
+    try:
+        app.log.error(message, exc)
+    except Exception:  # noqa: BLE001 - журнал вторичен
+        pass
 
 
 def board_block_reason(cfg, board: str | None = None) -> str:
@@ -166,6 +177,11 @@ class Watcher:
         self._duty_since = int(time.time())
         #: W29B-Q6: итог последнего прохода уведомлений (канал/показано/пропущено)
         self.notify_stats: dict | None = None
+        #: Волна 34 (A2): защита денег — пересчёт расхода/лимита и суточный аудит
+        self.cost_last_run_at: int | None = None
+        self.cost_last_error: str | None = None
+        self.cost_stats: dict | None = None
+        self.audit_last_run_at: int | None = None
 
     # --- публичное ---
     def start(self) -> None:
@@ -338,7 +354,7 @@ class Watcher:
         """
         stamp = int(time.time())
         stats = {"rooms": 0, "checked": 0, "pinned": 0, "reclaimed": 0, "held": 0,
-                 "released": 0, "errors": 0, "at": stamp}
+                 "released": 0, "stop_failed": 0, "errors": 0, "at": stamp}
         self.preflight_last_error = None
         blocked = board_block_reason(self.cfg)
         if blocked:
@@ -385,6 +401,7 @@ class Watcher:
             stats["reclaimed"] += len(res.get("reclaimed") or [])
             stats["held"] += len(res.get("held") or [])
             stats["released"] += len(res.get("released") or [])
+            stats["stop_failed"] += len(res.get("stop_failed") or [])
             if res.get("errors"):
                 stats["errors"] += 1
                 self.preflight_last_error = str((res.get("errors") or [""])[0])[:400]
@@ -451,7 +468,7 @@ class Watcher:
         """
         stamp = int(time.time())
         stats = {"rooms": 0, "fixed": 0, "stopped": 0, "warned": 0, "unknown": 0,
-                 "errors": 0, "at": stamp}
+                 "stop_failed": 0, "errors": 0, "at": stamp}
         self.guard_last_error = None
         try:
             rooms = self._rooms()
@@ -489,6 +506,7 @@ class Watcher:
             stats["stopped"] += len(res.get("stopped") or [])
             stats["warned"] += len(res.get("warned") or [])
             stats["unknown"] += int(res.get("unknown") or 0)
+            stats["stop_failed"] += len(res.get("stop_failed") or [])
             if res.get("errors"):
                 stats["errors"] += 1
                 self.guard_last_error = str((res.get("errors") or [""])[0])[:400]
@@ -499,6 +517,42 @@ class Watcher:
                 stats["slowest_s"] = round(max(float(stats.get("slowest_s") or 0), took), 2)
         self.guard_stats = stats
         self.guard_last_run_at = stamp
+        return stats
+
+    def _cost_once(self, now: int) -> dict:
+        """Защита денег (волна 34, A2): расход/потолок раз в минуту, аудит раз в сутки.
+
+        Ошибка не роняет общий тик: она остаётся в `cost_last_error` и в журнале.
+        При выключенном лимите (умолчание — решение Михаила) `cost_guard.tick_all`
+        работу не делает и в `state.db` не ходит, только пишет снимок «режим off».
+        """
+        stamp = int(now or time.time())
+        if self.cost_last_run_at and stamp - int(self.cost_last_run_at) < COST_GUARD_TICK:
+            return dict(self.cost_stats or {})
+        self.cost_last_error = None
+        stats: dict = {"at": stamp}
+        try:
+            func = self.app.fn("cost_guard", "tick_all")
+            stats = func(self.cfg, now=stamp) or {"at": stamp}
+        except Exception as exc:  # noqa: BLE001 - расход вторичен для тика
+            if not (_module_missing(exc) or isinstance(exc, ImportError)):
+                self.cost_last_error = ("расход: %s" % str(exc))[:400]
+                _safe_log(self.app, "cost_guard: проход не удался", exc)
+        self.cost_stats = stats
+        self.cost_last_run_at = stamp
+        # Суточный аудит: `maybe_run_daily` сам смотрит дату последнего запуска.
+        try:
+            daily = self.app.fn("audit_spend", "maybe_run_daily")(self.cfg, now=stamp) or {}
+        except Exception as exc:  # noqa: BLE001 - аудит не должен ломать сторож
+            if not (_module_missing(exc) or isinstance(exc, ImportError)):
+                self.cost_last_error = ("аудит: %s" % str(exc))[:400]
+                _safe_log(self.app, "audit_spend: суточный аудит не удался", exc)
+            daily = {}
+        if isinstance(daily, dict) and (daily.get("ok") or daily.get("error")):
+            self.audit_last_run_at = stamp
+            if daily.get("error") and not self.cost_last_error:
+                self.cost_last_error = ("аудит: %s" % str(daily.get("error")))[:400]
+            stats["audit"] = daily
         return stats
 
     def tick_once(self) -> dict:
@@ -523,6 +577,9 @@ class Watcher:
         # W29B-Q6: факты для уведомлений собираем по ходу прохода и отдаём в
         # ``notify.tick`` ОДНИМ вызовом в конце тика (правила и канал — там).
         facts: list = []
+        # Волна 34 (A2): раз в COST_TICK — расход/лимит стоимости, раз в сутки — аудит.
+        # Дешёвое условие по времени: при выключенном лимите сама работа не делается.
+        self._cost_once(now)
         self.last_stats = stats
         self.last_error = None
         try:

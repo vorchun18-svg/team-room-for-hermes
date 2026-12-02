@@ -143,7 +143,10 @@ test('пустая лента объясняет, зачем писать', () =
 
   const ta = host.find('textarea');
   assert.ok(ta, 'поле ввода есть всегда');
-  assert.equal(ta.getAttribute('data-mic'), null, 'микрофон ставится сам, запрета нет');
+  // W34-G2: поле собирает общий компонент (equipField) — место микрофона занято
+  // явно (`manual`), запрета (`off`) нет.
+  assert.notEqual(ta.getAttribute('data-mic'), 'off', 'запрета на микрофон нет');
+  assert.equal(ta.getAttribute('data-mic'), 'manual', 'поле оборудовано общим компонентом');
   assert.match(String(ta.getAttribute('class')), /thr__input/);
 });
 

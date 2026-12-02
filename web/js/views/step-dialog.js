@@ -21,7 +21,7 @@ import { icon } from '../icons.js';
 import { ensureCss } from '../ui.js';
 import { enhanceAll } from '../dictation-auto.js';
 import { dueChipLabel } from './backlog-model.js';
-import { participantLabel } from '../participant-label.js';
+import { participantLabel, getOwnerName } from '../participant-label.js';
 
 const ACTIONS = [
   { kind: 'agree', label: 'Согласен', tone: 'primary', title: 'Подтвердить шаг: руководитель увидит ответ' },
@@ -108,7 +108,7 @@ export function stepWhy(step) {
 export function stepOwner(step, room) {
   const profile = String((step && step.owner) || '').trim();
   if (!profile) return { profile: '', title: 'не назначен', short: 'не назначен', role: '' };
-  if (profile === 'mikhail') return { profile, title: 'Михаил', short: 'Михаил', role: '' };
+  if (profile === 'mikhail') return { profile, title: getOwnerName(), short: getOwnerName(), role: '' };
   const label = participantLabel(profile, { room });
   return { profile, title: label.title || profile, short: label.short || profile, role: label.role || '' };
 }

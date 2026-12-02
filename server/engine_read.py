@@ -63,7 +63,7 @@ except ImportError:  # pragma: no cover
 
 __all__ = [
     "EngineError", "health", "dispatcher_status", "list_roots", "list_candidates",
-    "request_summary", "request_detail", "request_states", "team_state", "needs_human", "task_events",
+    "request_summary", "request_detail", "card_metadata", "request_states", "team_state", "needs_human", "task_events",
     "is_decomposed", "root_assignee_status", "today_states", "waiting_candidates",
 ]
 
@@ -506,6 +506,59 @@ def request_detail(cfg, board, root_id, room=None, extra_cards=None, critic=None
     # сверка читали её первым источником, а не только JSON в тексте комментария.
     out["metadata"] = dict(canon.get("extra") or {})
     return out
+
+
+def card_metadata(cfg, board, root_id, extra_cards=None):
+    """Metadata блоков `tz`/`picture`/`plan_items` — БЕЗ сборки всей детали.
+
+    W34-F: `/spec`, `/picture`, `/plan` раньше строили `request_detail` целиком
+    (дерево + попытки + комментарии + свод + события) только ради metadata
+    карточки — ~0,1–0,4 с на большой задаче. Здесь читаются ряды карточек и
+    metadata их запусков (тот же `_canon`, что в детали), без комментариев,
+    событий и подписей моделей. Возвращает плоский словарь блоков (как
+    `detail["metadata"]`), `{}` — если metadata нет.
+    """
+    extra = [str(c.get("id")) for c in _as_list(extra_cards)
+             if isinstance(c, dict) and c.get("id")]
+    try:
+        with _conn(cfg, board) as con:
+            _require_tables(con, "tasks")
+            ctx = _collect(con, root_id)
+            ids = list(ctx["ids"])
+            tasks = dict(ctx["tasks"])
+            missing = [i for i in extra if i not in tasks]
+            if missing:
+                tasks.update(_task_rows(con, missing))
+                ids += [i for i in missing if i in tasks]
+            runs = {tid: list(rows) for tid, rows in ctx["runs"].items()}
+            bare = [i for i in ids if i not in runs]
+            if bare:
+                runs.update(_run_rows(con, bare))
+
+            def stamp(tid: str) -> int:
+                marks = [int(r.get("ended_at") or r.get("started_at") or 0)
+                         for r in runs.get(tid, [])]
+                task = tasks.get(tid) or {}
+                marks.append(int(task.get("completed_at") or task.get("created_at") or 0))
+                return max(marks) if marks else 0
+
+            blocks: dict = {}
+            for tid in sorted(ids, key=stamp):        # новее — позже, побеждает
+                summary, raw_meta = _pick_run([_run_out(r) for r in runs.get(tid, [])])
+                if not raw_meta:
+                    continue
+                canon = _canon(raw_meta, summary)
+                extra_blocks = canon.get("extra") if isinstance(canon, dict) else None
+                if isinstance(extra_blocks, dict):
+                    for key, value in extra_blocks.items():
+                        if value not in (None, "", [], {}):
+                            blocks[key] = value
+            return blocks
+    except EngineError:
+        raise
+    except sqlite3.Error as exc:
+        raise EngineError("db_error", f"Не удалось прочитать metadata задачи: {exc}",
+                          {"board": board, "task_id": root_id}) from exc
 
 
 def _dispatcher_short(cfg) -> dict:

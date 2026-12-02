@@ -494,18 +494,21 @@ test('enhanceAll: textarea и input[text|search], кроме служебных 
     }
     assert.equal(host.querySelectorAll('.mic-btn').length, 4, 'в служебные поля кнопка не встала');
 
-    // Кнопки-действия рядом нет → обёртка .mic-field вокруг САМОГО поля,
-    // кнопка внутри обёртки; родитель-строка остаётся как была (не relative).
+    // Волна 34 (D1): поле в своей рамке .mic-field; у textarea микрофон и
+    // счётчик — в нижней панели ПОД полем, у однострочного — в той же строке.
+    const areaBar = okArea.parentNode.parentNode.querySelector('.mic-bar');
+    assert.ok(areaBar && areaBar.querySelector('.mic-btn'), 'textarea: микрофон в нижней панели');
+    assert.ok(areaBar.querySelector('.mic-bar__count'), 'textarea: счётчик знаков');
+    assert.ok(okText.parentNode.querySelector('.mic-btn'), 'input: микрофон в строке поля');
     for (const el of [okArea, okText, okSearch, okBare]) {
-      const holder = el.parentNode;
+      const box = el.parentNode;
+      assert.ok(box.classList.contains('mic-field__box'));
+      const holder = box.parentNode;
       assert.equal(holder.getAttribute('data-mic-wrap'), 'field');
       assert.ok(holder.classList.contains('mic-field'));
       const btn = holder.querySelector('.mic-btn');
-      assert.ok(btn, 'микрофон внутри обёртки поля');
-      assert.ok(btn.classList.contains('mic-btn--compact'), 'в поле — без подписи');
+      assert.ok(btn, 'микрофон внутри рамки поля');
       assert.equal(btn.getAttribute('data-mic-for'), el.id);
-      const kind = String(el.tagName).toLowerCase() === 'textarea' ? 'mic-btn--area' : 'mic-btn--input';
-      assert.ok(btn.classList.contains(kind), kind);
     }
     assert.equal(host.getAttribute('data-mic-pos'), null, 'родитель-строка не становится relative');
     assert.equal(okArea.style.position, undefined, 'у поля нет absolute');

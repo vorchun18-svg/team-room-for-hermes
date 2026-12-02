@@ -962,6 +962,28 @@ def reaction_lookup(question, questions, records, thread_items, lead=None) -> tu
 
 # ------------------------------------------------------------------ применение ---
 
+def _answer_unknown(record: dict) -> bool:
+    """Запись реестра — ответ «не знаю» (C-13). Старые записи тоже считаем.
+
+    Новые записи несут флаг `answer_unknown`; у записей до волны 34 его нет, но
+    текст тот же — вопрос обязан читаться как отложенный и в истории (иначе
+    вкладка «От вас нужно» показывала бы «отвечен», а деталь — «отложено»).
+    """
+    if record.get("answer_unknown"):
+        return True
+    text = norm(record.get("text"))
+    if not text:
+        return False
+    try:
+        try:
+            from . import questions as _questions
+        except ImportError:                     # pragma: no cover - плоский импорт
+            import questions as _questions      # type: ignore
+        return bool(_questions.answer_is_unknown(text))
+    except Exception:                           # noqa: BLE001 - подпись не должна ронять чтение
+        return False
+
+
 def state_of(record: dict | None, reaction: dict | None = None) -> str:
     """Статус ответа: реестр + найденная реакция руководителя.
 
@@ -980,6 +1002,10 @@ def state_of(record: dict | None, reaction: dict | None = None) -> str:
         return "dismissed"
     # W30-A §1: «Отложить» — записи без ответа, но и не «ждёт сейчас».
     if str(record.get("status") or "") == "postponed":
+        # C-13 (W34): ответ «не знаю» — отложенный вопрос без срока; он не
+        # становится «отвечен» ни в детали, ни на вкладке «От вас нужно».
+        if record.get("answer_unknown"):
+            return "postponed"
         until = int(record.get("postpone_until") or 0) or 0
         return "postponed" if until > int(_time.time()) else "open"
     if not text:
@@ -992,6 +1018,9 @@ def state_of(record: dict | None, reaction: dict | None = None) -> str:
     stored = str(record.get("status") or "")
     if stored in ("received", "applied", "no_change", "replied_text"):
         return stored
+    # C-13 (W34): «не знаю» — не ответ, даже если старая запись помечена `sent`.
+    if _answer_unknown(record):
+        return "postponed"
     return "sent"
 
 
@@ -1051,6 +1080,8 @@ def apply_question(question: dict, record, reaction=None, now: int | None = None
     question["answer"] = text or None
     question["answered_at"] = at if answered else None
     question["answer_state"] = state
+    # W34 (C-13): «не знаю» — отложенный вопрос; пометка нужна вкладке и кнопкам.
+    question["answer_unknown"] = bool(record.get("answer_unknown"))
     question["answer_label"] = state_label(state, (reaction or {}).get("cards") if isinstance(reaction, dict) else None,
                                            (reaction or {}).get("changes") if isinstance(reaction, dict) else None)
     question["answer_hint"] = state_hint(state)
@@ -2297,6 +2328,9 @@ def record_for(question: dict, records) -> dict | None:
     for other in records.values():
         if isinstance(other, dict) and text_key(other.get("question_text")) == key:
             return other
+    # W34-B (Д78): тематический близнец ищется В ДЕТАЛИ задачи (questions.shape),
+    # а не здесь: реестр записи не знает, к какому вопросу относится ответ, и
+    # широкое сравнение по теме молча закрывало бы новые вопросы похожего смысла.
     return None
 
 
@@ -2348,6 +2382,15 @@ def question_state(record: dict | None) -> dict:
     if state == "waiting_explanation":
         return {"state": state, "answered": False, "label": "ждёт пояснения",
                 "at": int(record.get("at") or 0) or None, "answer": None}
+    if state == "postponed":
+        # W34 (C-13): «не знаю»/«Отложить» — вопрос не отвечен и не ждёт ответа
+        # сейчас; вкладка «От вас нужно» обязана говорить «отложено», а не
+        # «отвечен» (дефект: F2 нашёл это в answers.question_state).
+        return {"state": "postponed", "answered": False, "label": STATE_RU["postponed"],
+                "at": int(record.get("at") or 0) or None,
+                "answer": norm(record.get("text")) or None, "postponed": True,
+                "answer_unknown": bool(record.get("answer_unknown")),
+                "postpone_until": int(record.get("postpone_until") or 0) or None}
     if state == "open":
         return {"state": "open", "answered": False, "label": STATE_RU["open"], "at": None, "answer": None}
     if state == "replied_text":
@@ -2385,6 +2428,36 @@ def _records_index(records) -> tuple:
             if len(key) >= 12:
                 by_text.setdefault(key, entry)
     return by_id, by_text
+
+
+def _topic_twin(out, item) -> dict | None:
+    """Уже показанный пункт «От вас нужно» о ТОЙ ЖЕ теме (Д78).
+
+    Склейка по :func:`questions.same_answer_topic`: «Чистку юр. пометок в карте
+    делать» и «…(выполнена, ред. 3.5)» — одна тема, второй строки быть не должно.
+    Сравниваем только вопросы одной задачи: тема комнаты у разных задач — не
+    дубль.
+    """
+    text = norm((item or {}).get("text"))
+    if not text:
+        return None
+    root = str((item or {}).get("source_request") or "")
+    try:
+        try:
+            from . import questions as _questions
+        except ImportError:                     # pragma: no cover
+            import questions as _questions      # type: ignore
+    except Exception:                           # noqa: BLE001
+        return None
+    for base in out or []:
+        if not isinstance(base, dict) or base.get("kind") not in ("open_question", "future_question"):
+            continue
+        base_root = str(base.get("source_request") or "")
+        if root and base_root and base_root != root:
+            continue
+        if _questions.same_answer_topic(text, base.get("text")):
+            return base
+    return None
 
 
 def _scoped_decision(records, root: str, did: str) -> dict | None:
@@ -2468,6 +2541,93 @@ def _resolve_leftover_status(left: dict, item: dict, kind: str, root: str, recor
             left["status"] = "done"
 
 
+def _qid_of(value) -> str:
+    """`t1:q_new` → `q_new`; короткий id — как есть."""
+    text = str(value or "")
+    return text.split(":", 1)[-1] if text else ""
+
+
+def _item_not_repeat(source_request, item, by_id) -> bool:
+    """Пункт помечен человеком «это не повтор» (W34-G3, P1-5).
+
+    Отметка лежит в реестре ответов задачи (`rec["answers"][qid].not_repeat`) и
+    сильнее автоматической склейки темы — иначе кнопка «Вернуть в список» на
+    вкладке ничего бы не меняла.
+    """
+    qid = _qid_of((item or {}).get("id"))
+    if not qid:
+        return False
+    entry = by_id.get((str(source_request or ""), str(qid)))
+    return bool(isinstance(entry, dict) and entry.get("not_repeat"))
+
+
+_ROOM_REPEAT_CACHE: dict = {}
+
+
+def room_repeats(view: dict, records, detail_for, shape_for, room_id: str = "", log=None) -> dict:
+    """W34-G3 (P1-5): одна цифра «Скрыто повторов» в задаче и на вкладке.
+
+    Файл бэклога — снимок приёма карточек и может не знать вопроса, который уже
+    есть в карточке доски (деталь читает доску напрямую). Поэтому вкладка
+    складывает те же повторы, что отдаёт деталь каждой задачи, — считает тот же
+    код (`questions.shape`), а не второй список.
+
+    ``detail_for(root, record)`` и ``shape_for(detail, stored)`` передаёт
+    вызывающий: модуль остаётся чистым (без sqlite/движка), порог и кэш — здесь.
+    """
+    if not isinstance(view, dict) or not records:
+        return view
+    records = [r for r in records if isinstance(r, dict) and r.get("root_id")]
+    if not records:
+        return view
+    # Подпись состояния: ответы и отметки «не повтор» меняют цифру сразу.
+    sig = repr([(str(r.get("root_id") or ""),
+                 sorted((str(k), str((v or {}).get("status") or ""),
+                         bool((v or {}).get("answered")), bool((v or {}).get("not_repeat")))
+                        for k, v in (r.get("answers") or {}).items() if isinstance(v, dict)))
+                for r in records])
+    hit = _ROOM_REPEAT_CACHE.get(room_id)
+    if isinstance(hit, dict) and hit.get("sig") == sig and hit.get("data") is not None:
+        found = hit["data"]
+    else:
+        found = []
+        for rec in records:
+            root = str(rec.get("root_id") or "")
+            try:
+                detail = detail_for(root, rec)
+                stored = rec.get("answers") if isinstance(rec.get("answers"), dict) else {}
+                shape_for(detail, stored)
+                info = detail.get("questions_repeat") or {}
+                title = str(detail.get("title_short") or detail.get("title") or root)
+                for entry in info.get("items") or []:
+                    if not isinstance(entry, dict):
+                        continue
+                    row = dict(entry)
+                    row["request_id"] = root
+                    row["question_id"] = str(entry.get("question_id")
+                                             or str(entry.get("id") or "").partition(":")[2]
+                                             or entry.get("id") or "")
+                    row["request_title"] = title
+                    found.append(row)
+            except Exception as exc:  # noqa: BLE001 - одна задача не рушит вкладку
+                if log is not None:
+                    log.warning("повторы задачи %s: %s" % (root, exc))
+        _ROOM_REPEAT_CACHE[room_id] = {"sig": sig, "data": found}
+    current = view.get("questions_repeat") if isinstance(view.get("questions_repeat"), dict) else {}
+    merged: dict = {}
+    for entry in list(current.get("items") or []) + list(found or []):
+        if not isinstance(entry, dict):
+            continue
+        root = str(entry.get("request_id") or str(entry.get("id") or "").partition(":")[0])
+        qid = str(entry.get("question_id") or str(entry.get("id") or "").partition(":")[2]
+                  or entry.get("id") or "")
+        if not qid:
+            continue
+        merged.setdefault((root, qid), entry)
+    view["questions_repeat"] = {"hidden_count": len(merged), "items": list(merged.values())}
+    return view
+
+
 def backlog_overlay(view: dict, records, states: dict | None = None) -> dict:
     """Наложить реестр ответов и состояние задач на бэклог комнаты (B7, W32-A1 §4).
 
@@ -2493,6 +2653,7 @@ def backlog_overlay(view: dict, records, states: dict | None = None) -> dict:
     merged: dict = {}
     decision_slots: dict = {}
     hidden = []
+    repeats: list = []           # W34-B (Д78): повторы уже отвеченных тем
     out: list = []
     for raw in items:
         item = dict(raw)
@@ -2598,7 +2759,9 @@ def backlog_overlay(view: dict, records, states: dict | None = None) -> dict:
             state = question_state(entry)
             item["answer_state"] = state["state"]
             item["state_label"] = state["label"]
-            item["needs_answer"] = state["state"] not in ("dismissed", "replied_text") \
+            # W34 (C-13): отложенный вопрос виден в списке, но не считается
+            # «ждёт вас сейчас» (как и в детали задачи: needs_answer=False).
+            item["needs_answer"] = state["state"] not in ("dismissed", "replied_text", "postponed") \
                 and not state["answered"]
             current = str(item.get("status") or "open")
             if current in ("dismissed", "asked"):
@@ -2614,17 +2777,41 @@ def backlog_overlay(view: dict, records, states: dict | None = None) -> dict:
                 # просьба пояснить и «нет ответа» — вопрос ОСТАЁТСЯ в «От вас нужно»
                 item["status"] = "open"
             key = text_key(item.get("text"))
-            if key and key in merged:
-                base = merged[key]
+            base = merged.get(key) if key else None
+            if base is None:
+                # W34-B (Д78): не дословный близнец, но та же тема — одна строка.
+                base = _topic_twin(out, item)
+            # W34-G3 (P1-5): человек сказал «это не повтор, показать» — пункт
+            # остаётся отдельной строкой и не прячется за отвеченной темой.
+            if base is not None and _item_not_repeat(source_request, item, by_id):
+                base = None
+            if base is not None:
                 if item.get("id") and item["id"] != base.get("id") \
                         and item["id"] not in (base.get("aliases") or []):
                     base.setdefault("aliases", []).append(item["id"])
+                if item.get("repeat_of") and not base.get("repeat_of"):
+                    base["repeat_of"] = item.get("repeat_of")
+                # W34-B (Д78, K2): открытая строка склеена с ОТВЕЧЕННОЙ того же
+                # смысла — это повтор, а не второй пункт. Счётчик «скрыто повторов».
+                if base.get("status") == "done" and item.get("status") != "done":
+                    repeats.append({"id": item.get("id"), "text": item.get("text"),
+                                    "request_id": source_request,
+                                    "question_id": _qid_of(item.get("id")),
+                                    "answered_ref": _qid_of(base.get("id")),
+                                    "answered_at": base.get("answered_at")})
+                was_done = base.get("status") == "done"
+                saved = {key: base.get(key) for key in
+                         ("status", "answer_state", "state_label", "answered_at", "answer", "needs_answer")}
                 if len(norm(item.get("text"))) > len(norm(base.get("text"))):
                     keep = base.get("id")
                     aliases = base.get("aliases") or []
                     base.update(item)
                     base["id"] = keep
                     base["aliases"] = aliases
+                    if was_done and item.get("status") != "done":
+                        # отвеченная тема остаётся отвеченной: длинный текст
+                        # повтора не «оживляет» её
+                        base.update({k: v for k, v in saved.items() if v is not None})
                 if item.get("status") == "done" and base.get("status") != "done":
                     base.update({"status": "done", "answer_state": item.get("answer_state"),
                                  "state_label": item.get("state_label"),
@@ -2656,6 +2843,13 @@ def backlog_overlay(view: dict, records, states: dict | None = None) -> dict:
     result["sections"] = sections
     # W32-A1 §4 (Д58): хвосты закрытых задач — отдельным полем, одной строкой в клиенте
     result["closed_leftovers"] = {"count": len(leftovers), "items": leftovers}
+    # W34-B (Д78, K2): повторы уже отвеченных тем — счётчик с раскрытием на вкладке.
+    unique_repeats: dict = {}
+    for entry in repeats:
+        if entry.get("id"):
+            unique_repeats.setdefault(str(entry["id"]), entry)
+    result["questions_repeat"] = {"hidden_count": len(unique_repeats),
+                                  "items": list(unique_repeats.values())}
     if hidden:
         result["hidden_service"] = hidden
     return result

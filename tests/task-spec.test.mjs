@@ -181,6 +181,11 @@ test('«Согласовать ТЗ и план» шлёт spec_approve (одн�
   const btn = byData(el, 'data-action', 'spec-approve')[0];
   assert.ok(btn, 'кнопка согласования есть');
   assert.match(textOf(btn), /Согласовать ТЗ и план/);
+  // P3-2 волны 34: кнопка — СВОЯ у блока ТЗ, а не отдельной строкой над ним.
+  assert.ok(byData(byClass(el, 'task-spec')[0], 'data-action', 'spec-approve')[0],
+    '«Согласовать» внутри .task-spec');
+  assert.equal(byData(byClass(el, 'task-plan__pin')[0], 'data-action', 'spec-approve').length, 0,
+    'над блоком ТЗ своей копии кнопки нет');
   btn.dispatch('click');
   await tick();
   assert.equal(posts.length, 1);
@@ -261,4 +266,23 @@ test('в видимом тексте нет слова «запрос» — то
   const { el } = build({ detail: { plan: planFixture() } });
   await tick();
   assert.doesNotMatch(textOf(el), /запрос/i);
+});
+
+test('ТЗ не обновилось: плашка «объявил v3, файл остался v1» (Д77 б)', async () => {
+  const full = specFixture({ version: 1, out_of_sync: true, lead_declared_version: 3 });
+  const { el } = build({
+    summary: { state: 'discussing', version: 1, passed: 2, total: 4 },
+    fullSpec: full,
+  });
+  await tick();
+  assert.equal(byData(el, 'data-out-of-sync').length, 1, 'плашки о расхождении нет');
+  assert.match(textOf(el), /объявил ТЗ v3/);
+  assert.match(textOf(el), /файл остался v1/);
+  assert.match(textOf(el), /Правка не попала в ТЗ/);
+});
+
+test('ТЗ в порядке — плашки о расхождении версий нет', async () => {
+  const { el } = build({});
+  await tick();
+  assert.equal(byData(el, 'data-out-of-sync').length, 0);
 });
