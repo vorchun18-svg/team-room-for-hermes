@@ -1,6 +1,11 @@
 /**
- * request-answer.js — блок «Свод»: текст ответа, версии, ожидание,
- * ошибка, пустое состояние; действия «На доработку» и «Копировать».
+ * request-answer.js — блок «Свод»: картина результата, текст ответа, версии,
+ * ожидание, ошибка, пустое состояние; обсуждение ВНУТРИ свода и «Копировать».
+ *
+ * W33-C2 (Д65, Д68): отдельной кнопки «Доработать» больше нет. Внизу свода —
+ * поле замечания (`svod-discuss.js`), «Отправить» = доработка; сверху — картина
+ * (`svod-picture.js`), если сервер её прислал (K2). Старый путь `revise` оставлен
+ * на сервере для совместимости и здесь не рисуется.
  *
  * Фабрика createAnswer(R) получает общий контекст страницы из request.js
  * и возвращает { buildAnswer }. Поведение прежнее: вынесено из request.js.
@@ -19,6 +24,9 @@ import { failureInfo } from './request-parts-model.js';
 import { openArtifactPath } from './request-parts.js';
 import { createRetryButton } from './retry-button.js';
 import { createMarks } from './notice-state.js';
+// W33-C2 (Д65/Д68): свод-картина и обсуждение ВНУТРИ свода.
+import { buildPicture, buildPictureEmpty, pictureOf } from './svod-picture.js';
+import { createDiscuss } from './svod-discuss.js';
 import { countNoun, SVOD_RU } from '../text-ru.js';
 import { termHelp } from '../term-help.js';
 import {
@@ -642,7 +650,7 @@ export function createAnswer(R) {
   }
 
   /** Отметка «свод устарел»: после этой версии есть ваши ответы/уточнения (W17-S §4). */
-  function staleBlock(d, s) {
+  function staleBlock(d, s, focusDiscuss) {
     const digest = revisionDigest(d, s);
     if (!digest.count) return null;
     const a = digest.answers.length;
@@ -656,10 +664,11 @@ export function createAnswer(R) {
       h('span', { class: 'req-answer__stale-text' },
         `После версии ${digest.version} есть ${what} — в своде это ещё не учтено.`),
       h('button', {
-        type: 'button', class: 'btn btn--secondary btn--sm', 'data-action': 'revise-stale',
+        type: 'button', class: 'btn btn--secondary btn--sm', 'data-action': 'svod-discuss-jump',
         disabled: Boolean(d && d.archived),
-        onclick: () => revise({ note: '' }),
-      }, icon('comment-draft', { size: 12 }), 'Доработать с учётом ответов'));
+        title: 'Перейти к полю замечания: отправленное замечание = доработка свода',
+        onclick: () => { if (typeof focusDiscuss === 'function') focusDiscuss(); },
+      }, icon('comment-draft', { size: 12 }), 'Написать замечание'));
   }
 
   /* ── живой свод: строка состояния и «Обновить сейчас» (W20 §1.1) ─────── */
@@ -691,6 +700,33 @@ export function createAnswer(R) {
       svodBusy = false;
       if (btn) { btn.disabled = false; btn.classList.remove('is-busy'); }
       try { await R.refresh({ force: true }); } catch { /* страница обновится опросом */ }
+    }
+  }
+
+  /**
+   * «Собрать картину» для старого свода (K2, Д65): действие `picture_request` —
+   * просьба руководителю собрать картину из УЖЕ готовых файлов и результатов.
+   * Текст просьбы — шаблон сервера (`BUILD_PICTURE_PROMPT`), клиент его не
+   * придумывает: шлём пустое тело, чтобы шаблон остался один.
+   * @param {HTMLElement} [btn]
+   * @returns {Promise<boolean>} отправлено ли
+   */
+  async function pictureRequest(btn) {
+    if (!rid || !ctx || !ctx.api || typeof ctx.api.post !== 'function') {
+      ctx.toast('Нет связи с приложением — просьба не отправлена', 'danger');
+      return false;
+    }
+    try {
+      await ctx.api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
+                         { action: 'picture_request' });
+      ctx.toast('Просьба собрать картину отправлена руководителю — появится в этом блоке', 'ok');
+      try { await R.refresh({ force: true }); } catch { /* страница обновится опросом */ }
+      return true;
+    } catch (err) {
+      ctx.toast(String((err && err.message) || '').trim() || 'Не удалось отправить просьбу', 'danger');
+      return false;
+    } finally {
+      if (btn) { btn.disabled = false; btn.classList.remove('is-busy'); }
     }
   }
 
@@ -870,6 +906,32 @@ export function createAnswer(R) {
         metaBits.length ? h('span', { class: 'req-answer__ver-meta' }, metaBits.join(' · ')) : null);
       card.append(verRow);
 
+      // W33-C2 (Д65, Д68): сверху свода — КАРТИНА (если сервер её прислал, K2),
+      // внизу — поле обсуждения, «Отправить» = доработка (K3). Отдельной кнопки
+      // «Доработать» больше нет: старая версия свода её тоже не показывает —
+      // вместо неё подсказка «поле замечания ниже».
+      const answerRoom = String(d.room || (ctx.room && ctx.room.id) || '');
+      // Поле обсуждения живёт до конца страницы: перерисовка по опросу не стирает
+      // набранное (черновик — в памяти страницы и в общем `drafts.js`).
+      let picView = null;
+      const discuss = (!isOld && !d.archived) ? createDiscuss({
+        ctx, rid, detail: d, refresh: (opts) => R.refresh(opts),
+        onChange: (a) => { if (picView) picView.mark(a); },
+      }) : null;
+      if (!isOld && pictureOf(d)) {
+        picView = buildPicture({
+          ctx, rid, detail: d, room: answerRoom,
+          onAnchor: (a) => { if (discuss) { discuss.setAnchor(a); discuss.focus(); } },
+        });
+        if (picView) card.append(picView.element);
+      } else if (!isOld && !d.archived) {
+        // Старая задача без картины: прежний вид свода + одна кнопка «Собрать
+        // картину» — не ошибка и не тупик (Д65).
+        const empty = buildPictureEmpty({ ctx, rid, detail: d, onRequest: (btn) => pictureRequest(btn) });
+        if (empty) card.append(empty);
+      }
+      const focusDiscuss = () => { if (discuss) discuss.focus(); };
+
       // W24-N1 (§2.4): строку «Показана версия N (последняя) · время» убрали —
       // номер версии уже в подписи выше, а время и состояние — в строке живого
       // свода. Осталось только то, чего больше нигде нет: сравнение версий.
@@ -907,13 +969,10 @@ export function createAnswer(R) {
       // У старого сервера (без `synthesis.live`) остаётся прежняя плашка.
       const liveNow = s && s.live && typeof s.live === 'object' ? s.live : null;
       const liveQuiet = !liveNow || ['fresh', 'off'].includes(String(liveNow.state || 'fresh'));
-      const liveRow = isOld ? null : ((liveQuiet ? null : liveBlock(d, s)) || staleBlock(d, s));
+      const liveRow = isOld ? null : ((liveQuiet ? null : liveBlock(d, s)) || staleBlock(d, s, focusDiscuss));
       if (liveRow) card.insertBefore(liveRow, card.children[1] || null);
 
       if (text) {
-        // W20-A1 (§1.4): ссылки на локальные файлы внутри свода открываются в
-        // контексте комнаты — иначе сервер отвечает 403 «вне корней».
-        const answerRoom = String(d.room || (ctx.room && ctx.room.id) || '');
         // W24-N1 (§2.1–2.2): текст нормализуется до показа — абзацы, списки,
         // плашки, пути; «Коротко» показывается один раз, карточкой над текстом.
         const meta = (s && s.metadata && typeof s.metadata === 'object' && s.metadata.svod) || {};
@@ -923,13 +982,23 @@ export function createAnswer(R) {
         } catch (err) {
           console.warn('[request] оформление свода:', err);
         }
-        const head = headlineBlock(parts.headline);
+        // При картине «Коротко» уже сказано в её заголовке — второй раз не пишем.
+        const head = picView ? null : headlineBlock(parts.headline);
         if (head) card.append(head);
         if (parts.body) {
+          // W20-A1 (§1.4): ссылки на локальные файлы внутри свода открываются в
+          // контексте комнаты — иначе сервер отвечает 403 «вне корней».
           const body = h('div', { class: 'req-answer__body' },
             mdBlock(parts.body, { fileUrl, openPath: (path) => openArtifactPath(ctx, path, answerRoom) }));
           wrapTables(body);
-          card.append(body);
+          // Есть картина — текст уезжает под «Текст свода полностью»: свод это
+          // картина, а полный текст — деталь по ссылке (ТЗ §4).
+          if (picView) {
+            card.append(h('details', { class: 'svod-full', 'data-svod-full': '1' },
+              h('summary', null, 'Текст свода полностью'), body));
+          } else {
+            card.append(body);
+          }
         }
       } else {
         card.append(h('div', { class: 'req-answer__body' },
@@ -950,6 +1019,10 @@ export function createAnswer(R) {
         if (!secondOpinion.data()) secondOpinion.start();
       }
 
+      // W33-C2 (Д68): поле обсуждения — внизу свода, перед кнопками копирования.
+      // «Отправить» и есть доработка; отдельной кнопки «Доработать» нет.
+      if (discuss) card.append(discuss.element);
+
       if (!isOld && (c.state === 'reviewing' || d.status === 'reviewing')) {
         card.insertBefore(
           h('div', { class: 'req-answer__notice' },
@@ -966,20 +1039,10 @@ export function createAnswer(R) {
         );
       }
 
-      // W24-N1 (§2.4): иерархия кнопок. Главная — по состоянию свода:
-      // отстаёт → «Обновить сейчас» (она в строке состояния, вид primary),
-      // актуален → «Доработать свод» (primary здесь). «Копировать» — рядом,
-      // остальное — в одно меню «Экспорт ▾». Повторного времени в подвале нет.
+      // W24-N1 (§2.4) + W33-C2: главная кнопка свода — поле замечания (оно и есть
+      // доработка), поэтому в подвале остались только «Копировать» и «Экспорт ▾».
       const liveState = liveStateOf(s);
-      const refreshFirst = ['pending', 'stale', 'waiting_cards'].includes(liveState);
       card.append(h('div', { class: 'req-answer__foot' },
-        h('button', {
-          type: 'button',
-          class: 'btn ' + (refreshFirst ? 'btn--secondary' : 'btn--primary'),
-          disabled: Boolean(d.archived),
-          title: 'Руководитель получит задачу, этот свод, ваше замечание и ваши ответы после этой версии',
-          'data-action': 'revise', onclick: () => revise(),
-        }, icon('comment-draft', { size: 13 }), SVOD_RU.revise),
         h('button', {
           type: 'button', class: 'btn btn--secondary', 'data-action': 'copy', onclick: copyAnswer,
         }, icon('copy', { size: 13 }), SVOD_RU.copy),
@@ -1050,6 +1113,20 @@ export function createAnswer(R) {
       text: 'Задача завершена, но текст ответа не сохранился. Можно повторить задачу тем же текстом или посмотреть задачи в дереве работ.',
       action: { label: 'Повторить', onclick: cloneRequest },
     })));
+    // P2-7: у задачи БЕЗ свода — та же плашка «Собрать картину» и поле замечаний,
+    // что у свода (кроме архива): человек не остаётся без выхода и без способа
+    // попросить руководителя собрать картину. Раньше здесь были только «Ответа
+    // нет · Повторить».
+    if (!d.archived) {
+      const emptyPicture = buildPictureEmpty({
+        ctx, rid, detail: d, onRequest: (btn) => pictureRequest(btn),
+      });
+      if (emptyPicture) card.append(emptyPicture);
+      const discuss = createDiscuss({
+        ctx, rid, detail: d, refresh: (opts) => R.refresh(opts),
+      });
+      if (discuss) card.append(discuss.element);
+    }
     return card;
   }
 

@@ -176,24 +176,24 @@ const DETAIL = {
   },
 };
 
-test('Д56: «Доработать» нажимает кнопку живой карточки, а не прежней страницы', async () => {
+test('Д56/Д68: «Замечания» находит поле живой карточки в момент нажатия', async () => {
   const { buildSvodBar } = await import('../web/js/shell-svod-bar.js');
   const { h } = await import('../web/js/util.js');
   const toast = [];
-  let liveClicks = 0;
-  let staleClicks = 0;
+  let liveFocus = 0;
+  let staleFocus = 0;
 
-  // Прежняя страница: её уже нет в документе (так и было в дефекте).
+  // Прежняя страница: её корень уже не в документе (так и было в дефекте).
   const stalePage = h('div', { class: 'req' });
-  const staleBtn = h('button', { 'data-action': 'revise' });
-  staleBtn.addEventListener('click', () => { staleClicks += 1; });
-  stalePage.appendChild(h('div', { class: 'req-answer__foot' }, staleBtn));
+  const staleField = h('textarea', { class: 'svod-disc__text' });
+  staleField.focus = () => { staleFocus += 1; };
+  stalePage.appendChild(h('div', { class: 'svod-disc' }, staleField));
 
   // Живая страница: та, что сейчас на экране.
   const page = attach(h('div', { class: 'req' }));
-  const liveBtn = h('button', { 'data-action': 'revise' });
-  liveBtn.addEventListener('click', () => { liveClicks += 1; });
-  page.appendChild(h('div', { class: 'req-answer__foot' }, liveBtn));
+  const liveField = h('textarea', { class: 'svod-disc__text' });
+  liveField.focus = () => { liveFocus += 1; };
+  page.appendChild(h('div', { class: 'svod-disc', 'data-svod-discuss': 't_root1' }, liveField));
 
   const bar = buildSvodBar({
     ctx: { toast: (text, kind) => toast.push([text, kind]) },
@@ -203,11 +203,13 @@ test('Д56: «Доработать» нажимает кнопку живой к
   });
   page.appendChild(bar);
 
-  const revise = bar.querySelectorAll('[data-bar="revise"]')[0];
-  assert.ok(revise, 'в панели есть «Доработать»');
-  revise.dispatch('click');
-  assert.equal(staleClicks, 0, 'кнопка прежней страницы не нажата');
-  assert.equal(liveClicks, 1, 'нажата кнопка живой карточки');
+  // W33-C2: отдельной кнопки «Доработать» больше нет — только «Замечания».
+  assert.equal(bar.querySelectorAll('[data-bar="revise"]').length, 0, 'кнопки «Доработать» нет');
+  const discuss = bar.querySelectorAll('[data-bar="discuss"]')[0];
+  assert.ok(discuss, 'в панели есть «Замечания»');
+  discuss.dispatch('click');
+  assert.equal(staleFocus, 0, 'поле прежней страницы не тронуто');
+  assert.equal(liveFocus, 1, 'фокус ушёл в поле живой карточки');
   assert.equal(toast.length, 0);
 });
 

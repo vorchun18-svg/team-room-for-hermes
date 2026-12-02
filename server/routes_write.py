@@ -583,7 +583,7 @@ class WriteRoutes:
         # «Вернуть в работу», повторное «Принять» (честно ответит «уже принята») и
         # комментарий человеку: всё остальное запустило бы работу и модели. Проверка
         # до разбора тела, чтобы ни одно действие не просочилось в движок.
-        if action not in ("accept", "reopen_accepted", "comment", "move"):
+        if action not in ("accept", "reopen_accepted", "comment", "move", "svod_feedback"):
             try:
                 frozen = bool(passports_mod.is_accepted(self.cfg, room, rid))
             except Exception:  # noqa: BLE001 — защита не должна превращаться в 501
@@ -597,6 +597,27 @@ class WriteRoutes:
             # (`routes_task_plan.py::_plan_action`): ответ пишется в тред ПУНКТА, а не
             # в общую ленту; руководителю уходит одно явное сообщение на нажатие.
             return self._plan_action(room, rec, rid, dict(body), action)
+        if action in ("spec_comment", "spec_approve", "spec_reopen"):
+            # W33-S1 (Д66/Д67): ТЗ задачи. `spec_approve` = `plan_approve` (одно
+            # одобрение ТЗ и плана), замечание уходит руководителю одним сообщением —
+            # server/task_spec.py, server/routes_spec.py::_spec_action.
+            return self._spec_action(room, rec, rid, dict(body), action)
+        if action == "svod_feedback":
+            # W33-S3 (K3, Д68): замечание человека внутри свода — ОДНО сообщение
+            # руководителю с якорями, «ждёт руководителя», пробуждение остановленного
+            # (server/svod_feedback.py, server/routes_svod_feedback.py).
+            return self._svod_feedback_action(room, rec, rid, dict(body))
+        if action == "picture_request":
+            # W33-S2 (K2, Д75): «Собрать картину» — просьба руководителю собрать
+            # картину из УЖЕ готовых файлов и результатов. Отправка — механизм K3
+            # (`svod_feedback.send_to_lead`), пока его нет — сообщение от человека.
+            return self._picture_action(room, rec, rid, dict(body), action)
+        if action in ("report_build", "report_import"):
+            # W33-R (K5, Д60/Д70): интерактивный отчёт задачи — «Построить» из
+            # данных задачи и «Превратить файл в отчёт» (Markdown из разрешённой
+            # папки). Модели не вызываются, реестр отчётов не меняется —
+            # server/report_from_task.py, server/routes_report_task.py.
+            return self._report_action(room, rec, rid, dict(body), action)
         if action in ("accept", "reopen_accepted"):
             # W30-D1 §3: «Принять» (только из «Готово (по мнению системы)») и
             # «Вернуть в работу». Логика — `passports.py`, остановка карточек —
@@ -1157,6 +1178,23 @@ class WriteRoutes:
         payload = {"ok": True, "action": "svod_refresh",
                    "card_id": (res or {}).get("card_id"),
                    "behind": (res or {}).get("behind") or {}}
+        # W33-S3 (Д56-сервер, K3): старое действие «Доработать/обновить свод» остаётся,
+        # но пишется ТО ЖЕ сообщение руководителю — карточка доработки выше. Второй
+        # доставки нет: только запись в «Ваши замечания», чтобы человек видел свой текст
+        # и статус «ждёт руководителя» рядом с полем обсуждения.
+        feed = {}
+        if note:
+            try:
+                saved = self.mod("svod_feedback").record(
+                    self.cfg, rid, note, None, "feedback", version=0, source="rework")
+                feed = self.mod("svod_feedback").view(saved["store"])
+            except Exception as exc:  # noqa: BLE001 - доработка уже запущена, запись вторична
+                self.log.warning("замечание свода %s (доработка): %s" % (rid, exc))
+        payload["svod_feedback"] = feed
+        payload["message"] = ("Замечание отправлено руководителю — он выпустит новую версию "
+                              "свода." if note else "Обновление свода запущено.")
+        payload["to"] = "руководитель"
+        payload["status"] = "ждёт руководителя"
         return 200, payload, {}
 
     def _resume_leader_action(self, room: dict, rec: dict, rid: str, body: dict):

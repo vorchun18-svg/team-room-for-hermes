@@ -337,6 +337,9 @@
 /* ── Встроенный отчёт ────────────────────────────────────────────────────── */
 .rp-embed { display: flex; flex-direction: column; min-width: 0; }
 .rp-embed__head { display: flex; align-items: flex-start; gap: var(--space-3); flex-wrap: wrap; }
+/* W33 P2-2: «Дополнить файлом» — в шапке отчёта, у любого готового отчёта. */
+.rp-embed__tools { margin-left: auto; display: flex; align-items: center; gap: var(--space-2); flex: none; }
+.rp-embed__tools:empty { display: none; }
 .rp-embed__titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 320px; }
 .rp-embed__kicker { text-transform: uppercase; letter-spacing: 0.06em; font-size: var(--text-2xs); }
 .rp-embed__title { margin: 0; font-size: var(--text-md); font-weight: 600; overflow-wrap: anywhere; }

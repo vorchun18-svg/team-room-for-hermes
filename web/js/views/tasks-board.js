@@ -658,8 +658,7 @@ export async function mount(el, ctx) {
     moveTo(task, outcome.to);
   }
 
-  function paint() {
-    if (disposed) return;
+  function paintNote() {
     const summary = boardSummary(state.tasks);
     const parts = [
       summary.total + ' ' + pluralRu(summary.total, ['задача', 'задачи', 'задач']) + ' на доске',
@@ -671,6 +670,12 @@ export async function mount(el, ctx) {
     if (state.stale && state.loaded && !state.error) parts.push('обновляем…');
     if (state.composeNote) parts.push(state.composeNote);
     noteHost.textContent = summary.total || state.stale ? parts.join(' · ') : '';
+    return summary;
+  }
+
+  function paint() {
+    if (disposed) return;
+    const summary = paintNote();
 
     boardHost.replaceChildren();
     if (!state.loaded && !state.error) {
@@ -723,11 +728,19 @@ export async function mount(el, ctx) {
     try {
       const data = await api.get('/api/rooms/' + enc(roomId) + '/tasks');
       if (disposed || my !== seq) return;
-      state.tasks = normalizeTasks(data && data.tasks);
+      const next = normalizeTasks(data && data.tasks);
+      // W33-X2 (Д63): тот же ответ — доска не пересобирается. Раньше каждый
+      // опрос сносил карточки и строил их заново: мигание, сброс фокуса и
+      // прокрутки у человека, который как раз тянет карточку.
+      const sig = JSON.stringify(next);
+      const same = sig === state.sig;
+      state.tasks = next;
+      state.sig = sig;
       state.loaded = true;
       state.stale = false;
       state.error = null;
       saveSnapshot(roomId, state.tasks);
+      if (same && quiet) { paintNote(); return; }
     } catch (err) {
       if (disposed || my !== seq) return;
       state.error = err;

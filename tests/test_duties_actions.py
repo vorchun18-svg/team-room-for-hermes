@@ -295,7 +295,11 @@ class WeekTests(ActionsBase):
             extra_runs=[(("j_extra", "completed"), {"claimed_at": wed, "started_at": wed}),
                         (("j_more", "completed"), {"claimed_at": wed + 3600,
                                                    "started_at": wed + 3600})])
-        week = duties_mod.week(self.cfg, now=NOW)
+        # Герметичность (W33): «сегодня» здесь — конец среды той же недели, а не
+        # реальная дата прогона. Иначе в середине недели «будущее» попадало на среду
+        # с заведомо засеянными запусками, и тест падал в зависимости от дня.
+        week_now = wed + 11 * 3600                      # среда, 23:00
+        week = duties_mod.week(self.cfg, now=week_now)
         by_date = {day["date"]: day for day in week["days"]}
         wednesday = by_date[(monday + timedelta(days=2)).isoformat()]
         self.assertEqual(wednesday["runs"], 5)                     # 3 + 2 добавленных

@@ -92,7 +92,17 @@ ACTION_ALLOWED = ("dispatch", "comment", "answer", "unblock", "reassign", "rewor
                   # комнату — `package_build` (два файла: пакет и журнал) и
                   # `package_handover {room_id}` (задача там создаётся, работа НЕ
                   # запускается — server/package_export.py).
-                  "package_build", "package_handover")
+                  # W33-R (K5): интерактивный отчёт задачи — построить из данных
+                  # задачи (`report_build`) и превратить Markdown-файл в отчёт
+                  # (`report_import {path}`); модели не вызываются.
+                  "package_build", "package_handover", "report_build", "report_import",
+                  # W33-S1 (Д66/Д67): ТЗ задачи — замечание к версии, согласование
+                  # (то же, что plan_approve), открыть заново (server/task_spec.py).
+                  # W33-C2 (Д68): обсуждение ВНУТРИ свода — «Отправить» = доработка
+                  # (server/svod_feedback.py) и просьба собрать картину
+                  # (server/routes_picture.py). Тело — в docs/status/w33-c2-api.md.
+                  "spec_comment", "spec_approve", "spec_reopen",
+                  "svod_feedback", "picture_request")
 ACTION_REQUIRED = {"answer": ("question_id",), "reassign": ("task_id", "profile"),
                    "answer_remind": ("question_id",), "step_drop": ("step_id",),
                    "step_agree": ("step_id",), "step_comment": ("step_id",),
@@ -222,10 +232,28 @@ def _backlog_counts(items) -> dict:
     return counts
 
 
+def card_metadata(app, room: dict, rid: str, rec: dict | None = None):
+    """Metadata карточки руководителя (W33 P0-1) — первый источник блоков `tz`/`picture`/`plan`.
+
+    Руководитель пишет ТЗ, картину и план в `kanban_complete(metadata=…)`; normalize
+    кладёт их в `canon.extra`, а `engine_read.request_detail` отдаёт вместе с деталью.
+    Отдельные маршруты (`/spec`, `/picture`, `/plan`) берут её тем же путём, чтобы не
+    зависеть от того, положил ли руководитель JSON ещё и в комментарий.
+    """
+    rec = rec if isinstance(rec, dict) else {}
+    try:
+        detail = app._detail(room, rid, rec.get("extra_cards"), rec.get("critic"),
+                             rec.get("answers"))
+    except Exception:                             # noqa: BLE001 - metadata вторична
+        return None
+    meta = detail.get("metadata") if isinstance(detail, dict) else None
+    return meta if isinstance(meta, dict) else None
+
+
 __all__ = ["APP_NAME", "MAX_TEXT", "MAX_ATTACH", "MAX_NOTE", "ROOM_STATUSES", "BACKLOG_STATUSES",
            "BACKLOG_KINDS", "PATCH_FIELDS", "ACTION_ALLOWED", "ACTION_REQUIRED", "ACTION_TEXT",
            "TASK_ID_RE", "PROFILE_RE", "REPORT_KEY_RE", "AUTHOR_MAXIM", "UNASSIGN_VALUES",
            "DISPATCH_MAX_DEFAULT", "DISPATCH_MAX_LIMIT", "DISPATCH_COOLDOWN_S",
            "has_nul", "task_id_ok", "profile_ok",
            "make_slug", "derive_title", "preview", "encode_cursor", "decode_cursor",
-           "try_call", "_backlog_counts", "ru_num", "text_too_long", "err"]
+           "try_call", "_backlog_counts", "card_metadata", "ru_num", "text_too_long", "err"]

@@ -22,6 +22,19 @@ import {
 const VIEW_CSS = 'css/view-reports.css';
 const REPORT_CSS = ['css/report.css', 'css/report-charts.css'];
 
+/** Отчёт K5 → спецификация reportkit: сервер отдаёт и `spec`, и `tabs`. */
+function specOfReport(report) {
+  const r = report && typeof report === 'object' ? report : {};
+  if (r.spec && Array.isArray(r.spec.blocks) && r.spec.blocks.length) return r.spec;
+  const tabs = Array.isArray(r.tabs) ? r.tabs.filter((tab) => tab && Array.isArray(tab.blocks)) : [];
+  if (!tabs.length) return null;
+  return {
+    version: 1,
+    title: String(r.title || 'Отчёт'),
+    blocks: [{ type: 'tabs', tabs: tabs.map((tab) => ({ title: String(tab.title || 'Часть'), blocks: tab.blocks })) }],
+  };
+}
+
 /** Ключ отчёта из маршрута: router кладёт 4-й сегмент в params.id. */
 function reportKey(ctx) {
   const params = ctx.params || {};
@@ -460,9 +473,12 @@ async function mountDetail(el, ctx, roomId, key) {
         }));
         return;
       }
-      body.replaceChildren(errorBanner(err, load));
-      // Точная причина: «Отчёт не найден» вместо общего «задача не найдена».
+      // Точная причина: «Не найдено: отчёт» вместо общего «задача не найдена».
       const notFound = err && (err.code === 'not_found' || (err.status === 404));
+      body.replaceChildren(errorBanner(
+        notFound ? { message: 'Не найдено: отчёт.', code: '' } : err,
+        load,
+      ));
       if (notFound) {
         body.appendChild(emptyState({
           icon: 'report',
@@ -585,13 +601,24 @@ async function mountDetail(el, ctx, roomId, key) {
   async function buildFromTask(rid) {
     body.replaceChildren(skeleton(4));
     try {
-      const detail = await api.get('/api/requests/' + encodeURIComponent(rid));
-      const mod = await import('./report-build.js');
-      if (typeof mod.buildReportFromTask !== 'function') throw new Error('Сборщик отчёта не загрузился');
-      const spec = mod.buildReportFromTask(detail);
       await Promise.all(REPORT_CSS.map((href) => ensureCss(href)));
       const renderer = await import('../report/index.js');
       if (typeof renderer.renderReport !== 'function') throw new Error('Рендерер отчётов не загрузился');
+      // W33-R: отчёт собирает СЕРВЕР из данных задачи (та же сборка, что и на
+      // странице задачи): картина, ТЗ, решения, ход работы, файлы. Модели не
+      // вызываются. Нет ответа — прежний сборщик на клиенте (старый сервер).
+      let spec = null;
+      try {
+        const res = await api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
+          { action: 'report_build' });
+        spec = res && res.report ? specOfReport(res.report) : null;
+      } catch { spec = null; }
+      if (!spec) {
+        const detail = await api.get('/api/requests/' + encodeURIComponent(rid));
+        const mod = await import('./report-build.js');
+        if (typeof mod.buildReportFromTask !== 'function') throw new Error('Сборщик отчёта не загрузился');
+        spec = mod.buildReportFromTask(detail);
+      }
       head.replaceChildren();
       body.replaceChildren();
       body.classList.remove('rep-detail__body--frame');

@@ -115,6 +115,9 @@ COPY_TOOLS = (
     "seed_content.py",
     # разовая очистка эхо-решений (W32-A1 §5, Д57): dry-run по умолчанию
     "cleanup_decision_echoes.py",
+    # W33-X3: хвосты закрытых задач (dry-run, отказ на боевом) и оценка вызова руководителя
+    "close_backlog_leftovers.py",
+    "estimate_lead_call.py",
     # W32-A3: прогонщик тестов по модулям — его импортирует tests/test_run_all_tests.py,
     # без файла распакованный архив краснеет на этом модуле
     "run_all_tests.py",
@@ -158,6 +161,9 @@ COPY_TOOLS = (
     "mock_w30f.py", "mock_w31b2.py",
     # W32-C1: план задачи и пакет (mock_read/mock_write импортируют его).
     "mock_w32plan.py",
+    "mock_w33report.py",             # W33-R: отчёт задачи (K5) — клиент и песочница
+    # W33-C1: ТЗ и план задачи (K1); W33-C2: картина свода и обсуждение (K2/K3).
+    "mock_w33spec.py", "mock_w33svod.py",
 )
 
 COPY_DOCS = (
@@ -172,6 +178,7 @@ COPY_DOCS = (
     "SAFETY-RULES.md",
     "INSTALL.md",          # пишет INSTALL; копируем, когда появится
     "RELEASING.md",        # как выпускается версия — нужно тому, кто пересобирает
+    "LIVE-ACCEPTANCE-W33.md",   # W33-X3: сценарий живой приёмки для человека
 )
 
 #: скриншоты для README: только из docs/shots/final, только без бренда на картинке

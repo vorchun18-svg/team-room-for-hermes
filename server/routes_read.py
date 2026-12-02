@@ -117,6 +117,8 @@ DETAIL_FIELDS = {
     "model_guard": "model_guard",
     # W30-E §4: «Результаты агентов» — отдельным блоком (`?fields=agent_results`).
     "agent_results": "agent_results",
+    # W33-S3 (K3): замечания к своду — отдельным блоком (`?fields=svod_feedback`).
+    "svod_feedback": "svod_feedback",
 }
 #: поля-ядро (RequestSummary + связи с картой проекта): остаются при любом `fields`
 DETAIL_CORE = frozenset({"id", "room", "title", "title_short", "title_source", "title_locked",
@@ -655,6 +657,9 @@ class ReadRoutes:
         self._model_guard_view(room, rec, detail)      # W23-MG1 §2.5: лента контроля моделей
         self._project_view(room, rid, rec, detail)     # W30-B §2: proposal и подзадачи проекта
         self._plan_view(room, rid, rec, detail)        # W32-B1: план задачи (пункты, обсуждение)
+        self._spec_view(room, rid, rec, detail)
+        self._picture_view(room, rid, rec, detail)     # W33-S2: картина свода (K2)
+        self._svod_feedback_view(room, rid, detail)    # W33-S3 (K3): замечания к своду
         return 200, detail, {"ETag": http_util.etag_of(http_util.json_bytes(detail)),
                              "Cache-Control": "no-cache"}
 

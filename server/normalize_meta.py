@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import difflib
+import json
 import re
 from typing import Any
 
@@ -450,3 +451,55 @@ def _parse_markdown(summary_md: Any) -> dict:
             # продолжение пункта на следующей строке
             found[current][-1] = f"{found[current][-1]} {_strip_md(line)}".strip()
     return found
+
+
+# ---------------------------------------------------------------- свод-картина (W33-S2, K2)
+def _picture_block(raw: Any) -> dict | None:
+    """Блок ``picture`` свода-картины: мягкая форма, без усечения и без подписей.
+
+    Полные правила K2 (лимиты, подписи по ``result_kind``, чистота главных файлов)
+    применяет ``server/picture.py`` на странице задачи. Здесь одно: блок не должен
+    теряться при нормализации и не должен ломать разбор остального ответа.
+    Нет блока — ``None``: старая задача работает как раньше.
+    """
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if not isinstance(raw, dict):
+        return None
+    try:
+        version = int(raw.get("version") or 0)
+    except (TypeError, ValueError):
+        version = 0
+    kinds = {}
+    for key in ("blocks", "edges", "decisions", "key_files"):
+        value = raw.get(key)
+        kinds[key] = value if isinstance(value, list) else []
+    return {"present": True, "version": max(0, version),
+            "result_kind": _text(raw.get("result_kind") or raw.get("kind")).lower(),
+            "headline": _text(raw.get("headline") or raw.get("what")),
+            "summary_md": _text(raw.get("summary_md") or raw.get("summary")),
+            **kinds}
+
+
+def attach_picture(out: dict, data: dict) -> None:
+    """Положить разобранный блок ``picture`` в ``extra`` канонической формы.
+
+    Только добавление: ключи ответа не меняются, разбор остального — тоже. Сырой
+    блок руководителя остаётся в ``extra`` заменённым разобранной формой (поля те
+    же, плюс ``present``). Сбой разбора не должен ронять нормализацию.
+    """
+    if not isinstance(out, dict) or not isinstance(data, dict) or "picture" not in data:
+        return
+    try:
+        block = _picture_block(data.get("picture"))
+    except Exception:                            # noqa: BLE001 - картина вторична
+        return
+    if block is not None:
+        extra = out.get("extra")
+        if not isinstance(extra, dict):
+            extra = out["extra"] = {}
+        extra["picture"] = block
+

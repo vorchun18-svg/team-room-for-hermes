@@ -23,6 +23,9 @@ import mock_w30f        # W30-F: скрепка (pick / attach-check / attach-op
 import mock_w30d         # W30-D2: доска задач комнаты (accept / reopen_accepted)
 import mock_w31b2        # W31-B2: действие move по контракту волны 31
 import mock_w32plan      # W32-C1: план задачи, ветки и пакет (контракт волны 32)
+import mock_w33spec      # W33-C1: замечание, согласование и возврат ТЗ (K1)
+import mock_w33svod      # W33-C2: обсуждение свода и «Собрать картину» (K2/K3)
+import mock_w33report    # W33-R: отчёт задачи — построить и превратить файл (K5)
 import mock_paths
 import mock_plan
 import mock_stt
@@ -690,6 +693,15 @@ class MockWrite:
                 "at": now()}
 
     def post(self, path: str, query: dict, body: dict) -> tuple:
+        hit = mock_w33report.handle(self, "POST", path, query, body or {})
+        if hit is not None:                     # W33-R: report_build / report_import (K5)
+            return hit
+        hit = mock_w33spec.handle(self, "POST", path, query, body or {})
+        if hit is not None:                     # W33-C1: замечание, согласование, возврат ТЗ
+            return hit
+        hit = mock_w33svod.handle(self, "POST", path, query, body or {})
+        if hit is not None:                     # W33-C2: обсуждение свода и «Собрать картину»
+            return hit
         hit = mock_w32plan.handle(self, "POST", path, query, body or {})
         if hit is not None:                     # W32-C1: план задачи, ветки, пакет
             return hit
@@ -1727,7 +1739,8 @@ class MockWrite:
                    # W29-P4: вернуть весь запрос из архива (в демо — снять флаг)
                    "unarchive",
                    # W29B-Q4: «Спросить другую модель» — карточка-проверка свода
-                   "second_opinion"]
+                   # W33-R (K5): отчёт задачи — построить из данных и превратить файл.
+                   "second_opinion", "report_build", "report_import"]
         if action not in allowed:
             raise ApiError(400, "bad_request", "Неизвестное действие", {"action": action, "allowed": allowed})
         if action == "second_opinion":          # W29-AC2: демо-ответ вторым мнением

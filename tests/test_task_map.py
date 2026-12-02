@@ -106,9 +106,15 @@ class TestNodes(unittest.TestCase):
     def test_contract_fields(self):
         card = task_map.build_map(detail(), rid=RID)
         for node in card["nodes"]:
-            self.assertEqual(set(node), {"id", "kind", "title", "status", "ref"})
+            # W33-M (K4): к контракту волны 32 добавлены summary и координаты
+            # серверной раскладки; старые ключи остаются на месте.
+            self.assertTrue({"id", "kind", "title", "status", "ref",
+                             "summary", "x", "y", "w", "h"} <= set(node))
             self.assertTrue(node["id"] and node["kind"] and node["title"])
             self.assertIsInstance(node["ref"], dict)
+            self.assertIsInstance(node["summary"], str)
+            self.assertIsInstance(node["x"], int)
+            self.assertIsInstance(node["y"], int)
         for edge in card["edges"]:
             self.assertEqual(set(edge), {"from", "to", "kind"})
             self.assertIn(edge["kind"], task_map.EDGE_KINDS)

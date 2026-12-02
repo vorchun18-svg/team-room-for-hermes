@@ -142,8 +142,8 @@ test('fitView: схема целиком в окне, масштаб не вых
   assert.equal(big.scale, 1.4); // больше 140 % не растягиваем
 });
 
-test('KINDS: порядок колонок совпадает с сервером (task … file)', () => {
-  assert.deepEqual(KINDS, ['task', 'step', 'plan_item', 'branch', 'question', 'decision', 'child', 'file']);
+test('KINDS: порядок колонок совпадает с сервером (task … file, блок — в конце)', () => {
+  assert.deepEqual(KINDS, ['task', 'step', 'plan_item', 'branch', 'question', 'decision', 'child', 'file', 'block']);
 });
 
 /* ------------------------------------------------- отчёт из данных задачи */

@@ -138,7 +138,7 @@ export function plainTerms(text) {
  * он остаётся в консоли и в подсказке для разработчика.
  */
 const ERROR_RU = {
-  not_found: 'Задача не найдена — возможно, её убрали в архив.',
+  not_found: 'Не найдено — возможно, это убрали в архив.',
   bad_request: 'Задача составлена неверно — обновите страницу и попробуйте снова.',
   conflict: 'Данные уже изменились — обновите страницу и повторите.',
   engine_error: 'Движок команды не смог выполнить действие. Попробуйте ещё раз.',
@@ -457,11 +457,36 @@ export function tabTitleOf(id) {
  * @param {{code?: string, message?: string, status?: number}|*} err
  * @returns {{message: string, code: string}}
  */
+/**
+ * «Не найдено» + что именно не найдено (W33-R, K5).
+ *
+ * Общий код `not_found` раньше всегда говорил «Задача не найдена», даже когда
+ * не нашёлся отчёт, карта или файл: человек шёл искать пропавшую задачу.
+ * Вид приходит в `err.details.kind`; неизвестный вид — просто «задача».
+ * @param {*} err ошибка ApiError (или любой объект с details)
+ * @returns {string}
+ */
+export function notFoundText(err) {
+  const details = (err && err.details) || {};
+  const kind = String(details.kind || details.what || '').toLowerCase();
+  const what = {
+    report: 'отчёт', map: 'карта задачи', plan: 'план задачи', spec: 'ТЗ',
+    task: 'задача', file: 'файл', room: 'комната',
+  }[kind] || 'задача';
+  // W33 P1-4: для самой задачи — прежняя понятная фраза; видовые («Не найдено:
+  // отчёт/карта/план/файл») — только там, где речь НЕ о задаче.
+  if (what === 'задача') return 'Задача не найдена — возможно, её убрали в архив.';
+  return `Не найдено: ${what}.`;
+}
+
 export function errorText(err) {
   const e = err && typeof err === 'object' ? err : {};
   const code = String(e.code || '');
   const fallback = plainTerms(String(e.message || '')).trim();
   if (code === 'network') return { message: fallback || ERROR_RU.network, code: 'network' };
+  // W33-R (K5): «не найдено» обязано называть, ЧТО не найдено. Раньше даже
+  // отчёт и карта отвечали «Задача не найдена» — человек искал пропавшую задачу.
+  if (code === 'not_found') return { message: notFoundText(e), code: '' };
   if (ERROR_RU[code]) return { message: ERROR_RU[code], code: '' };
   if (/^http_5/.test(code)) return { message: ERROR_RU.engine_error, code: '' };
   if (/^http_4/.test(code)) return { message: ERROR_RU.bad_request, code: '' };

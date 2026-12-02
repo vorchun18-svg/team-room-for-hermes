@@ -27,6 +27,9 @@ import mock_w30d         # W30-D2: доска задач комнаты (кан�
 import mock_w30e         # W30-E: результаты агентов (блок в задаче)
 import mock_w31b2        # W31-B2: board_column / allowed_moves / agent_name (контракт волны 31)
 import mock_w32plan      # W32-C1: план задачи и пакет (контракт волны 32)
+import mock_w33spec      # W33-C1: ТЗ и план задачи (контракт K1 волны 33)
+import mock_w33svod      # W33-C2: картина свода и обсуждение внутри свода (K2/K3)
+import mock_w33report    # W33-R: интерактивный отчёт задачи (контракт K5)
 from mock_write import collapse_approvals   # W22-ST: строки-группы разрешений (одно правило)
 
 _LABEL_DASH = re.compile("\\s*[\u2014\u2013\u2015\u2012\u2212-]{1,2}\\s*")
@@ -178,6 +181,15 @@ def shift_date(text: str, days: int) -> str:
 
 class MockRead:
     def get(self, path: str, query: dict) -> tuple:
+        hit = mock_w33report.handle(self, "GET", path, query, {})
+        if hit is not None:                 # W33-R: состояние отчёта задачи (K5)
+            return hit
+        hit = mock_w33svod.handle(self, "GET", path, query, {})
+        if hit is not None:                 # W33-C2: картина свода (контракт K2)
+            return hit
+        hit = mock_w33spec.handle(self, "GET", path, query, {})
+        if hit is not None:                 # W33-C1: ТЗ и план задачи (контракт K1)
+            return hit
         hit = mock_w32plan.handle(self, "GET", path, query, {})
         if hit is not None:                 # W32-C1: план задачи и пакет (контракт волны 32)
             return hit
@@ -652,6 +664,10 @@ class MockRead:
         mock_w31b2.attach(self, detail)
         # W32-C1: план задачи (поле `plan` контракта волны 32).
         mock_w32plan.attach(self, detail)
+        # W33-C1: сводка ТЗ и плана (поле `spec` контракта K1).
+        mock_w33spec.attach(self, detail)
+        # W33-C2: картина свода и обсуждение внутри свода (поля K2/K3).
+        mock_w33svod.attach(self, detail)
         # W17-B §7 (B7-3): служебный вопрос «сколько раундов критика» задан настройками
         # комнаты — не показываем его и не держим на нём «ждёт тебя» (как сервер).
         questions = detail.get("open_questions")

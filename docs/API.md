@@ -7383,3 +7383,595 @@ window_s, task_id}`; серия живёт в `data/state/<room>/accept_series.j
 action:"none"}` для карточки в `running`, которую воркер ещё НЕ брал (нет запуска и нет
 `started_at`). `watchdog.stalled`, `text_for` и `today.py` показывают её как «Карточка X
 ждёт запуска N мин» — без «не отвечает» и без ложной тревоги.
+
+---
+
+## Волна 33 — ТЗ, картина, обсуждение, карта, отчёт (1.10.0)
+
+Раздел сведён интегратором из разделов пакетов (`docs/status/w33-*-api.md`). Прежние поля и действия не менялись: всё новое только добавлено, старые задачи отвечают как раньше.
+
+### S1 — ТЗ, итоговая сверка, контракт агентов
+
+Раздел для слияния в `docs/API.md` интегратором. Только добавления: старые поля и
+действия не менялись. Источник данных — комментарии-блоки `tz` (руководитель) и
+`final_check` (критик); своих полей в карточках не заводим.
+
+## GET /api/requests/<rid>/spec
+
+200 для существующей задачи:
+
+```json
+{"spec": {
+  "state": "none|draft|discussing|approved",
+  "version": 0,
+  "title": "…",
+  "goal": "…",
+  "results": ["…"],
+  "items": [{"id": "i1", "text": "…", "status": "open|done|partial|missing",
+             "where": "файл или раздел", "updated_at": 0}],
+  "text_md": "# ТЗ: …",
+  "history": [{"version": 1, "at": 0, "reason": "…", "added": ["i1"]}],
+  "approved_at": 0,
+  "final_check": {"state": "none|queued|passed|partial|failed", "at": 0,
+                  "passed": 0, "total": 0,
+                  "items": [{"id": "i1", "verdict": "ok|no|partial",
+                             "where": "…", "note": "…"}]},
+  "simple": false,
+  "lead_waiting": null,
+  "updated_at": 0
+}, "root_id": "t_…", "at": 0}
+```
+
+Правила:
+
+* `state`: `none` — блока `tz` нет (старая задача); `draft` — ТЗ есть, обсуждения
+  нет; `discussing` — есть замечание человека (`spec_comment`) или ответы по
+  пунктам плана; `approved` — одобрено (`spec_approve` или `plan_approve`).
+* `items[].status` — отметка итоговой сверки: `open` (не сверялось), `done` (ok),
+  `partial`, `missing` (no); `where` — «где лежит» из сверки.
+* `final_check.state`: `queued` — карточка критика создана, результата ещё нет;
+  `passed` — все пункты ok; `failed` — есть хотя бы один no; `partial` — иначе.
+* Валидация блока `tz`: id пунктов уникальны (повтор получает суффикс `-2`),
+  пунктов ≤ 30, текст пункта ≤ 300 знаков (усечение с «…»), `simple: true` —
+  только цель одной строкой, без результатов и пунктов.
+* `simple: true` — одобрение не обязательно, но `spec_approve` работает.
+* Новая редакция блока `tz` — новая версия: `version` растёт, `history` получает
+  `{reason, added:[id…]}`, одобрение сбрасывается (нужно одобрить заново),
+  текст версии пишется в `data/state/specs/<rid>/v<N>.md`.
+* Хранение: `data/state/specs/<rid>.json`; версии — `data/state/specs/<rid>/v<N>.md`.
+* Старая задача без `tz`: `state: "none"`, `version: 0`, файл ТЗ не создаётся.
+
+## Поле в GET /api/requests/<rid>
+
+```json
+"spec": {"state": "none|draft|discussing|approved", "version": 0, "passed": 0, "total": 0}
+```
+
+Сводное; полный ТЗ — отдельной ручкой. Нет данных — нули, страница не падает.
+
+## POST /api/requests/<rid>/actions
+
+| action | тело | что делает |
+|---|---|---|
+| `spec_comment` | `{text, attachments?}` | Одно сообщение руководителю («[ТЗ · обсуждение vN] …»), отметка «ждёт руководителя»; повтор того же текста в окне 60 с — без второго сообщения (`duplicate: true`). Пустой текст без вложений — 400 `text_required`. Нет ТЗ — 409 `no_spec`. |
+| `spec_approve` | `{allow_disputed?}` | То же, что `plan_approve`: сначала одобряет план (если пункты плана есть), затем ТЗ. Пока пункты плана не отвечены — 409 `disputed_items` (как у плана). Повтор — `duplicate: true`, «ТЗ уже согласовано». Нет ТЗ — 409 `no_spec`. |
+| `spec_reopen` | `{text?}` | То же, что `plan_reopen`: ТЗ и план возвращаются в обсуждение. Нет ТЗ — 409 `no_spec`. |
+
+Ответы: `{ok: true, action: "…", duplicate: bool, message: "…", spec: {…},
+plan?: {…}, warning?}`. Все три имени добавлены в `ACTION_ALLOWED`.
+
+## Автоматика итоговой сверки
+
+Карточка критика «Итоговая сверка с ТЗ» (`server/final_check.py`) — включена по
+умолчанию; комната может выключить полем `final_check_auto: false` (чтение поля,
+в `PATCH_FIELDS` не добавлялось). Правила:
+
+* старт только на событиях ленты ПОСЛЕ включения (grace; первый заход запоминает
+  момент включения);
+* только если в ТЗ есть пункты-критерии;
+* не чаще 1 раза за 30 минут на задачу;
+* идемпотентный ключ = `(rid, версия свода, версия ТЗ)` — та же пара второй
+  карточки не создаёт;
+* свои карточки (метка `[Критик · итоговая сверка с ТЗ]`) — не события;
+* создание — через `engine_write.create_child_card` (в тестах — фейк);
+* результат сверки ничего не создаёт: ни решений, ни вопросов, ни шагов — только
+  блок `final_check` в ленте.
+
+## Форматы блоков (контракт агентов)
+
+`server/contract_w33_spec.py::SECTION_TEXT` — раздел устава: ТЗ и план до работы,
+версии ТЗ, два прохода критика, `final_check`, «ничего молча», «невозможно» после
+попытки. Форматы:
+
+```json
+{"tz": {"title": "…", "goal": "…", "results": ["…"],
+        "items": [{"id": "i1", "text": "…"}],
+        "reason": "почему новая версия", "simple": false},
+ "plan_items": [{"id": "p1", "text": "шаг, кто делает"}]}
+```
+
+```json
+{"final_check": {"items": [{"id": "i1", "verdict": "ok|no|partial",
+                            "where": "файл или раздел", "note": "…"}]}}
+```
+
+### S2 — свод-картина, чистота файлов, виды результата
+
+Свод — **картина результата**, а не журнал: схема блоков с функцией каждого, краткое
+«что получилось», действующие решения одной строкой, 1–3 главных файла кнопками.
+История и споры — в журнале отдельным файлом. Вид результата (`result_kind`) задаёт
+подписи: продукт общий (код, стратегия, поиск, документ, рассылка), не про платформу.
+
+Сервер: `server/picture.py` (домен K2), `server/purity.py` (маркеры чистоты),
+`server/routes_picture.py` (маршруты и действие), `server/contract_w33_picture.py`
+(`SECTION_TEXT` для устава; подключает интегратор в `contract.py`).
+
+## Источник — блок `picture` в мета-данных руководителя
+
+JSON-объект в тексте комментария руководителя (у комментариев движка нет поля metadata):
+
+```json
+{"picture": {
+  "result_kind": "code", "version": 2,
+  "headline": "Витрина кофейни собрана и проверена на телефоне",
+  "summary_md": "Страница витрины: четыре напитка, цена на месяц, закупка зерна.",
+  "blocks": [{"id": "b1", "title": "Витрина", "function": "Показывает меню и цену",
+              "status": "done",
+              "links": [{"kind": "file", "title": "Открыть макет", "path": "C:/…/vitrina.md"},
+                        {"kind": "block", "ref": "b2"}]}],
+  "edges": [{"from": "b1", "to": "b2", "label": "берёт цены"}],
+  "decisions": [{"id": "d1", "text": "Четыре напитка в меню"}],
+  "key_files": [{"title": "Открыть ТЗ для кодера", "path": "C:/…/tz.md", "kind": "file"}]
+}}
+```
+
+Допустим и вид `{"svod": {"picture": {…}}}`. Берётся **последний** блок; повтор того же
+блока версию не двигает (`version` — номер РАЗНОЙ картины, явное `version` главнее).
+
+Приложение валидирует и **усекает** по лимитам (`truncated: true`, `truncated_fields`):
+блоков ≤ 24, решений ≤ 12, главных файлов ≤ 5, `headline` ≤ 240, `summary_md` ≤ 1500,
+`function` ≤ 300, текст решения ≤ 200, связей ≤ 60, ссылок в блоке ≤ 8.
+
+* `blocks[].status`: `done` | `partial` | `open` (неизвестное → `open`).
+* `links[].kind`: `file` | `folder` | `block`; у `block` — `ref` на **существующий** блок
+  (ссылка на несуществующий отбрасывается), название подставляется из блока.
+* `edges` только между существующими блоками, без петель и дублей.
+* `decisions` — только действующие, одной строкой. Пустое/дубль по тексту — отбрасывается.
+* `key_files[].kind`: `file` | `folder`; `clean`: `true` | `false` | `null` (не проверено).
+* `result_kind`: `code` → «блок/блоки», `strategy` → «направление/направления»,
+  `research` → «вывод/выводы», `document` → «раздел/разделы», `outreach` → «этап/этапы»,
+  `other`/неизвестное → «часть/части». Подписи сервер отдаёт в `labels`.
+
+## `GET /api/requests/{id}/picture`
+
+```json
+{"picture": {
+  "present": true, "version": 2, "result_kind": "code",
+  "labels": {"block": "блок", "blocks": "блоки"},
+  "headline": "…", "summary_md": "…",
+  "blocks": [{"id": "b1", "title": "…", "function": "…", "status": "done",
+              "links": [{"kind": "file", "title": "…", "path": "C:/…"},
+                        {"kind": "block", "title": "…", "ref": "b2"}]}],
+  "edges": [{"from": "b1", "to": "b2", "label": "…"}],
+  "decisions": [{"id": "d1", "text": "…"}],
+  "key_files": [{"title": "…", "path": "C:/…", "kind": "file", "clean": true,
+                 "issues": [], "size": 1234}],
+  "limits": {"blocks_max": 24, "key_files_max": 5, "decisions_max": 12,
+             "headline_max": 240, "summary_max": 1500, "block_title_max": 120,
+             "function_max": 300, "decision_max": 200, "links_max": 8, "edges_max": 60},
+  "source": "lead", "truncated": false, "truncated_fields": [], "at": 1764000000},
+ "root_id": "t_…", "at": 1764000000}
+```
+
+Те же данные — полем `picture` в `GET /api/requests/{id}` (второго захода не нужно).
+**Нет блока — не ошибка:** `present: false`, пустые списки, `labels` «часть/части»,
+`source: "derived"`. Старая задача показывает прежний свод; интерфейс рисует плашку
+«Картины ещё нет · Собрать картину».
+
+`clean`/`issues` у главных файлов считаются на странице задачи (при чтении картины),
+только для файлов из разрешённых каталогов комнаты; папка не проверяется (`clean: null`).
+
+## `GET /api/requests/{id}/files-check`
+
+Проверка чистоты итоговых файлов. Без параметров — главные файлы картины; можно указать
+свои: `?path=C:/…` (один) или `?paths=C:/…|C:/…`.
+
+```json
+{"items": [{"path": "C:/…", "allowed": true, "clean": false, "size": 412,
+            "issues": ["TODO — строка 7"], 
+            "details": [{"marker": "TODO", "line": 7, "excerpt": "TODO: прайс"}],
+            "at": 1764000000}],
+ "checked": 1, "clean": 0, "dirty": 1, "unchecked": 0,
+ "root_id": "t_…", "requested": 0, "at": 1764000000}
+```
+
+* Файл вне разрешённых каталогов: `allowed: false`, `clean: null`,
+  `issues: ["файл вне разрешённых каталогов — не проверялся"]` — не читается вовсе.
+* Не текстовый файл (pdf, png, docx): `allowed: true`, `clean: null`,
+  `issues: ["файл не текстовый — не проверялся"]`.
+* `clean: null` ≠ «чисто»: это «не проверено».
+* Пусто — 200 с `items: []`, не ошибка.
+
+## Действие — `POST /api/requests/{id}/actions`
+
+| `action` | тело | что делает |
+|---|---|---|
+| `picture_request` | `{force?: bool}` | просьба руководителю собрать картину из УЖЕ готовых файлов и результатов |
+
+Текст просьбы — `server/picture.py::BUILD_PICTURE_PROMPT`: «собери из уже готовых файлов
+и результатов, работу не повторяй; дай `tz`, `picture`, чистые итоговые файлы, итоговую
+сверку; ничего не придумывай — чего нет, назови». Отправка — общим механизмом K3
+(`server/svod_feedback.py::send_to_lead(rid, text, anchor=None, intent="build_picture")`,
+ленивый импорт); пока механизма нет — обычное сообщение от человека в карточку задачи
+(тот же путь, что у «Плана задачи»). В очередь `data/state/svod-feedback/` пакет S2
+**не пишет**.
+
+Ответ: `{ok, action: "picture_request", root_id, sent, duplicate, via, message, picture}`,
+где `via`: `svod_feedback` (механизм K3) | `comment` (запасной путь) | `""` (не ушло,
+`message` — причина по-русски). Отметка отправки — `data/state/<комната>/picture_requests/<rid>.json`;
+повтор в окне 60 с второго сообщения не шлёт (`duplicate: true`, `sent: false`).
+`force: true` — отправить заново, не глядя на окно.
+
+## Маркеры чистоты (`server/purity.py`)
+
+`check_text(text) → {ok, issues: [{marker, line, excerpt}]}` — проверка **советующая**,
+ничего не блокирует. Маркеры (русские и английские): «предложил агент» / «агент
+предложил», «отвергнут вариант» («отвергли»), «возражал» («возражение»), «в версии N
+заменили/исправили/поправили», «обсуждение показало», «ход обсуждения», «спор агентов»,
+`TODO`, `FIXME`, `TBD`, `draft:`, `rejected option`, `was rejected`, `agent suggested`.
+Слово «предложили» без агента маркером **не** считается (обычная речь итогового файла).
+
+Файлы: только разрешённые каталоги комнаты (`config.path_allowed` + `config.room_roots`),
+текстовые расширения, кодировки utf-8 / cp1251, чтение ≤ 1,5 млн знаков, кэш по
+(путь, mtime, размер). Размер — у самого файла.
+
+## Новые поля API (только добавлением)
+
+* `picture` в `GET /api/requests/{id}` и `GET …/picture`;
+* внутри `picture`: контрактные `present, version, result_kind, labels, headline,
+  summary_md, blocks, edges, decisions, key_files, limits, source` и добавленные
+  `truncated`, `truncated_fields`, `at`; внутри `key_files` — добавленный `size`;
+* `GET …/files-check` — новый маршрут целиком;
+* действие `picture_request` (`ACTION_ALLOWED` — добавлено строкой; разбор —
+  `routes_picture.py::_picture_action`, строка в `routes_write.py::h_request_actions`);
+* `normalize_metadata`: блок `picture` из сырых мета-данных разбирается мягко в
+  `extra.picture` (ключи ответа и разбор остального не меняются; нет блока — как было).
+
+## Ошибки
+
+| HTTP | `code` | когда |
+|---|---|---|
+| 400 | `bad_request` | `force` не `true`/`false` |
+| 404 | — | задача не найдена (общий путь `_find_record`) |
+| 409 | `request_accepted` | задача принята и заморожена (общий сторож действий) |
+
+## Что сервер не делает
+
+* не вызывает моделей и не пишет в доску (кроме сообщения по нажатию `picture_request`);
+* не додумывает картину: пустые блоки, битые ссылки и связи отбрасываются, а не «чинятся»
+  догадкой; нет блока — `present: false`;
+* не заводит решений, вопросов и шагов из картины;
+* не раскрывает пути вне разрешённых каталогов (и не читает их).
+
+### S3 — обсуждение внутри свода
+
+Для интегратора: это раздел для слияния в `docs/API.md`. Всё — **добавления**,
+старые поля и действия не менялись.
+
+## Поле `svod_feedback` в `GET /api/requests/<rid>`
+
+```json
+"svod_feedback": {
+  "open": true,
+  "waiting": 1,
+  "label": "ждёт руководителя",
+  "items": [
+    {"id": "sf_1", "at": 1764600000, "since": 1764600000,
+     "text": "Сделайте витрину шире: два стеллажа",
+     "anchor": {"kind": "block", "id": "b1", "title": "Витрина"},
+     "svod_version": 3, "status": "sent", "answered_in": 0,
+     "intent": "feedback", "source": "svod", "attachments": [], "merged_count": 0}
+  ],
+  "total": 1,
+  "svod_version_seen": 3,
+  "limits": {"items_shown": 20, "merge_window_s": 60}
+}
+```
+
+- `items` — последние 20 (K3); `status`: `sent` (отправлено, ждёт руководителя) или
+  `answered` (учтено), `answered_in` — номер версии свода, которая учла замечание.
+- `anchor.kind`: `block` | `paragraph` | `decision` | `file`; `anchor` может быть
+  `null` — замечание ко всему своду.
+- `open` / `waiting` / `label` — «ждёт руководителя» для шапки и счётчиков.
+- Нет файла (старая задача) → `{open: false, waiting: 0, label: "", items: [], total: 0}`;
+  файл при чтении не создаётся.
+
+`GET /api/requests/<rid>/svod-feedback` → `{svod_feedback: <то же>, root_id, at}`,
+`Cache-Control: no-store`. Задача не найдена → 404 «Задача не найдена».
+Поле входит и в `?fields=svod_feedback` (одним блоком), и в обычный ответ деталей.
+
+## Действие `POST /api/requests/<rid>/actions`
+
+```json
+{"action": "svod_feedback", "text": "…", "attachments": ["C:/…/файл.png"],
+ "anchor": {"kind": "block", "id": "b1", "title": "Витрина"},
+ "intent": "feedback", "confirm_secret": false}
+```
+
+- `text` — до `MAX_NOTE` (200 000 знаков). Пустой текст **без** вложений → `400`
+  `empty_text` («Замечание пустое — напишите, что изменить в своде, или приложите файл»).
+- `attachments` — список путей (проверка общая, `attachments.check_all`), не больше 30.
+- `anchor` — необязательный; неизвестный вид → `400 bad_anchor`, пустой (`kind` без
+  `id`/`title`) → `400 empty_anchor`.
+- `intent` — `feedback` (по умолчанию) | `build_picture` (просьба собрать картину;
+  текст даёт `server/picture.py::BUILD_PICTURE_PROMPT`).
+- Замороженная (принятая) задача → `409 request_accepted` с
+  `actions: [{"id": "reopen_accepted", "label": "Вернуть в работу"}]`.
+
+Ответ (`200`):
+
+```json
+{"ok": true, "action": "svod_feedback", "rid": "t_…", "feedback_id": "sf_1",
+ "merged": false, "delivered": true, "svod_version": 3, "intent": "feedback",
+ "anchor": {...}, "anchor_label": "к блоку «Витрина»",
+ "status": "sent", "status_label": "ждёт руководителя",
+ "message": "Замечание отправлено руководителю — он учтёт его в следующей версии свода.",
+ "to": "team-director",
+ "sent": {"text": "[обсуждение свода v3]\nк блоку «Витрина»: …", "to": "team-director",
+          "at": 1764600000, "card_id": "t_…", "merged": false},
+ "leader": {"status": "triage", "stopped": true, "card_id": "t_…", "resumed": true,
+            "resumed_text": "Руководитель возвращён в работу"},
+ "svod_feedback": {...},
+ "request": {...}}
+```
+
+Поведение:
+
+- ОДНО сообщение руководителю: комментарий в ленте задачи `[обсуждение свода vN] …` с
+  якорями + карточка «Уточнение» тому же руководителю (`thread.post_svod_feedback`).
+  Открытая карточка «Уточнение» дописывается (`merged: true`) — второго сообщения нет.
+- Серия замечаний с тем же якорем и той же версией свода в окне 60 с склеивается в одну
+  запись (`merged: true`, `feedback_id` прежний, текст накапливается).
+- Остановленный руководитель (корень в `triage`/`blocked`, работы не ведёт) будится
+  штатным `resume_leader` (Д32) — в ответе `leader.stopped/resumed`.
+- Решений и вопросов действие **не создаёт**.
+- Новая версия свода закрывает прошлые замечания (`answered`, `answered_in`).
+
+## Совместимость: старое «Доработать / обновить свод»
+
+`{"action": "svod_refresh", "note": "…"}` работает как раньше (карточка доработки
+руководителю) и дополнительно отвечает:
+
+```json
+{"ok": true, "action": "svod_refresh", "card_id": "t_…", "behind": {...},
+ "message": "Замечание отправлено руководителю — он выпустит новую версию свода.",
+ "to": "руководитель", "status": "ждёт руководителя",
+ "svod_feedback": {...}}
+```
+
+Текст замечания записывается в «Ваши замечания» (`source: "rework"`), второй доставки
+не делается.
+
+## Сигнатура для соседних пакетов
+
+```python
+server/svod_feedback.py::send_to_lead(rid, text, anchor=None, intent="feedback") -> dict
+```
+
+Необязательные именованные: `attachments`, `cfg`, `room`, `record_`, `detail`, `now`,
+`deliver` (фейк доставки в тестах), `engine` (фейк движка), `confirm_secret`.
+Конфиг и комнату модуль находит сам (`config.load()` + реестр комнат), поэтому вызов
+`send_to_lead(rid, text, anchor=None, intent="build_picture")` из `server/picture.py`
+работает без подготовки (так и подключено).
+
+### C2 — клиент картины и обсуждения
+
+Волна 33, 1.10.0. Для слияния в `docs/API.md` интегратором.
+Серверные владельцы тех же полей — S2 (картина) и S3 (обсуждение); здесь только то,
+что **читает и шлёт клиент C2**, по контрактам K2/K3 (`docs/WAVE33-RULES.md`).
+
+## Поле `picture` в `GET /api/requests/<rid>`
+
+Необязательное. Нет поля или `present: false` → старая задача, интерфейс показывает
+прежний текстовый свод и плашку «Картины ещё нет · Собрать картину».
+
+```json
+"picture": {
+  "present": true,
+  "version": 3,
+  "result_kind": "code|strategy|research|document|outreach|other",
+  "labels": {"block": "блок", "blocks": "блоки"},
+  "headline": "≤240 знаков",
+  "summary_md": "≤1500 знаков",
+  "blocks": [{"id": "b1", "title": "…", "function": "≤300", "status": "done|partial|open",
+              "links": [{"kind": "file|folder|block", "title": "…", "path": "…", "ref": "b2"}]}],
+  "edges": [{"from": "b1", "to": "b2", "label": "сверка"}],
+  "decisions": [{"id": "d1", "text": "≤200"}],
+  "key_files": [{"title": "…", "path": "…", "kind": "file|folder",
+                 "clean": true, "issues": ["в файле есть ход обсуждения"]}],
+  "limits": {"blocks_max": 24, "key_files_max": 5, "decisions_max": 12},
+  "source": "lead|derived",
+  "truncated": false
+}
+```
+
+Клиент использует:
+
+* `labels` — подписи схемы и чипа якоря: «к блоку / к направлению / к выводу / к разделу /
+  к этапу / к части «Название»» (винительный падеж по словарю клиента);
+* `headline` — заголовок картины (вместо прежней карточки «Коротко», если картина есть);
+* `blocks[].status` — чипы «готово / частично / не решено»; клик по блоку выбирает якорь
+  замечания `{kind:"block", id, title}` и ставит фокус в поле обсуждения;
+* `edges` — стрелки между соседними блоками и строка «прочие связи»;
+* `key_files` — кнопки (не пути), `clean:false` → значок «ход обсуждения» с текстом `issues`,
+  `clean:true` → тихий значок «файл чистый»;
+* `limits`/`truncated` — строка «картина усечена по лимитам», если сервер усекал.
+
+`GET /api/requests/<rid>/picture` → `{picture, root_id, at}` — клиент отдельно не зовёт
+(поле в детали достаточно), ручка остаётся для внешних проверок.
+
+## Поле `svod_feedback` в `GET /api/requests/<rid>`
+
+```json
+"svod_feedback": {
+  "open": true,
+  "items": [{"id": "f1", "at": 1733000000, "text": "…",
+             "anchor": {"kind": "block|paragraph|decision|file", "id": "b5", "title": "…"},
+             "svod_version": 3, "status": "sent|answered", "answered_in": null}]
+}
+```
+
+Клиент показывает последние замечания списком «Ваши замечания»: `sent` → «отправлено»,
+`answered` → «учтено в vN» (`answered_in`), `open:true` → чип «ждёт руководителя».
+
+## Действия `POST /api/requests/<rid>/actions`
+
+| action | тело | ответ клиенту |
+|---|---|---|
+| `svod_feedback` | `{text, attachments?, anchor?: {kind, id, title}, intent?: "feedback"\|"build_picture"}` | `{ok, feedback, svod_feedback, message}`; пусто без вложений → **400** с человеческим текстом |
+| `picture_request` | `{}` | `{ok, message, svod_feedback}` — просьба собрать картину из готового (шаблон `BUILD_PICTURE_PROMPT` на сервере) |
+
+Клиент не присылает `intent: "build_picture"` в `svod_feedback`: просьба собрать картину
+идёт отдельным действием `picture_request` с пустым телом, чтобы шаблон текста жил в одном
+месте (сервер).
+
+Оба действия добавлены в `ACTION_ALLOWED` (`server/app_common.py`, одна строка).
+
+## Чего клиент больше не шлёт
+
+Кнопки «Доработать» в карточке свода и в шапке больше нет; действие `revise` из интерфейса
+свода не отправляется (осталось на сервере для совместимости и в ленте обсуждения).
+Кнопка шапки «Замечания» ищет поле в момент нажатия и фокусирует его — действия не шлёт.
+
+### M — карта задачи
+
+Для слияния в `docs/API.md` интегратором. `docs/API.md` пакетом M не правился.
+
+## `GET /api/requests/{id}/map` (K4)
+
+Было (волна 32): `{nodes: [{id, kind, title, status, ref}], edges: [{from, to, kind}],
+task, counts, total, empty, generated_at}`.
+
+Стало (волна 33; поля только добавлены, старые на месте):
+
+```
+{
+  nodes: [{
+    id, kind, title, status, ref,
+    summary,        // ≤ 300 знаков; описание узла человеческим языком
+    x, y, w, h      // целые px; раскладку считает СЕРВЕР (216×58)
+  }],
+  edges: [{from, to, kind}],
+  canvas: {w, h},   // размер схемы до масштаба
+  fingerprint,      // sha1 видимого; не зависит от времени
+  source,           // "picture" | "tree"
+  task, counts, total, empty
+}
+```
+
+* `generated_at` **убран**: менялся каждую секунду и не давал ETag совпадать.
+* `kind` дополнен значением `block` (блок картины результата, K2). Остальные:
+  `task|step|plan_item|branch|question|decision|child|file`.
+* `source: "picture"` — узлы взяты из `picture.blocks` (если пакет S2 положил
+  картину в деталь): `id` узла = `id` блока, `ref = {type:"block", id, links}`,
+  `summary` = `function` блока; связи — из `picture.edges`.
+  Якорь замечания K3 для такого узла: `{kind: "block", id: <id узла>}`.
+* `source: "tree"` — прежняя карта из этапов/плана/вопросов/решений/карточек/файлов.
+* Раскладка кешируется на сервере по `fingerprint` (до 24 карт); при повторе
+  отдаётся копия.
+* `ETag` — слабый, по телу ответа. `If-None-Match` → `304` без тела (общий
+  `http_util`). При неизменных данных ETag не меняется.
+* `summary` у файла содержит путь; у блока — функцию; у остальных — короткое
+  пояснение вида узла (без выдуманных фактов).
+
+Действий маршрут не добавляет. Замечание к блоку отправляется существующим
+`POST /api/requests/{id}/actions {action:"svod_feedback", text, anchor:{kind:"block", id}}`
+(контракт K3, владелец S3; строка в `ACTION_ALLOWED` уже есть).
+
+### R — интерактивный отчёт
+
+> Для слияния в `docs/API.md` интегратором. Раздел «Отчёт задачи» (контракт K5).
+> Новые поля — только добавлением; старые ответы не меняются.
+
+## GET /api/requests/{id}/report
+
+Состояние интерактивного отчёта задачи. Для **существующей** задачи всегда 200 —
+отсутствие отчёта не ошибка. 404 — только когда задачи нет: `{"error": {"code":
+"bad_request", "message": "Задача не найдена"}}` (текст «Задача не найдена», без
+«возможно, убрали в архив» — этого больше нет в общем `not_found`).
+
+```json
+{
+  "rid": "t_a1b2c3d4",
+  "room": "cafe",
+  "state": "ready|none|building",
+  "can_build": true,
+  "kind_hint": "simple|complex",
+  "why": "В задаче 4 блока, 7 пунктов ТЗ и 3 файла — по частям удобнее разбирать во вкладках отчёта.",
+  "explain": "Интерактивный отчёт — это мини-приложение по задаче: …",
+  "report": {
+    "id": "t_a1b2c3d4",
+    "title": "Отчёт по задаче: …",
+    "tabs": [{"id": "t1", "title": "Обзор", "blocks": [/* reportkit */]}],
+    "spec": {"version": 1, "title": "…", "subtitle": "…", "summary": "…", "blocks": []},
+    "source": "registry|built|import",
+    "version": 1
+  },
+  "source": "registry|built|import",
+  "at": 1767210000
+}
+```
+
+* `state: ready` — есть отчёт: команды (`source: registry`, из `data/reports`),
+  построенный приложением (`built`, `data/state/reports-built/<room>/<task>.json`)
+  или собранный из файла (`import`).
+* `state: none` — отчёта нет: `can_build: true`, `report: null`, в `why` — почему
+  отчёт полезен или не обязателен (порог: блоков картины ≥ 4, пунктов ТЗ ≥ 6,
+  файлов ≥ 3 → `complex`).
+* `state: building` — зарезервировано; текущая сборка синхронная и его не отдаёт.
+  Неизвестное состояние интерфейс рисует без кнопок.
+* HTML-отчёт команды: `report: {id, title, tabs: [], kind: "html", url, source:
+  "registry"}`; интерфейс показывает его в `<iframe sandbox="allow-scripts">`.
+* `spec` — та же спецификация reportkit для общего рендерера; `tabs` — контракт K5.
+  Блоки — только существующих типов (heading/text/callout/stats/table/checklist/
+  links/tabs/code). Модели не вызываются.
+
+## POST /api/requests/{id}/actions
+
+### `report_build {}`
+
+Строит отчёт из данных задачи: картина (K2), ТЗ (K1), действующие решения,
+ход работы (этапы, карточки, вопросы), файлы. Без вызова модели, работа команды
+не повторяется. Если у задачи уже есть отчёт команды — он остаётся главным,
+ответ содержит `already: true`, файл реестра не меняется.
+
+Ответ: `{ok: true, action: "report_build", root_id, state: "ready", report,
+message, at, already?}`.
+
+### `report_import {path}`
+
+Markdown из разрешённой папки (`data/reports`, `data`, Vault — общий
+`reports.report_path`) → отчёт: `##` — вкладки, `###` — подзаголовки, таблицы →
+блок таблицы, списки → чек-лист, ``` → блок кода, `>` → выноска. Без модели.
+
+* путь пустой → 400 «Укажите файл Markdown: поле path»;
+* не `.md/.markdown/.txt` → 400 «В отчёт превращается файл Markdown…»;
+* вне разрешённых папок → 400 «Файл вне разрешённых папок…»;
+* больше 2 МБ → 400 «Файл больше 2 МБ…».
+
+Ответ: `{ok: true, action: "report_import", root_id, state: "ready", report, message, at}`.
+
+## Пределы и хранение
+
+* Построенный/импортированный отчёт: `data/state/reports-built/<room>/<task>.json`;
+  реестр `data/reports` не трогается — старые ручки `/api/rooms/{room}/reports`,
+  `/api/reports/{room}/{key}` работают как раньше.
+* Новых типов блоков нет; сборка проверяется общим `reportkit`, ошибки формата
+  отдаются в `report.errors` / `report.warnings`, пустых отчётов не бывает.
+
+## Клиент
+
+* «Отчёта ещё нет» + `explain`, `why`, `kind_hint`, «Построить», «Превратить файл
+  в отчёт» (`POST /api/files/pick` → `report_import`).
+* Общий текст 404: `notFoundText(err)` в `web/js/text-ru.js` — «Не найдено: отчёт /
+  карта задачи / план задачи / ТЗ / задача» по `details.kind`.

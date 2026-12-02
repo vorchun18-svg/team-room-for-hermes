@@ -10,7 +10,7 @@
  */
 
 /** Виды узлов в порядке колонок схемы (как на сервере, server/task_map.py). */
-export const KINDS = ['task', 'step', 'plan_item', 'branch', 'question', 'decision', 'child', 'file'];
+export const KINDS = ['task', 'step', 'plan_item', 'branch', 'question', 'decision', 'child', 'file', 'block'];
 
 /** Подписи видов — единственный источник слов для схемы и списка. */
 export const KIND_RU = {
@@ -22,6 +22,7 @@ export const KIND_RU = {
   decision: 'Решение',
   child: 'Карточка',
   file: 'Файл',
+  block: 'Блок',
 };
 
 /** Виды, у которых бывает свой смысл состояния; остальное — «как есть». */
@@ -37,6 +38,7 @@ export const STATUS_RU = {
   proposed: 'предложено',
   agreed: 'согласовано',
   accepted: 'принято',
+  partial: 'частично',
   rejected: 'отклонено',
   discuss: 'обсуждается',
   disputed: 'спорно',
@@ -299,4 +301,85 @@ export function fitView(size, box, pad = 16) {
     x: (width - bw * k) / 2,
     y: (height - bh * k) / 2,
   };
+}
+
+/**
+ * Раскладка, присланная сервером (K4): `{pos, width, height}`.
+ *
+ * Координаты считает сервер и кеширует по отпечатку; клиент их НЕ пересчитывает
+ * (дефект 63). Старый сервер без `x/y` не ломает блок: тогда и только тогда
+ * работает прежняя колонковая раскладка — это совместимость, а не норма.
+ */
+export function layoutFromServer(map) {
+  const nodes = Array.isArray(map && map.nodes) ? map.nodes : [];
+  const pos = {};
+  let complete = nodes.length > 0;
+  let maxX = 0;
+  let maxY = 0;
+  for (const node of nodes) {
+    const id = String(node.id);
+    const x = Number(node.x);
+    const y = Number(node.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) { complete = false; break; }
+    pos[id] = { x, y };
+    maxX = Math.max(maxX, x + (Number(node.w) || NODE_W));
+    maxY = Math.max(maxY, y + (Number(node.h) || NODE_H));
+  }
+  if (complete) {
+    const canvas = (map && map.canvas) || {};
+    return {
+      pos,
+      width: Number(canvas.w) || maxX || NODE_W,
+      height: Number(canvas.h) || maxY || NODE_H,
+      fromServer: true,
+    };
+  }
+  const fallback = layoutMap(nodes);
+  return { pos: fallback.pos, width: fallback.width, height: fallback.height, fromServer: false };
+}
+
+/**
+ * Отпечаток карты на клиенте: сравнивается с серверным `fingerprint`.
+ * Нужен и старому серверу (поля нет), и проверке «данные те же — DOM не трогаем».
+ */
+export function mapFingerprint(map) {
+  const nodes = Array.isArray(map && map.nodes) ? map.nodes : [];
+  const edges = Array.isArray(map && map.edges) ? map.edges : [];
+  let h1 = 2166136261;
+  const step = (text) => {
+    const value = String(text == null ? '' : text);
+    for (let i = 0; i < value.length; i += 1) {
+      h1 ^= value.charCodeAt(i);
+      h1 = Math.imul(h1, 16777619);
+    }
+    h1 ^= 0x1f;
+    h1 = Math.imul(h1, 16777619);
+  };
+  for (const node of nodes) {
+    step(node.id); step(node.kind); step(node.title); step(node.status);
+    step(node.summary); step(node.x); step(node.y);
+  }
+  for (const edge of edges) { step(edge.from); step(edge.to); step(edge.kind); }
+  return `${nodes.length}:${edges.length}:${(h1 >>> 0).toString(36)}`;
+}
+
+/** Якорь замечания K3 по виду узла: `{kind, id}` или `null` (без привязки). */
+export function anchorForNode(node) {
+  if (!node) return null;
+  const kind = String(node.kind || '');
+  const id = String((node.ref && node.ref.id) || node.id || '');
+  if (!id) return null;
+  if (kind === 'block') return { kind: 'block', id };
+  if (kind === 'decision') return { kind: 'decision', id };
+  if (kind === 'file') return { kind: 'file', id };
+  return null;
+}
+
+/** Подпись якоря: «к блоку «Смета»». */
+export function anchorCaption(node) {
+  const kind = String((node && node.kind) || '');
+  const where = kind === 'block' ? 'блоку' : kind === 'decision' ? 'решению'
+    : kind === 'file' ? 'файлу' : 'узлу';
+  const title = String((node && node.title) || '').trim();
+  return title ? `к ${where} «${title.length > 40 ? title.slice(0, 39) + '…' : title}»` : `к ${where}`;
 }

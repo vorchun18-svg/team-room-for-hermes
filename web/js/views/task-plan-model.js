@@ -286,7 +286,221 @@ function baseName(path) {
   return parts.length ? parts[parts.length - 1] : String(path || '');
 }
 
+/* ─────────────────────────────────────── ТЗ и план (K1, волна 33, пакет C1) */
+
+/**
+ * Состояния ТЗ словами. `none` — ТЗ ещё нет: это НЕ ошибка, у старых задач
+ * блока «ТЗ и план» просто нет (прежний вид страницы сохраняется).
+ */
+export const SPEC_STATE_RU = {
+  none: { label: 'ТЗ пока нет', tone: 'muted' },
+  draft: { label: 'ждёт вашего согласования', tone: 'warn' },
+  discussing: { label: 'обсуждается', tone: 'info' },
+  approved: { label: 'согласовано', tone: 'ok' },
+};
+
+/** Состояния пункта-критерия готовности (K1). */
+export const SPEC_ITEM_STATE_RU = {
+  open: { label: 'не начато', tone: 'muted' },
+  done: { label: 'выполнено', tone: 'ok' },
+  partial: { label: 'частично', tone: 'warn' },
+  missing: { label: 'не выполнено', tone: 'danger' },
+};
+
+/** Вердикт итоговой сверки критика по пункту ТЗ. */
+export const VERDICT_RU = {
+  ok: { label: 'выполнено', tone: 'ok' },
+  no: { label: 'не выполнено', tone: 'danger' },
+  partial: { label: 'частично', tone: 'warn' },
+};
+
+/** Состояние итоговой сверки с ТЗ (K1). */
+export const FINAL_CHECK_RU = {
+  none: { label: 'сверки ещё не было', tone: 'muted' },
+  queued: { label: 'сверка идёт', tone: 'info' },
+  passed: { label: 'сверка пройдена', tone: 'ok' },
+  partial: { label: 'сверка с расхождениями', tone: 'warn' },
+  failed: { label: 'сверка не пройдена', tone: 'danger' },
+};
+
+/** Состояния, в которых ТЗ и план ещё можно обсуждать и согласовывать. */
+export const SPEC_OPEN_STATES = ['draft', 'discussing'];
+
+/** Пункт-критерий: подпись статуса и тона (неизвестное — «не начато», без кнопок). */
+export function specItemStatusMeta(status) {
+  const key = String(status || '');
+  return Object.prototype.hasOwnProperty.call(SPEC_ITEM_STATE_RU, key)
+    ? Object.assign({ status: key }, SPEC_ITEM_STATE_RU[key])
+    : { status: key, label: 'состояние неизвестно', tone: 'muted' };
+}
+
+/** Вердикт сверки: подпись и тон; неизвестный вердикт в счётчики не идёт. */
+export function verdictMeta(verdict) {
+  const key = String(verdict || '');
+  return Object.prototype.hasOwnProperty.call(VERDICT_RU, key)
+    ? Object.assign({ verdict: key }, VERDICT_RU[key])
+    : { verdict: key, label: 'вердикта нет', tone: 'muted' };
+}
+
+/**
+ * ТЗ и план из детали задачи — в одном виде для вида и тестов (K1).
+ *
+ * Принимает и сводное поле детали (`{state, version, passed, total}` — без
+ * пунктов), и полный ответ `GET /api/requests/<id>/spec` (`{spec: {...}}`).
+ * Сводное поле не ошибка: вид дорисует полное ТЗ отдельным чтением.
+ *
+ * @param {object|null} spec `detail.spec` или ответ `GET .../spec`
+ * @returns {{present:boolean, known:boolean, state:string, stateLabel:string,
+ *   stateTone:string, version:number, title:string, goal:string,
+ *   results:string[], simple:boolean, items:Array<object>,
+ *   finalCheck:object, history:Array<object>, approvedAt:number,
+ *   total:number, passed:number, canApprove:boolean, isApproved:boolean,
+ *   canReopen:boolean, detailed:boolean}}
+ */
+export function specModel(spec) {
+  const box = spec && typeof spec === 'object' ? spec : null;
+  const p = box && box.spec && typeof box.spec === 'object' ? box.spec : box;
+  if (!p || !p.state || String(p.state) === 'none') {
+    return {
+      present: false, known: true, state: 'none', stateLabel: SPEC_STATE_RU.none.label,
+      stateTone: SPEC_STATE_RU.none.tone, version: 0, title: '', goal: '', results: [],
+      simple: true, items: [], finalCheck: finalCheckModel(null), history: [], approvedAt: 0,
+      total: 0, passed: 0, canApprove: false, isApproved: false, canReopen: false,
+      detailed: false,
+    };
+  }
+
+  const state = String(p.state || '');
+  const meta = Object.prototype.hasOwnProperty.call(SPEC_STATE_RU, state)
+    ? SPEC_STATE_RU[state] : { label: 'состояние неизвестно', tone: 'muted' };
+  const known = Object.prototype.hasOwnProperty.call(SPEC_STATE_RU, state) && state !== 'none';
+
+  const items = (Array.isArray(p.items) ? p.items : [])
+    .filter((it) => it && typeof it === 'object')
+    .map((it, i) => {
+      const st = specItemStatusMeta(it.status);
+      return {
+        id: txt(it.id, 40) || 's' + (i + 1),
+        text: txt(it.text, 600) || 'Пункт ' + (i + 1),
+        status: st.status,
+        statusLabel: st.label,
+        statusTone: st.tone,
+        where: txt(it.where, 300),
+        updatedAt: Number(it.updated_at) || 0,
+      };
+    });
+  const results = (Array.isArray(p.results) ? p.results : [])
+    .map((r) => txt(r, 400)).filter(Boolean).slice(0, 30);
+
+  const fc = finalCheckModel(p.final_check);
+  // Отметки сверки — к пунктам по id: один проход, чтобы вид не искал в цикле.
+  const byId = Object.create(null);
+  for (const v of fc.items) byId[v.id] = v;
+  for (const it of items) it.verdict = byId[it.id] || null;
+
+  const history = (Array.isArray(p.history) ? p.history : [])
+    .filter((h) => h && typeof h === 'object')
+    .map((h, i) => ({
+      version: num(h.version) || i + 1,
+      at: Number(h.at) || 0,
+      reason: txt(h.reason, 400),
+      added: (Array.isArray(h.added) ? h.added : []).map((x) => txt(x, 40)).filter(Boolean),
+    }));
+
+  const total = num(p.total) || num(fc.total) || items.length;
+  const passed = p.passed === undefined || p.passed === null ? fc.passed : num(p.passed);
+  const detailed = items.length > 0 || results.length > 0 || !!txt(p.goal, 4000) || !!txt(p.title, 400);
+
+  return {
+    present: true,
+    known,
+    state,
+    stateLabel: meta.label,
+    stateTone: meta.tone,
+    version: num(p.version),
+    title: txt(p.title, 300),
+    goal: txt(p.goal, 4000),
+    results,
+    simple: items.length === 0 && results.length === 0,
+    items,
+    finalCheck: fc,
+    history,
+    approvedAt: Number(p.approved_at) || 0,
+    total,
+    passed,
+    canApprove: known && SPEC_OPEN_STATES.includes(state),
+    isApproved: known && state === 'approved',
+    canReopen: known && state === 'approved',
+    detailed,
+  };
+}
+
+/** Итоговая сверка: состояние, счётчики и вердикты по пунктам. */
+function finalCheckModel(raw) {
+  const f = raw && typeof raw === 'object' ? raw : null;
+  if (!f) {
+    return {
+      present: false, known: true, state: 'none', label: FINAL_CHECK_RU.none.label,
+      tone: FINAL_CHECK_RU.none.tone, at: 0, passed: 0, total: 0, items: [],
+    };
+  }
+  const state = String(f.state || 'none');
+  const meta = Object.prototype.hasOwnProperty.call(FINAL_CHECK_RU, state)
+    ? FINAL_CHECK_RU[state] : { label: 'состояние сверки неизвестно', tone: 'muted' };
+  const items = (Array.isArray(f.items) ? f.items : [])
+    .filter((it) => it && typeof it === 'object')
+    .map((it, i) => {
+      const v = verdictMeta(it.verdict);
+      return {
+        id: txt(it.id, 40) || 'f' + (i + 1),
+        text: txt(it.text, 600),
+        verdict: v.verdict,
+        verdictLabel: v.label,
+        verdictTone: v.tone,
+        where: txt(it.where, 300),
+        note: txt(it.note, 600),
+      };
+    });
+  const ok = items.filter((it) => it.verdict === 'ok').length;
+  return {
+    present: true,
+    known: Object.prototype.hasOwnProperty.call(FINAL_CHECK_RU, state),
+    state,
+    label: meta.label,
+    tone: meta.tone,
+    at: Number(f.at) || 0,
+    passed: f.passed === undefined || f.passed === null ? ok : num(f.passed),
+    total: num(f.total) || items.length,
+    items,
+  };
+}
+
+/**
+ * Краткая суть «ТЗ и план» для заголовка блока: состояние и итог сверки.
+ * Неизвестное состояние — вне счётчиков (правило волны 32).
+ *
+ * @param {object|null} spec
+ * @returns {Array<{text:string, tone:string}>}
+ */
+export function specSummaryChips(spec) {
+  const m = specModel(spec);
+  if (!m.present || !m.known) return [];
+  const chips = [{ text: m.stateLabel, tone: m.stateTone }];
+  const fc = m.finalCheck;
+  if (fc.known && m.total > 0) {
+    chips.push({
+      text: 'сверка: ' + m.passed + ' из ' + m.total,
+      tone: m.passed >= m.total ? 'ok' : 'warn',
+    });
+  } else if (m.items.length) {
+    chips.push({ text: 'пунктов ТЗ: ' + m.items.length, tone: 'muted' });
+  }
+  return chips;
+}
+
 export default {
   planModel, planSummaryChips, itemStatusMeta, itemKindLabel, packageModel,
+  specModel, specSummaryChips, specItemStatusMeta, verdictMeta,
   PLAN_STATE_RU, ITEM_STATUS_RU, ITEM_KIND_RU, RESPONSE_RU, OPEN_STATES,
+  SPEC_STATE_RU, SPEC_ITEM_STATE_RU, VERDICT_RU, FINAL_CHECK_RU, SPEC_OPEN_STATES,
 };

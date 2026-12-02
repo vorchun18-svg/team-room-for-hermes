@@ -54,14 +54,15 @@ from typing import Any
 try:  # пакетный и «плоский» импорт (python server/app.py)
     from .normalize_base import (PHASE_STATUSES, STATES, _as_dict, _clean_keys,
                                  artifact_kind, parse_due, phase_id, stable_id)
-    from .normalize_meta import (_artifacts, _decisions, _future_questions, _issues, _next_steps,
-                                 _open_questions, _parse_markdown, _report, _verdict)
+    from .normalize_meta import (attach_picture, _artifacts, _decisions, _future_questions, _issues,
+                                 _next_steps, _open_questions, _parse_markdown, _report, _verdict)
     from .normalize_stage import canonical_phase_id, canonical_stage
 except ImportError:  # pragma: no cover
     from normalize_base import (PHASE_STATUSES, STATES, _as_dict, _clean_keys,  # type: ignore
                                 artifact_kind, parse_due, phase_id, stable_id)
-    from normalize_meta import (_artifacts, _decisions, _future_questions, _issues, _next_steps,  # type: ignore
-                                _open_questions, _parse_markdown, _report, _verdict)
+    from normalize_meta import (attach_picture, _artifacts, _decisions, _future_questions,  # type: ignore
+                                _issues, _next_steps, _open_questions, _parse_markdown,
+                                _report, _verdict)
     from normalize_stage import canonical_phase_id, canonical_stage  # type: ignore
 
 __all__ = [
@@ -185,6 +186,11 @@ def normalize_metadata(meta: dict | None, summary_md: str | None = None) -> dict
                         out["extra"][k2.strip()] = v2
                 continue
             out["extra"][key] = value
+        try:
+            # W33-S2 (K2): блок `picture` разбираем мягко, остальное не трогаем.
+            attach_picture(out, data)
+        except Exception:                        # noqa: BLE001 - картина вторична
+            pass
         if unmapped:
             out["extra"]["stage_unmapped"] = unmapped
         return out

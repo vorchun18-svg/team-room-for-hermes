@@ -23,6 +23,7 @@
 /* W25.5: метка «руководитель отреагировал» — точка, а не второе число рядом с
    «7 дел ждут вас» (два числа подряд читались как «7 / 23»). */
 .reaction-badge--dot {
+  display: inline-block;
   width: 8px; height: 8px; min-width: 0; padding: 0; flex: none;
   border: 0; border-radius: var(--radius-full);
   background: var(--accent);

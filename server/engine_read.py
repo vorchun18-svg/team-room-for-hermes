@@ -499,7 +499,12 @@ def request_detail(cfg, board, root_id, room=None, extra_cards=None, critic=None
     if failed:
         out["warnings"].append({"code": "card_failed",
                                 "message": f"Есть упавшие карточки: {len(failed)}. Подробности — в дереве работ.",
-                                "detail": {"task_ids": [n["id"] for n in failed]}})
+                "detail": {"task_ids": [n["id"] for n in failed]}})
+    # W33 P0-1: руководитель пишет блоки `tz`/`picture` в metadata карточки
+    # (kanban_complete(metadata=…)); normalize кладёт их в `canon.extra`. Отдаём
+    # каноническую metadata вместе с деталью, чтобы ТЗ, картина, план и итоговая
+    # сверка читали её первым источником, а не только JSON в тексте комментария.
+    out["metadata"] = dict(canon.get("extra") or {})
     return out
 
 

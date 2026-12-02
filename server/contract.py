@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import time
 from pathlib import Path
@@ -38,8 +39,7 @@ FILES_RULE_OPEN = "Правило мест сохранения файлов (о
 #: B-35 (WAVE19): «Правила комнаты» — служебный блок контракта руководителя.
 #: Создаётся приложением, Михаил его не редактирует; внутри — места сохранения
 #: файлов (B-27/B-34) и обязанность оценки работы участников (B-35).
-ROOM_RULES_OPEN = ("Правила комнаты (создаёт приложение, Михаил их не правит; "
-                   "нарушение видно в журнале комнаты):")
+ROOM_RULES_OPEN = ("Правила комнаты (создаёт приложение; нарушение видно в журнале):")
 LEADER_DUTY_OPEN = "После завершённой задачи и значимой доработки — оцени работу участников:"
 
 # роли комнаты → русские подписи в теле карточки
@@ -431,6 +431,34 @@ def summary_format_rule() -> str:
     ])
 
 
+#: W33 (K1/K2): правила ТЗ и картины свода — для карточки выжимка, в файл устава
+#: полные тексты пакетов (`contract_w33_spec`, `contract_w33_picture`). Выжимка
+#: умышленно короткая: короткий устав уже упирается в `card_budget.CONTRACT_SHORT_MAX`,
+#: и рост текста вытесняет перечень полей `metadata` (tests/test_card_budget.py).
+W33_CARD_RULES = (
+    "ТЗ — блок `tz`, картина — `picture`, сверка — `final_check`; подробности — в файле устава.")
+
+
+def w33_rules(short: bool = True) -> str:
+    """Правила волны 33: короткая выжимка в карточку или полный текст в файл устава.
+
+    ``short=False`` — тексты `SECTION_TEXT` пакетов S1/S2 целиком (имя модуля
+    спрашивается лениво: без пакета правило просто не добавляется).
+    """
+    if short:
+        return W33_CARD_RULES
+    parts = []
+    for name in ("contract_w33_spec", "contract_w33_picture"):
+        try:
+            module = importlib.import_module("server." + name)
+        except ImportError:                      # pragma: no cover - устав без пакета
+            continue
+        text = str(getattr(module, "SECTION_TEXT", "") or "").strip()
+        if text:
+            parts.append(text)
+    return "\n\n".join(parts)
+
+
 DUTY_RESULT_OPEN = "Блок «результат» (обязателен для дежурства комнаты):"
 
 
@@ -662,6 +690,7 @@ def _detailed_parts(room: dict, slug: str, cfg) -> list[tuple[int, str]]:
         (0, leader_duty_rule()),
         (3, approval_rule(room)),
         (2, svod_rule(room)),
+        (0, w33_rules(short=False)),              # W33: полные правила ТЗ (K1) и картины (K2)
         (4, duty_proposal_rule()),
         (0, summary_format_rule()),
         (0, "Корневая карточка завершается kanban_complete(summary=<готовый ответ Михаилу в Markdown, "
@@ -829,7 +858,7 @@ def _card_parts(room: dict, slug: str, cfg) -> list[tuple[int, str]]:
     ref = (f"Полный устав — файл {file_path}." if has_file else "")
     return [
         (0, CONTRACT_OPEN),
-        (0, f"Комната: {room_title(room)}. Ты — руководитель комнаты: планируешь, раздаёшь "
+        (0, f"Комната: {room_title(room)}. Ты — руководитель: планируешь, раздаёшь "
             f"подзадачи, сводишь ОДИН ответ. Контекст (читать первым): {', '.join(ctx)}."),
         (0, ref),
         (0, ROOM_RULES_OPEN),
@@ -839,16 +868,15 @@ def _card_parts(room: dict, slug: str, cfg) -> list[tuple[int, str]]:
         (0, svod_rule(room)),
         (1, project_rules.card_rule(room)),      # W30-B §2: оценка задачи и ветки-подзадачи
         (2, stages_rule(short=True)),            # W32-B1: план задачи — сначала согласование
+        (1, w33_rules(short=True)),              # W33: ТЗ (K1) и картина свода (K2)
         (0, summary_format_rule()),
         (3, critic_settings_line(room)),
         (0, "Корневая карточка завершается kanban_complete(summary=<ответ Михаилу в Markdown, "
             "ОДИН связный текст>, metadata={...}). Перед ответом перечитай комментарии "
-            "(kanban_show): `[Михаил · уточнение]` и `[Руководитель → …]` учти — "
-            "напиши блок «Учтено из уточнений»."),
+            "(kanban_show): `[Михаил · уточнение]` и `[Руководитель → …]` — блок «Учтено из уточнений»."),
         (0, "\n".join(_metadata_lines(slug)[0])),
         (3, "\n".join(_metadata_lines(slug)[1])),
-        (0, f'  report: "<путь к report.json|report.html>"   # формат — {spec}'),
-        (0, f"Нужны таблицы/графики — отчёт туда: {_p(Path(rep) / 'report.json')}."),
+        (0, f"Нужны таблицы/графики — отчёт (формат {spec}): {_p(Path(rep) / 'report.json')}."),
         (3, questions_rule(short=True)),
         (2, scope_rule()),
         (0, "Отвечай по-русски; один связный ответ."),

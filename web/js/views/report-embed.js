@@ -1,22 +1,37 @@
 /**
- * report-embed.js — встроенный интерактивный отчёт на странице запроса.
+ * report-embed.js — интерактивный отчёт задачи на странице задачи (W33-R, K5).
  *
- * Отчёт грузится лениво: первый показ карточки в окне (или клик «Развернуть»)
- * → GET /api/reports/{room}/{key}. Спецификация report.json рисуется общим
- * рендерером web/js/report/index.js (report.css + report-charts.css), свободный
- * report.html — только в <iframe sandbox="allow-scripts">.
+ * Что изменилось (Д60, Д70)
+ * ------------------------
+ * Раньше блок отчёта исчезал, если в реестре не было отчёта, а 404 реестра
+ * показывался общим текстом «Задача не найдена — возможно, её убрали в архив».
+ * Это вводило в заблуждение: задача на месте, отчёта просто нет.
  *
- * Ключ отчёта в URL — слаг из индекса комнаты; в detail.report его нет,
- * поэтому ключ ищется по пути/запросу в GET /api/rooms/{id}/reports.
+ * Теперь источник состояния — `GET /api/requests/{id}/report`, который для
+ * существующей задачи ВСЕГДА отвечает 200:
+ *   {state: ready|none|building, can_build, kind_hint, why, explain, report}
+ * * `ready` — отчёт рисуется вкладками (reportkit); HTML-отчёт — в sandbox-iframe;
+ * * `none`  — «Отчёта ещё нет»: объяснение, почему он нужен (или не нужен),
+ *             кнопки «Построить» и «Превратить файл в отчёт»;
+ * * неизвестное состояние — не ошибка и не тупик: текст без кнопок.
+ *
+ * «Построить» → `POST /api/requests/{id}/actions {action:"report_build"}` —
+ * сервер собирает отчёт из данных задачи без вызова модели.
+ * «Превратить файл в отчёт» → выбор файла (`POST /api/files/pick`) и
+ * `report_import {path}`: Markdown из разрешённой папки → вкладки.
  */
 
 import { h } from '../util.js';
 import { icon } from '../icons.js';
 import { fileUrl } from '../api.js';
-import { ensureCss, skeleton, errorBanner, emptyState } from '../ui.js';
-import { errorText } from '../text-ru.js';
+import { ensureCss, skeleton, errorBanner } from '../ui.js';
+import { errorText, notFoundText } from '../text-ru.js';
 
 const STYLE_SPEC = ['css/report.css', 'css/report-charts.css'];
+
+/** Короткий кэш состояния: страница задачи опрашивается, лишний GET не нужен. */
+const CACHE = new Map();
+const CACHE_TTL_MS = 15000;
 
 /** Точная причина ошибки отчёта: путь файла, строка JSON, замечания проверки. */
 export function reportErrorDetail(err) {
@@ -35,317 +50,348 @@ export function reportErrorDetail(err) {
   return parts.join(' · ');
 }
 
-// Общий с request-parts.css файл: превью отчёта живёт в тех же стилях.
-ensureCss('css/view-request-parts.css');
-
-/** Ключ отчёта для /api/reports/{room}/{key}. */
-async function resolveKey(detail, ctx) {
-  const ref = detail && detail.report ? detail.report : {};
-  if (ref.key) return String(ref.key);
-  if (detail && detail.slug) return String(detail.slug);
-
-  const room = String((detail && detail.room) || (ctx && ctx.room && ctx.room.id) || '');
-  if (room && ctx && ctx.api) {
-    try {
-      const index = await ctx.api.get(`/api/rooms/${encodeURIComponent(room)}/reports`);
-      const items = Array.isArray(index && index.items) ? index.items : [];
-      const hit = items.find((it) => it && (
-        (ref.path && it.path === ref.path)
-        || (detail && detail.id && it.request_id === detail.id)
-      ));
-      if (hit && hit.key) return String(hit.key);
-    } catch { /* индекс необязателен: дальше пробуем слаг/root id */ }
-  }
-  return String((detail && (detail.slug || detail.id)) || '');
+/** Спецификация reportkit из ответа K5: вкладки или готовый spec сервера. */
+function specFromReport(report) {
+  const r = report && typeof report === 'object' ? report : {};
+  if (r.spec && Array.isArray(r.spec.blocks) && r.spec.blocks.length) return r.spec;
+  const tabs = Array.isArray(r.tabs) ? r.tabs.filter((tab) => tab && Array.isArray(tab.blocks)) : [];
+  const blocks = tabs.length
+    ? [{ type: 'tabs', tabs: tabs.map((tab) => ({ title: String(tab.title || 'Часть'), blocks: tab.blocks })) }]
+    : [{ type: 'callout', tone: 'info', md: 'В отчёте пока нет блоков.' }];
+  return { version: 1, title: String(r.title || 'Отчёт'), blocks };
 }
 
-/** Список строк из warnings/errors валидации отчёта. */
-function validationLines(payload) {
-  const out = [];
-  const take = (list) => {
-    if (!Array.isArray(list)) return;
-    for (const item of list) {
-      if (item === null || item === undefined) continue;
-      if (typeof item === 'string') out.push(item);
-      else if (typeof item === 'object') {
-        const text = item.message || item.text || item.error || item.path || '';
-        const where = item.path && text !== item.path ? `${item.path}: ` : '';
-        const row = `${where}${text}`.trim();
-        if (row) out.push(row);
-      }
-    }
-  };
-  take(payload && payload.errors);
-  take(payload && payload.warnings);
-  return out;
+function sourceLabel(source) {
+  if (source === 'registry') return 'Отчёт команды';
+  if (source === 'built') return 'Собран приложением из данных задачи';
+  if (source === 'import') return 'Собран из файла Markdown';
+  return 'Таблицы, графики и связи';
 }
 
-function validationBanner(lines) {
-  if (!lines.length) return null;
-  const box = h('div', { class: 'banner banner--warn rp-embed__banner', role: 'status' },
-    icon('warning', { size: 14 }),
-    h('div', { class: 'banner__text' },
-      h('div', {}, 'Отчёт отрисован с замечаниями'),
-      h('ul', { class: 'rp-embed__banner-list small' }, lines.slice(0, 8).map((t) => h('li', {}, t)))));
-  return box;
-}
-
-/**
- * Встроенный отчёт запроса.
- * @param {object} detail RequestDetail
- * @param {object} ctx
- * @returns {HTMLElement|null} null, если отчёта нет
- */
 export function renderReportEmbed(detail, ctx) {
-  const ref = detail && detail.report;
-  if (!ref || ref.available !== true) return null;
+  if (!detail || !detail.id) return null;
+  const rid = String(detail.id);
+  const api = ctx && ctx.api;
+  if (!api || typeof api.get !== 'function') return null;
 
-  const room = String(detail.room || (ctx && ctx.room && ctx.room.id) || '');
-  const section = h('section', { class: 'card rp-embed', 'data-rp': 'report', 'aria-label': 'Интерактивный отчёт' });
+  const section = h('section', {
+    class: 'card rp-embed', 'data-rp': 'report', 'aria-label': 'Интерактивный отчёт',
+  });
 
-  /* ── шапка ── */
-  // Ссылки на заголовок и подпись держим напрямую: `querySelector` в мини-DOM
-  // тестов нет, а переписывать текст всё равно нужно в четырёх местах.
-  const titleEl = h('h2', { class: 'rp-embed__title' }, String(ref.title || 'Отчёт'));
-  const subEl = h('p', { class: 'rp-embed__sub small muted' },
-    ref.kind === 'html' ? 'HTML-страница агента' : 'Таблицы, графики и связи');
+  const titleEl = h('h2', { class: 'rp-embed__title' }, 'Интерактивный отчёт');
+  const subEl = h('p', { class: 'rp-embed__sub small muted' }, 'Мини-приложение по задаче');
   const titleBox = h('div', { class: 'rp-embed__titles' },
     h('div', { class: 'rp-embed__kicker small muted' }, 'Интерактивный отчёт'),
-    titleEl,
-    subEl);
-  const head = h('div', { class: 'rp-embed__head' }, titleBox);
-
-  const expandBtn = h('button', {
-    class: 'btn btn--sm btn--secondary rp-embed__expand',
-    type: 'button',
-    'aria-expanded': 'false',
-    hidden: true,
-  }, icon('unfold', { size: 13 }), h('span', {}, 'Развернуть'));
-
-  const openTab = h('a', {
-    class: 'btn btn--sm btn--ghost rp-embed__tab',
-    href: '#',
-    hidden: true,
-    title: 'Открыть отчёт отдельной страницей',
-  }, icon('link-external', { size: 13 }), h('span', {}, 'В отдельной вкладке'));
-
-  const actions = h('div', { class: 'rp-embed__actions' }, expandBtn, openTab);
-  head.appendChild(actions);
+    titleEl, subEl);
+  // W33 P2-2: импорт файла живёт в шапке и доступен и у готового отчёта, а не
+  // только пока отчёта нет. Слот пуст в состояниях, где импорт неуместен.
+  const headTools = h('div', { class: 'rp-embed__tools' });
+  const head = h('div', { class: 'rp-embed__head' }, titleBox, headTools);
   section.appendChild(head);
 
   const bannerSlot = h('div', { class: 'rp-embed__banner-slot' });
-  const body = h('div', { class: 'rp-embed__body is-collapsed', 'aria-busy': 'true' });
-  body.appendChild(skeleton(4));
-  const more = h('div', { class: 'rp-embed__more', hidden: true },
-    h('button', {
-      class: 'btn btn--sm btn--secondary',
-      type: 'button',
-      onclick: () => { if (!loaded) load(); setExpanded(true); },
-    }, icon('unfold', { size: 13 }), h('span', {}, 'Показать отчёт полностью')));
+  const body = h('div', { class: 'rp-embed__body' });
   section.appendChild(bannerSlot);
   section.appendChild(body);
-  section.appendChild(more);
 
-  /* ── состояние ── */
-  let key = '';
-  let loaded = false;
+  let payload = null;
   let loading = false;
-  let expanded = false;
-  let emptyReportShown = false;
 
-  const setExpanded = (on) => {
-    expanded = on;
-    body.classList.toggle('is-expanded', on);
-    body.classList.toggle('is-collapsed', !on);
-    expandBtn.setAttribute('aria-expanded', String(on));
-    expandBtn.textContent = '';
-    expandBtn.appendChild(icon(on ? 'fold' : 'unfold', { size: 13 }));
-    expandBtn.appendChild(h('span', {}, on ? 'Свернуть' : 'Развернуть'));
-    more.hidden = on || expandBtn.hidden;
-  };
-  expandBtn.addEventListener('click', () => {
-    if (!loaded) load();
-    setExpanded(!expanded);
-  });
-
-  const showExpand = (on) => {
-    expandBtn.hidden = !on;
-    more.hidden = !on || expanded;
-    if (!on) setExpanded(false);
+  const toast = (text, kind) => {
+    if (typeof ctx.toast === 'function') ctx.toast(text, kind || 'ok');
   };
 
-  const frame = (url) => {
-    const iframe = h('iframe', {
-      class: 'rp-embed__frame',
-      src: url,
-      sandbox: 'allow-scripts',
-      loading: 'lazy',
-      referrerpolicy: 'no-referrer',
-      title: String(ref.title || 'Интерактивный отчёт'),
-    });
-    return iframe;
-  };
-
-  async function load() {
-    if (loading || loaded) return;
-    loading = true;
-    body.textContent = '';
-    body.appendChild(skeleton(4));
-    body.setAttribute('aria-busy', 'true');
-    try {
-      if (!key) key = await resolveKey(detail, ctx);
-      if (!key) throw new Error('Не удалось определить отчёт: в индексе комнаты его нет');
-      const payload = await ctx.api.get(`/api/reports/${encodeURIComponent(room)}/${encodeURIComponent(key)}`);
-
-      body.textContent = '';
-      bannerSlot.textContent = '';
-      const lines = validationLines(payload);
-      const banner = validationBanner(lines);
-      if (banner) bannerSlot.appendChild(banner);
-
-      const isHtml = (payload && payload.kind === 'html') || (payload && payload.url && !payload.blocks);
-      if (isHtml) {
-        const url = (payload && payload.url) || fileUrl(ref.path || '');
-        renderHtml(url, payload && payload.title);
-      } else if (payload && Array.isArray(payload.blocks)) {
-        await renderSpec(payload);
-      } else {
-        throw new Error('Сервер вернул отчёт неизвестного вида');
-      }
-
-      if (room && key) {
-        openTab.href = `#/room/${encodeURIComponent(room)}/reports/${encodeURIComponent(key)}`;
-        openTab.hidden = false;
-      }
-      showExpand(true);
-      loaded = true;
-      body.removeAttribute('aria-busy');
-    } catch (err) {
-      // Свободный HTML-отчёт можно открыть и напрямую файлом, если API не отдал.
-      if (ref.kind === 'html' && ref.path) {
-        body.textContent = '';
-        renderHtml(fileUrl(ref.path), ref.title);
-        showExpand(true);
-        loaded = true;
-        body.removeAttribute('aria-busy');
-        return;
-      }
-      // W32-D (дефект 39): пустой отчёт — не ошибка и точно не «задача не
-      // найдена». Объясняем причину и предлагаем построить отчёт из данных.
-      if (err && err.code === 'report_empty') {
-        body.textContent = '';
-        bannerSlot.textContent = '';
-        renderEmptyReport(err);
-        showExpand(true);
-        loaded = true;
-        body.removeAttribute('aria-busy');
-        return;
-      }
-      body.textContent = '';
-      bannerSlot.textContent = '';
-      const t = errorText(err);
-      if (err && err.code && t.code !== 'network') console.warn('[report-embed] код ошибки:', err.code);
-      const banner = errorBanner({ message: t.message, code: t.code }, () => { loading = false; load(); });
-      banner.classList.add('rp-embed__error');
-      body.appendChild(banner);
-      // Точная причина (путь файла, строка JSON) — строкой под баннером.
-      const detailText = reportErrorDetail(err);
-      if (detailText) body.appendChild(h('div', { class: 'rp-embed__reason small muted' }, detailText));
-      body.removeAttribute('aria-busy');
-    } finally {
-      loading = false;
-    }
-  }
-
-  /**
-   * Пустой отчёт: объяснение и «Построить».
-   *
-   * Отчёт с нулём блоков раньше выглядел как «задача не найдена» (общий код
-   * not_found). Здесь причина называется точно (файл и число блоков), а кнопка
-   * «Построить» собирает отчёт из данных задачи — моделей не вызывая.
-   */
-  function renderEmptyReport(err) {
-    const reason = (err && err.details && err.details.reason)
-      || (err && err.message) || 'в отчёте ноль блоков';
-    titleEl.textContent = 'Отчёт пуст — 0 блоков';
-    subEl.textContent = String(reason);
-    const box = emptyState({
-      icon: 'report',
-      title: 'Показывать пока нечего',
-      text: 'Отчёт собран, но в нём ноль блоков: заголовок есть, данных нет. '
-        + 'Так бывает, когда команда ещё не собрала итог. Можно построить отчёт '
-        + 'из данных задачи — этапы, вопросы, решения, файлы.',
-      action: [
-        { label: 'Построить из данных задачи', variant: 'primary', onclick: () => buildHere() },
-        { label: 'Обновить', onclick: () => { loaded = false; load(); } },
-      ],
-    });
-    box.classList.add('rp-embed__empty');
-    body.appendChild(box);
-    const where = (err && err.details && err.details.path) ? String(err.details.path) : '';
-    if (where) body.appendChild(h('p', { class: 'rp-embed__reason small muted' }, `Файл отчёта: ${where}`));
-    emptyReportShown = true;
-  }
-
-  /** Собрать отчёт из данных задачи и показать здесь же (видимый результат). */
-  async function buildHere() {
-    body.textContent = '';
-    body.appendChild(skeleton(3));
-    try {
-      const mod = await import('./report-build.js');
-      if (typeof mod.buildReportFromTask !== 'function') throw new Error('Сборщик отчёта не загрузился');
-      const spec = mod.buildReportFromTask(detail);
-      await renderSpec(spec);
-      emptyReportShown = false;
-      if (typeof ctx.toast === 'function') ctx.toast('Отчёт построен из данных задачи', 'ok');
-    } catch (e) {
-      body.textContent = '';
-      body.appendChild(errorBanner({ message: errorText(e).message, code: errorText(e).code }, () => load()));
-    }
-  }
-
-  function renderHtml(url, title) {
+  const setHeader = (title, sub) => {
     if (title) titleEl.textContent = String(title);
-    subEl.textContent = 'HTML-страница агента · sandbox';
-    body.appendChild(frame(url));
-    body.classList.add('rp-embed__body--html');
+    if (sub) subEl.textContent = String(sub);
+  };
+
+  function showSkeleton() {
+    body.textContent = '';
+    body.setAttribute('aria-busy', 'true');
+    body.appendChild(skeleton(4));
   }
 
-  async function renderSpec(spec) {
-    if (spec.title) titleEl.textContent = String(spec.title);
-    subEl.textContent = String(spec.subtitle || 'Таблицы, графики и связи');
+  /** W33 P2-2 / «без тупиков»: у готового отчёта тоже есть путь «Дополнить файлом». */
+  function showImportAction(label) {
+    headTools.replaceChildren(h('button', {
+      class: 'btn btn--secondary rp-embed__import',
+      type: 'button',
+      title: 'Собрать отчёт из файла Markdown. Уже построенный отчёт заменится только после успешного импорта',
+      onclick: () => importFile(),
+    }, icon('paperclip', { size: 14 }), h('span', {}, label)));
+  }
+
+  function hideImportAction() {
+    headTools.replaceChildren();
+  }
+
+  /** Показать готовый отчёт (вкладки reportkit или HTML-страница в sandbox). */
+  async function renderReady(report) {
+    body.textContent = '';
+    body.removeAttribute('aria-busy');
+    bannerSlot.textContent = '';
+    if (!report) {
+      renderNone({ why: 'Сервер не отдал отчёт, хотя состояние «готов».' });
+      return;
+    }
+    setHeader(report.title || 'Отчёт', sourceLabel(report.source));
+    showImportAction('Дополнить файлом');
+    if (report.kind === 'html') {
+      const iframe = h('iframe', {
+        class: 'rp-embed__frame',
+        src: String(report.url || fileUrl(report.path || '')),
+        sandbox: 'allow-scripts',
+        loading: 'lazy',
+        referrerpolicy: 'no-referrer',
+        title: String(report.title || 'Интерактивный отчёт'),
+      });
+      body.classList.add('rp-embed__body--html');
+      body.appendChild(iframe);
+      return;
+    }
+    body.classList.remove('rp-embed__body--html');
     for (const href of STYLE_SPEC) ensureCss(href);
     const mod = await import('../report/index.js');
     if (typeof mod.renderReport !== 'function') throw new Error('Рендерер отчётов не загрузился');
     const holder = h('div', { class: 'rp-embed__report' });
     body.appendChild(holder);
-    body.classList.add('rp-embed__body--spec');
-    mod.renderReport(holder, spec, { fileUrl });
+    mod.renderReport(holder, specFromReport(report), { fileUrl });
+    if (Array.isArray(report.warnings) && report.warnings.length) {
+      bannerSlot.appendChild(h('div', {
+        class: 'banner banner--warn rp-embed__banner', role: 'status',
+      }, icon('warning', { size: 14 }), h('div', { class: 'banner__text' },
+        'Отчёт собран с замечаниями: ' + String(report.warnings[0]).slice(0, 200))));
+    }
   }
 
-  /* ── ленивая загрузка: по появлению в окне, иначе — на простое ── */
-  let idleTimer = null;
-  if (typeof IntersectionObserver === 'function') {
-    const io = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) {
-          io.disconnect();
-          if (idleTimer) clearTimeout(idleTimer);
-          load();
-          return;
-        }
-        if (!section.isConnected) io.disconnect();
+  /**
+   * Состояние «Отчёта ещё нет» — не ошибка.
+   * @param {object} state ответ K5
+   * @param {boolean} [unknown] неизвестное состояние: без кнопок (правило волны 33)
+   */
+  function renderNone(state, unknown = false) {
+    body.textContent = '';
+    body.removeAttribute('aria-busy');
+    body.classList.remove('rp-embed__body--html');
+    hideImportAction();
+    const hint = state && state.kind_hint === 'complex' ? 'complex'
+      : state && state.kind_hint === 'simple' ? 'simple' : '';
+    setHeader('Отчёта ещё нет', hint === 'complex'
+      ? 'Задача сложная — отчёт поможет разобрать её по частям'
+      : 'У задачи пока нет интерактивного отчёта');
+
+    const box = h('div', { class: 'rp-embed__empty' });
+    const explain = String((state && state.explain) || '');
+    if (explain) box.appendChild(h('p', { class: 'rp-embed__explain' }, explain));
+    const why = String((state && state.why) || '');
+    if (why) box.appendChild(h('p', { class: 'small muted rp-embed__why' }, why));
+    if (hint === 'simple') {
+      box.appendChild(h('p', { class: 'small muted' },
+        'Для простой задачи отчёт не обязателен: достаточно свода.'));
+    }
+    if (unknown) {
+      box.appendChild(h('p', { class: 'small muted' },
+        'Приложение не знает такого состояния отчёта — обновите страницу. Кнопок нет, чтобы не сделать лишнего.'));
+      body.appendChild(box);
+      return;
+    }
+    const actions = h('div', { class: 'empty__actions' });
+    if (state && state.can_build !== false) {
+      actions.appendChild(h('button', {
+        class: 'btn btn--primary', type: 'button', onclick: () => build(),
+      }, icon('sparkles', { size: 14 }), h('span', {}, 'Построить')));
+    }
+    const importBtn = h('button', {
+      class: 'btn btn--secondary', type: 'button', onclick: () => importFile(),
+    }, icon('paperclip', { size: 14 }), h('span', {}, 'Превратить файл в отчёт'));
+    actions.appendChild(importBtn);
+    actions.appendChild(h('button', {
+      class: 'btn btn--ghost', type: 'button', onclick: () => load(true),
+    }, h('span', {}, 'Обновить')));
+    box.appendChild(actions);
+    box.appendChild(h('p', { class: 'small muted' },
+      '«Построить» собирает отчёт из того, что уже есть в задаче: картина, ТЗ, '
+      + 'решения, ход работы, файлы. Модели не вызываются.'));
+    body.appendChild(box);
+  }
+
+  /**
+   * Пустой отчёт старого образца (`report_empty`): объяснение и «Построить».
+   * Не ошибка и точно не «задача не найдена» — причина называется словами.
+   */
+  function renderEmptyReport(err) {
+    const reason = (err && err.details && err.details.reason)
+      || (err && err.message) || 'в отчёте ноль блоков';
+    setHeader('Отчёт пуст — 0 блоков', String(reason));
+    body.textContent = '';
+    body.removeAttribute('aria-busy');
+    showImportAction('Дополнить файлом');
+    const box = h('div', { class: 'rp-embed__empty' });
+    box.appendChild(h('p', { class: 'rp-embed__explain' },
+      'Отчёт собран, но в нём ноль блоков: заголовок есть, данных нет. '
+      + 'Так бывает, когда команда ещё не собрала итог.'));
+    box.appendChild(h('p', { class: 'small muted' }, String(reason)));
+    box.appendChild(h('div', { class: 'empty__actions' },
+      h('button', { class: 'btn btn--primary', type: 'button', onclick: () => build() },
+        icon('sparkles', { size: 14 }), h('span', {}, 'Построить из данных задачи')),
+      h('button', { class: 'btn btn--ghost', type: 'button', onclick: () => load(true) },
+        h('span', {}, 'Обновить'))));
+    body.appendChild(box);
+    const where = (err && err.details && err.details.path) ? String(err.details.path) : '';
+    if (where) body.appendChild(h('p', { class: 'rp-embed__reason small muted' }, `Файл отчёта: ${where}`));
+  }
+
+  function showError(err) {
+    body.textContent = '';
+    body.removeAttribute('aria-busy');
+    bannerSlot.textContent = '';
+    hideImportAction();
+    // Старый сервер: пустой отчёт приходил кодом report_empty. Это не ошибка.
+    if (err && err.code === 'report_empty') {
+      renderEmptyReport(err);
+      return;
+    }
+    const t = errorText(err);
+    const banner = errorBanner({ message: t.message, code: t.code }, () => load(true));
+    banner.classList.add('rp-embed__error');
+    body.appendChild(banner);
+    // 404 здесь означает «задачи нет», а не «отчёта нет» — и говорим именно это.
+    if (err && (err.code === 'not_found' || err.status === 404)) {
+      body.appendChild(h('p', { class: 'small muted' }, notFoundText(err)));
+    } else {
+      const exact = reportErrorDetail(err);
+      if (exact && exact !== t.message) {
+        body.appendChild(h('div', { class: 'rp-embed__reason small muted' }, exact));
       }
-    }, { rootMargin: '600px 0px' });
-    io.observe(section);
-    section.__rpDisconnect = () => io.disconnect();
-    // Страховка для длинных страниц и печати: догружаем отчёт, если он так и
-    // не попал в окно (иначе карточка остаётся пустой заглушкой).
-    idleTimer = setTimeout(() => { if (!loaded) load(); }, 2500);
-  } else {
-    load();
+    }
   }
 
+  async function load(force = false) {
+    if (loading) return;
+    const cached = CACHE.get(rid);
+    if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) {
+      payload = cached.payload;
+      apply();
+      return;
+    }
+    loading = true;
+    showSkeleton();
+    try {
+      const data = await api.get(`/api/requests/${encodeURIComponent(rid)}/report`);
+      payload = data && typeof data === 'object' ? data : { state: 'none' };
+      CACHE.set(rid, { at: Date.now(), payload });
+      apply();
+    } catch (err) {
+      CACHE.delete(rid);
+      showError(err);
+    } finally {
+      loading = false;
+    }
+  }
+
+  function apply() {
+    const state = String((payload && payload.state) || '');
+    if (state === 'ready') {
+      renderReady(payload.report).catch((err) => showError(err));
+    } else if (state === 'none') {
+      renderNone(payload);
+    } else if (state === 'building') {
+      body.textContent = '';
+      body.setAttribute('aria-busy', 'true');
+      setHeader('Отчёт собирается', 'Можно вернуться через минуту');
+      body.appendChild(skeleton(3));
+      bannerSlot.textContent = '';
+      hideImportAction();
+      // Никакой второй сборки: ждём, пока сервер скажет «готов».
+      const timer = setInterval(() => { load(true).catch(() => {}); }, 5000);
+      const stop = () => clearInterval(timer);
+      const observer = typeof MutationObserver === 'function'
+        ? new MutationObserver(() => {
+          if (!section.isConnected) { stop(); observer.disconnect(); }
+        })
+        : null;
+      if (observer) observer.observe(document.body, { childList: true, subtree: true });
+    } else {
+      renderNone(payload || {}, true);
+    }
+  }
+
+  /** «Построить»: сервер собирает отчёт из данных задачи (модели не вызываются). */
+  async function build() {
+    body.textContent = '';
+    body.setAttribute('aria-busy', 'true');
+    body.appendChild(skeleton(3));
+    bannerSlot.textContent = '';
+    try {
+      const res = await api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
+        { action: 'report_build' });
+      const report = res && res.report ? res.report : null;
+      if (!report) throw new Error('Сервер не вернул отчёт после сборки');
+      payload = { state: 'ready', can_build: true, report, source: report.source || 'built' };
+      CACHE.set(rid, { at: Date.now(), payload });
+      await renderReady(report);
+      toast(res && res.already
+        ? 'У задачи уже есть отчёт команды — показан он'
+        : 'Отчёт построен из данных задачи', 'ok');
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  /**
+   * Импорт не удался. W33 P2-2: если отчёт уже был построен, он остаётся на месте —
+   * сбой чтения файла не имеет права стереть готовый отчёт, только назвать причину.
+   */
+  function importFail(err, keep) {
+    if (!keep) {
+      showError(err);
+      return;
+    }
+    payload = keep;
+    renderReady(keep.report).then(() => {
+      const t = errorText(err);
+      bannerSlot.appendChild(h('div', {
+        class: 'banner banner--warn rp-embed__banner', role: 'status',
+      }, icon('warning', { size: 14 }),
+      h('div', { class: 'banner__text' },
+        `Файл не превращён в отчёт: ${t.message}. Прежний отчёт оставлен как был.`)));
+    }).catch(() => showError(err));
+  }
+
+  /** «Превратить файл в отчёт»: выбор Markdown и сборка вкладок без модели. */
+  async function importFile() {
+    // Уже построенный отчёт запоминаем ДО любых чисток экрана.
+    const keep = payload && payload.state === 'ready' ? payload : null;
+    let path = '';
+    try {
+      const picked = await api.post('/api/files/pick', { title: 'Файл Markdown для отчёта' });
+      const paths = Array.isArray(picked && picked.paths) ? picked.paths : [];
+      path = paths.length ? String(paths[0]) : '';
+      if (!path) return;                      // человек закрыл окно — это не ошибка
+    } catch (err) {
+      importFail(err, keep);
+      return;
+    }
+    hideImportAction();
+    body.textContent = '';
+    body.setAttribute('aria-busy', 'true');
+    body.appendChild(skeleton(3));
+    bannerSlot.textContent = '';
+    try {
+      const res = await api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
+        { action: 'report_import', path });
+      if (!res || !res.report) throw new Error('Сервер не вернул отчёт из файла');
+      payload = { state: 'ready', can_build: true, report: res.report, source: 'import' };
+      CACHE.set(rid, { at: Date.now(), payload });
+      await renderReady(res.report);
+      toast('Файл превращён в отчёт', 'ok');
+    } catch (err) {
+      importFail(err, keep);
+    }
+  }
+
+  load();
   return section;
 }
 

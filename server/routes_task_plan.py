@@ -21,7 +21,7 @@ import time
 
 try:  # пакетный и «плоский» импорт
     from . import task_plan as plan_mod
-    from .app_common import err
+    from .app_common import card_metadata, err
 except ImportError:  # pragma: no cover
     import task_plan as plan_mod            # type: ignore
     from app_common import err              # type: ignore
@@ -68,7 +68,8 @@ class TaskPlanRoutes:
     def h_task_plan_get(self, query, body, rid):
         room, rec = self._find_record(rid)
         try:
-            plan = plan_mod.view(self.cfg, room, rid)
+            plan = plan_mod.view(self.cfg, room, rid,
+                                 meta=card_metadata(self, room, rid, rec))
         except plan_mod.PlansError as exc:
             raise _fail(exc) from exc
         return 200, {"plan": plan, "root_id": rid, "at": int(time.time())}, \

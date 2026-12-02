@@ -442,8 +442,16 @@ export async function mount(el, ctx) {
   }
 
   /**
+   * P1-5: id задачи у хвоста закрытой задачи. Сервер отдаёт `source_request`
+   * (`server/answers.py`), старые ответы — `request_id`; принимаем оба имени,
+   * иначе кнопка «закрыть как неактуальные» навсегда выключена.
+   */
+  function leftoverRequestId(item) {
+    return String((item && (item.source_request || item.request_id)) || '').trim();
+  }
+
+  /**
    * Д58: хвосты закрытых задач — одной спокойной строкой, вне общего числа.
-   *
    * Принятая задача снимает свои вопросы и решения; то, что осталось в файле
    * комнаты (`backlog`), показываем отдельно: «из закрытых задач: N · закрыть
    * как неактуальные». Кнопка снимает пункты штатным действием `dismiss`
@@ -455,7 +463,7 @@ export async function mount(el, ctx) {
   function leftoversRow(leftovers) {
     const count = Number(leftovers && leftovers.count) || 0;
     const items = Array.isArray(leftovers && leftovers.items) ? leftovers.items : [];
-    const closable = items.filter((it) => it && it.id && it.request_id);
+    const closable = items.filter((it) => it && it.id && leftoverRequestId(it));
     const btn = h('button', {
       type: 'button',
       class: 'btn btn--ghost btn--sm backlog__leftovers-btn',
@@ -478,7 +486,7 @@ export async function mount(el, ctx) {
       let closed = 0;
       for (const it of closable) {
         try {
-          await api.post(`/api/requests/${encodeURIComponent(it.request_id)}/actions`, {
+          await api.post(`/api/requests/${encodeURIComponent(leftoverRequestId(it))}/actions`, {
             action: 'dismiss',
             target: { kind: kindOfItem(it), id: String(it.id) },
             reason: 'задача закрыта',

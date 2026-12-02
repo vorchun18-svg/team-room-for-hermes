@@ -44,6 +44,8 @@ import { mountWorklog } from './request-worklog.js';
 import { createSection, sectionDefaults } from './section-collapse.js';
 // W31-B2 (дефекты 25, 30): независимая прокрутка колонок и блок статуса в шапке.
 import { installColumnScroll } from './column-scroll.js';
+// W33-X2 (Д63): точечное обновление — у каждого блока свой отпечаток данных.
+import { createBlockCache } from './request-block-cache.js';
 import { buildStatusBlock, openQuestionsOf } from './request-status.js';
 import { isBrief, buildPlanCard } from './plan-req.js';
 import { briefCrumbItems, requestTitle } from '../scope.js';
@@ -116,6 +118,55 @@ export async function mount(el, ctx) {
   const state = { version: null, askOpen: false, pipeOpen: false };
   const keepValues = new Map(); // data-keep → введённый текст
   const listeners = [];
+
+  /* ── W33-X2 (Д63): точечное обновление страницы по отпечаткам блоков ───────
+   *
+   * Опрос каждые 5 с не должен пересобирать карту, «ТЗ и план», свод и колонку,
+   * если их данные не изменились: иначе карта теряет масштаб и выбранный узел,
+   * свод мигает, а несохранённый ввод рискует курсором. `blocks.take` сравнивает
+   * отпечаток ДАННЫХ блока и возвращает прежний узел, когда он тот же; новый
+   * строится только для изменившегося блока. Сравнение по данным, а не по DOM:
+   * подписи «5 минут назад» пересборкой не считаются.
+   */
+  const blocks = createBlockCache();
+  /** Узел блока по отпечатку данных: `block('map', [detail.id], () => …)`. */
+  function block(key, signature, build) {
+    return blocks.slot(key, signature, build);
+  }
+  /**
+   * Страховка: если «бирка» всё же осталась в дереве (узел переехал вместе с
+   * предком), ставим на её место живой блок. Обычно сверка оставляет прежний
+   * узел сама — этот шаг ничего не делает.
+   */
+  function hydrateBlocks() {
+    if (!root || typeof root.querySelectorAll !== 'function') return 0;
+    let placed = 0;
+    for (const holder of Array.from(root.querySelectorAll('[data-block-holder]'))) {
+      const key = holder.getAttribute('data-block-holder');
+      const live = blocks.node(key);
+      if (!live || live === holder) continue;
+      const parent = holder.parentNode;
+      if (!parent) continue;
+      try {
+        if (typeof parent.replaceChild === 'function') parent.replaceChild(live, holder);
+        else { parent.removeChild(holder); parent.appendChild(live); }
+        placed += 1;
+      } catch { /* оставим как есть: блок вернётся следующим опросом */ }
+    }
+    return placed;
+  }
+  /** Отпечаток выбранных полей детали: чужие изменения блок не пересобирают. */
+  function sliceSig(keys) {
+    const out = {};
+    for (const key of keys) out[key] = detail ? detail[key] : null;
+    return out;
+  }
+  /** Отпечаток дерева задач: id, статус и вердикт — всё, что видно в блоках. */
+  function treeSig() {
+    const list = (detail && Array.isArray(detail.tree)) ? detail.tree : [];
+    return list.map((n) => [String((n && n.id) || ''), String((n && n.status) || ''),
+      String((n && n.verdict) || '')]);
+  }
 
   /* ── W25-L2: режим вида, «Фокус», плотность (R5 §7.4, §7.7, §7.9) ─────────
    *
@@ -736,7 +787,7 @@ export async function mount(el, ctx) {
 
    
     const main = h('div', { class: 'req__main', 'data-scroll-key': 'request-main' });
-    const ask = askBlock();
+    const ask = block('ask', detail.text, askBlock);
     if (ask) main.append(ask);
     // W30-C: «Часть проекта: <родитель>» — сначала где мы, потом решение.
     const parentNote = buildParentNote({ project: detail.project, roomId });
@@ -744,7 +795,7 @@ export async function mount(el, ctx) {
     // W30-C: «Предложение руководителя» — решение человека до всего остального:
     // разовая задача («Согласен / Не согласен / Свой вариант») или ветки-подзадачи
     // с «Да / Нет / Свой вариант» и общими кнопками внизу.
-    const proposalCard = buildProposalCard({
+    const proposalCard = block('proposal', detail.proposal, () => buildProposalCard({
       proposal: detail.proposal,
       roomId,
       requestId: rid,
@@ -752,25 +803,34 @@ export async function mount(el, ctx) {
       toast: ctx && ctx.toast,
       refresh: (opts) => refresh(opts),
       keepValues,
-    });
+    }));
     if (proposalCard) main.append(proposalCard);
     // W32-C1: «План» задачи — сворачиваемый блок с пунктами и ветками; пока план
     // не согласован, работа не начинается (Д36, Д45, Д43, Д40).
-    const taskPlan = buildTaskPlan({
+    // W33-X2: отпечаток — план и ТЗ; смена только ленты или колонки блок не
+    // пересобирает (иначе слетали раскрытые пункты и введённый текст).
+    const taskPlan = block('plan', sliceSig(['plan', 'spec']), () => buildTaskPlan({
       detail, roomId, requestId: rid, api: ctx && ctx.api, toast: ctx && ctx.toast,
       refresh: (opts) => refresh(opts),
       rooms: (ctx && ctx.store && typeof ctx.store.get === 'function' && ctx.store.get('rooms')) || [],
-    });
+    }));
     if (taskPlan) main.append(taskPlan);
     // W30-C: у родителя — блок «Подзадачи» (название, стадия, ссылка).
-    const projectBlock = buildProjectBlock({ project: detail.project, roomId });
+    const projectBlock = block('project', detail.project,
+      () => buildProjectBlock({ project: detail.project, roomId }));
     if (projectBlock) main.append(projectBlock);
     // Бриф: карта направлений сразу под запросом, до ответа руководителя.
-    const planCard = planBlock();
+    const planCard = block('brief-plan', [plan, (planError && planError.message) || '', launching,
+      planAt ? 1 : 0], planBlock);
     if (planCard) main.append(planCard);
     // W31-B2 (дефект 26): «Свод» сворачивается тем же общим заголовком, что и
     // остальные блоки. «Хронологию» не трогаем (решение в очереди).
-    const answerCard = buildAnswer();
+    // W33-X2 (Д63): у свода свой отпечаток — текст свода, версия, состояние
+    // критика, картина и замечания (пакеты C2/S2). Пока они те же, узел свода
+    // не пересобирается: поле замечаний и выбранная версия остаются на месте.
+    const answerCard = block('svod', [synthesisOf(detail || {}), detail.status, detail.critic,
+      state.version, detail.picture, detail.svod_feedback, detail.spec, treeSig(),
+      layoutMode()], buildAnswer);
     const svodBlock = foldBlock(answerCard, {
       key: 'svod',
       title: 'Свод',
@@ -783,11 +843,12 @@ export async function mount(el, ctx) {
     // вывод 2–3 строки, файл с путём и «что осталось». Раньше это тонуло в ленте.
     // Раскрыто на широком виде; на узком — строка со счётчиками (выбор человека
     // помнит `createSection`).
-    const agentResults = safePart('renderAgentResults', renderAgentResults, detail, ctx, {
-      room,
-      roomId,
-      defaultOpen: layoutMode() === 'xl' || layoutMode() === 'l',
-    });
+    const agentResults = block('agent-results', [detail.agent_results, layoutMode()],
+      () => safePart('renderAgentResults', renderAgentResults, detail, ctx, {
+        room,
+        roomId,
+        defaultOpen: layoutMode() === 'xl' || layoutMode() === 'l',
+      }));
     if (agentResults) main.append(agentResults);
     // W29-P4: у архивного запроса «Разрешения», «Контроль моделей», «Диалог»,
     // «Ход работы» и поле внизу не показываем: это действия, которые буждали бы
@@ -795,7 +856,8 @@ export async function mount(el, ctx) {
     if (!detail.archived) {
       // W22-AP2: «Разрешения агентам» — сразу под ответом: участник упёрся в
       // запрет Hermes, и без решения человека работа стоит.
-      const approvals = approvalsUI.buildRequestBlock();
+      const approvals = block('approvals', [detail.approvals, layoutMode()],
+        () => approvalsUI.buildRequestBlock());
       if (approvals) {
         // W31-B2 (дефект 26): «Разрешения агентам» — тот же сворачиваемый заголовок.
         const waiting = approvalsWaiting(detail);
@@ -826,7 +888,8 @@ export async function mount(el, ctx) {
     }
 
    
-    const critic = safePart('renderCritic', parts?.renderCritic, detail, ctx);
+    const critic = block('critic', [detail.critic, detail.review, detail.status, layoutMode()],
+      () => safePart('renderCritic', parts?.renderCritic, detail, ctx));
     if (critic) {
       // W31-B2 (дефект 26): «Проверка критика» — сворачивается как остальные;
       // состояние (или вердикт) остаётся видно в чипе заголовка.
@@ -842,7 +905,11 @@ export async function mount(el, ctx) {
     // W32-D (дефект 39): «Карта задачи» — схема из данных задачи. Блок
     // собирается лениво (сворачиваемый, как остальные) и грузит карту только
     // при первом раскрытии: страница не ждёт лишнего обращения.
-    const mapCard = safePart('renderTaskMap', taskMapMod?.renderTaskMap, detail, ctx);
+    // W33-X2 (Д63): карта держит масштаб, сдвиг и выбранный узел внутри своего
+    // узла. Пока данные задачи те же, узел не пересобирается вовсе — карта не
+    // мигает и не сбрасывается на каждом опросе.
+    const mapCard = block('map', [detail.id, detail.room, detail.map, detail.picture,
+      detail.tree, layoutMode()], () => safePart('renderTaskMap', taskMapMod?.renderTaskMap, detail, ctx));
     if (mapCard) {
       const folded = foldBlock(mapCard, {
         key: 'map',
@@ -852,17 +919,26 @@ export async function mount(el, ctx) {
       });
       main.append(folded || mapCard);
     }
-    const report = safePart('renderReportEmbed', reportEmbed?.renderReportEmbed, detail, ctx);
+    const report = block('report', [detail.id, detail.report],
+      () => safePart('renderReportEmbed', reportEmbed?.renderReportEmbed, detail, ctx));
     if (report) main.append(report);
-    const tree = safePart('renderTree', parts?.renderTree, detail, ctx, { onChanged: () => refresh({ force: true }) });
+    const tree = block('tree', detail.tree,
+      () => safePart('renderTree', parts?.renderTree, detail, ctx, { onChanged: () => refresh({ force: true }) }));
     if (tree) main.append(tree);
-    const artifacts = safePart('renderArtifacts', parts?.renderArtifacts, detail, ctx, { projectDir: (room && room.project_dir) || '' });
+    const artifacts = block('artifacts', [detail.artifacts, (room && room.project_dir) || ''],
+      () => safePart('renderArtifacts', parts?.renderArtifacts, detail, ctx, { projectDir: (room && room.project_dir) || '' }));
     if (artifacts) main.append(artifacts);
-    const timeline = safePart('renderTimeline', parts?.renderTimeline, detail);
+    const timeline = block('timeline', detail.timeline,
+      () => safePart('renderTimeline', parts?.renderTimeline, detail));
     if (timeline) main.append(timeline);
 
-   
-    page.append(h('div', { class: 'req__grid' }, main, buildAside()));
+  
+    // W33-X2: колонка «От вас нужно» пересобирается только когда меняются её
+    // данные (вопросы, решения, ответы, шаги), а не на каждое событие ленты.
+    const aside = block('aside', sliceSig(['answers', 'decisions', 'future_questions', 'id',
+      'needs_you_blocked', 'next_steps', 'open_questions', 'questions_summary', 'reaction',
+      'stage', 'synthesis', 'status', 'archived']), buildAside);
+    page.append(h('div', { class: 'req__grid' }, main, aside));
     // W29-P2 п.4: место постоянного поля внизу страницы. Узел живёт между
     // перерисовками (`data-keep-tree`), поэтому набранное не теряется.
     // W29-P4: у архивного запроса поля нет — писать руководителю нельзя.
@@ -966,6 +1042,9 @@ export async function mount(el, ctx) {
     const snap = captureSnapshot(root, document);
     const next = buildPage();
     applyLivePatch(root, next, { doc: document, draftKeys: keepValues, snapshot: snap });
+    // W33-X2: «бирки» блоков, которые не пересобирались, заменяем живыми узлами
+    // (если сверка не сделала этого сама). Состояние карты и ввод не страдают.
+    hydrateBlocks();
     // Диалог: один раз смонтировать, дальше только данные (W20-C1, B-40).
     ensureReply();
     ensureThread();
@@ -1135,6 +1214,7 @@ export async function mount(el, ctx) {
       // «Фокус» не переносится на другие экраны (R5 §7.4: состояние на маршрут).
       try { focus.destroy(); } catch { /* страница уже без #app */ }
       try { density.destroy(); } catch { /* плотность живёт в атрибуте */ }
+      blocks.reset();
       sections.clear();
       for (const off of listeners) { try { off(); } catch { /* ignore */ } }
       listeners.length = 0;

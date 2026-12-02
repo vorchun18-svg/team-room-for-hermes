@@ -31,7 +31,7 @@ export const BAR_H = 40;
 
 /**
  * Подпись состояния свода для панели: «Свод · v3».
- * @param {object} detail карточка запроса
+ * @param {object} detail карточка задачи
  * @returns {string} '' — свода нет
  */
 export function barLabel(detail) {
@@ -182,6 +182,69 @@ export function buildSvodBar(opts = {}) {
     if (toast) toast(text, 'warn');
   };
 
+  /**
+   * Поле замечания ищем В МОМЕНТ НАЖАТИЯ (Д56, W33-C2): страница перерисовывается,
+   * ссылка на прежний узел умирает. Сначала живая страница, потом документ —
+   * и только живое, не отключённое поле.
+   * @returns {HTMLTextAreaElement|null}
+   */
+  const findDiscussField = () => {
+    const selectors = ['.svod-disc textarea', '[data-svod-discuss] textarea', '[data-draft-key="svod-discuss"]'];
+    const doc = (typeof document !== 'undefined') ? document : null;
+    const scopes = [];
+    // Живая страница панели — первая: у неё точный контекст комнаты.
+    if (barEl && barEl.isConnected && typeof barEl.closest === 'function') {
+      const live = barEl.closest('.req') || null;
+      if (live) scopes.push(live);
+    }
+    // `root` — страница, для которой панель построена. Если она ещё в документе,
+    // ищем в ней; если уже нет — сначала документ (там новая страница), и только
+    // потом отсоединённый корень: фокус в мёртвый узел бесполезен (Д56).
+    const rootLive = root && root.isConnected === true;
+    if (rootLive) scopes.push(root);
+    if (doc) scopes.push(doc);
+    if (root && !rootLive) scopes.push(root);
+    for (const scope of scopes) {
+      if (!scope || typeof scope.querySelectorAll !== 'function') continue;
+      for (const selector of selectors) {
+        let list = [];
+        try { list = scope.querySelectorAll(selector) || []; } catch (err) { list = []; }
+        for (const node of Array.from(list)) {
+          if (!node || node.disabled) continue;
+          if (node.isConnected === false) continue;
+          return node;
+        }
+      }
+    }
+    return null;
+  };
+
+  /** Раскрыть свёрнутый блок «Свод»: иначе фокус уйдёт в скрытое поле. */
+  const openSvodSection = () => {
+    const doc = (typeof document !== 'undefined') ? document : null;
+    if (!doc || typeof doc.querySelectorAll !== 'function') return;
+    let sec = null;
+    try { sec = (doc.querySelectorAll('[data-section="svod"][data-open="0"]') || [])[0] || null; } catch (err) { sec = null; }
+    if (!sec || typeof sec.querySelectorAll !== 'function') return;
+    const toggle = (sec.querySelectorAll('.sec__toggle') || [])[0];
+    if (toggle && typeof toggle.click === 'function') toggle.click();
+  };
+
+  /** Кнопка «Замечания»: поле внизу свода — «Отправить» и есть доработка (Д68). */
+  const pressDiscuss = () => {
+    openSvodSection();
+    const field = findDiscussField();
+    if (!field) { sayMissing('Замечания'); return; }
+    try {
+      if (typeof field.scrollIntoView === 'function') {
+        field.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+      field.focus({ preventScroll: true });
+    } catch (err) {
+      try { field.focus(); } catch (err2) { /* поле без фокуса — но оно на экране */ }
+    }
+  };
+
   /** Нажать кнопку карточки свода: одна реализация действия, два места нажатия. */
   const press = (action, what) => () => {
     const btn = findCardButton(action);
@@ -260,10 +323,10 @@ export function buildSvodBar(opts = {}) {
     missing,
     h('span', { class: 'req-bar__spacer' }),
     h('button', {
-      type: 'button', class: 'btn btn--secondary btn--sm req-bar__revise', 'data-bar': 'revise',
-      title: 'Руководитель получит задачу, этот свод, ваше замечание и ваши ответы после этой версии',
-      onclick: press('revise', 'Доработать'),
-    }, icon('comment-draft', { size: 13 }), h('span', { class: 'req-bar__btn-text' }, 'Доработать')),
+      type: 'button', class: 'btn btn--secondary btn--sm req-bar__revise', 'data-bar': 'discuss',
+      title: 'Поле замечания внизу свода: отправленное замечание и есть доработка',
+      onclick: pressDiscuss,
+    }, icon('comment-draft', { size: 13 }), h('span', { class: 'req-bar__btn-text' }, 'Замечания')),
     h('button', {
       type: 'button', class: 'btn btn--secondary btn--sm req-bar__copy', 'data-bar': 'copy',
       title: 'Скопировать текст свода', onclick: press('copy', 'Копировать'),

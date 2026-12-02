@@ -393,7 +393,10 @@ export function reactionTabBadge(roomId) {
   // реакции руководителя) читалось как «7 / 23» и путало. Поэтому здесь —
   // точка-метка: «есть новое» видно, а число живёт в подсказке и в aria-label
   // (и в самой вкладке «От вас нужно», где строка реакции подписана).
-  node.className = 'tab__count reaction-badge reaction-badge--dot';
+  // W33 P2-1: точка стоит РЯДОМ с числом, а не вместо него. Класс `tab__count`
+  // здесь больше не ставится: он делал точку «тем самым» счётчиком вкладки, и
+  // число дел (`count-pill--you` из app.js) пропадало с глаз.
+  node.className = 'reaction-badge reaction-badge--dot';
   node.setAttribute('data-reaction-badge', String(text.count));
   node.setAttribute('aria-label', text.title);
   node.setAttribute('title', text.title);

@@ -23,8 +23,10 @@ from __future__ import annotations
 import re as _re
 
 try:                                     # пакетный и «плоский» импорт
+    from . import http_util
     from .http_util import ApiError
 except ImportError:                      # pragma: no cover
+    import http_util                     # type: ignore
     from http_util import ApiError       # type: ignore
 
 ROUTES = [
@@ -72,8 +74,48 @@ class MapRoutes:
                 break
         return None
 
+    def _map_picture(self, room: dict, rid: str, detail: dict):
+        """Картина результата (K2), если пакет S2 уже положил её в деталь.
+
+        Сначала — ключ ``picture`` в детали. Пока модуля ``picture`` нет, это не
+        ошибка: карта строится из дерева задачи (``source: tree``). Модуль
+        вызывается только если он есть и вернул словарь с непустым ``blocks``.
+        """
+        picture = detail.get("picture") if isinstance(detail, dict) else None
+        if isinstance(picture, dict) and isinstance(picture.get("blocks"), list):
+            return picture
+        if not self._has_mod("picture"):
+            return None
+        try:
+            mod = self.mod("picture")
+        except ApiError:
+            return None
+        for attr in ("picture_for", "for_request", "view", "load", "read", "build", "get"):
+            func = getattr(mod, attr, None)
+            if not callable(func):
+                continue
+            for args in ((self.cfg, room.get("id"), rid), (self.cfg, room, rid), (rid,)):
+                try:
+                    result = func(*args)
+                except TypeError:
+                    continue
+                except Exception:            # noqa: BLE001 — картина вторична для карты
+                    break
+                inner = result.get("picture") if isinstance(result, dict) \
+                    and isinstance(result.get("picture"), dict) else result
+                if isinstance(inner, dict) and isinstance(inner.get("blocks"), list) \
+                        and inner.get("blocks"):
+                    return inner
+                break
+        return None
+
     def h_task_map(self, query, body, rid):
-        """GET /api/requests/{id}/map — узлы и связи задачи."""
+        """GET /api/requests/{id}/map — узлы и связи задачи.
+
+        Раскладка считается на сервере (K4) и кешируется по отпечатку данных.
+        ``ETag`` = отпечаток: при неизменных данных ответ 304 без тела, клиент
+        не перерисовывает схему (дефект 63).
+        """
         room, rec = self._find_record(rid)
         try:
             detail = self._detail(room, rid, rec.get("extra_cards"), rec.get("critic"),
@@ -85,8 +127,19 @@ class MapRoutes:
             raise ApiError(502, "Движок не отдал данные задачи — карту построить нельзя",
                            detail={"rid": rid}) from exc
         plan = self._map_plan(room, rid, detail)
-        payload = self.mod("task_map").build_map(detail, rid=rid, plan=plan)
-        return 200, payload, {"Cache-Control": "no-cache"}
+        # Пакет S2 кладёт картину в деталь своей ручкой; если она подключена —
+        # берём тот же вид, что видит страница, а не собираем второй раз.
+        picture_view = getattr(self, "_picture_view", None)
+        if callable(picture_view):
+            try:
+                picture_view(room, rid, rec, detail)
+            except Exception as exc:         # noqa: BLE001 — картина вторична
+                self.log.warning("картина для карты %s: %s" % (rid, exc))
+        picture = self._map_picture(room, rid, detail)
+        payload = self.mod("task_map").build_map(detail, rid=rid, plan=plan,
+                                                 picture=picture)
+        etag = http_util.etag_of(http_util.json_bytes(payload))
+        return 200, payload, {"Cache-Control": "no-cache", "ETag": etag}
 
     def _map_view(self, room: dict, detail: dict) -> None:
         """Ключ ``map`` в детали задачи — по требованию (``map`` в ``?include=``)."""
@@ -94,7 +147,8 @@ class MapRoutes:
             return
         try:
             detail["map"] = self.mod("task_map").build_map(
-                detail, rid=detail.get("id"), plan=self._map_plan(room, detail.get("id"), detail))
+                detail, rid=detail.get("id"), plan=self._map_plan(room, detail.get("id"), detail),
+                picture=self._map_picture(room, detail.get("id"), detail))
         except Exception as exc:             # noqa: BLE001 — карта вторична
             self.log.warning("карта задачи %s: %s" % (detail.get("id"), exc))
 

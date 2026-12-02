@@ -143,6 +143,21 @@ def _thread_mod():
     return mod
 
 
+def _spec_hook(name: str, cfg, rid: str) -> None:
+    """Связь плана с ТЗ (W33-S1): одно одобрение на «ТЗ и план». Сбой не роняет план."""
+    try:
+        from . import task_spec as mod         # type: ignore
+    except ImportError:                        # pragma: no cover
+        try:
+            import task_spec as mod            # type: ignore
+        except ImportError:
+            return
+    try:
+        getattr(mod, name)(cfg, "", rid)
+    except Exception:                          # noqa: BLE001 - связь вторична для плана
+        pass
+
+
 # ---------------------------------------------------------------- пути
 def plans_dir(cfg, room_id: str) -> Path:
     return Path(cfg.state_dir) / str(room_id) / PLANS_DIR
@@ -296,8 +311,8 @@ def _thread_items(cfg, room, rid: str, thread=None) -> list:
         return []
 
 
-def _source(cfg, room, rid: str, thread=None) -> dict:
-    """Свежий источник: пункты из последнего блока плана + подпись блока."""
+def _source(cfg, room, rid: str, thread=None, meta=None) -> dict:
+    """Свежий источник: пункты последнего блока плана, иначе metadata карточки (W33 P0-1)."""
     comments = [item for item in _thread_items(cfg, room, rid, thread)
                 if isinstance(item, dict) and str(item.get("author_kind") or "") != HUMAN_AUTHOR]
     found: dict = {"items": [], "signature": "", "comment_id": "", "at": 0}
@@ -314,6 +329,18 @@ def _source(cfg, room, rid: str, thread=None) -> dict:
                       for i in items], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12],
                  "comment_id": str(item.get("id") or ""),
                  "at": int(item.get("at") or 0)}
+    if not found["items"]:
+        # W33 P0-1: план (пункты «кто что») руководитель пишет в metadata карточки
+        items = _source_items(meta) if isinstance(meta, dict) else []
+        if not items:
+            extra = meta.get("extra") if isinstance(meta, dict) else None
+            items = _source_items(extra) if isinstance(extra, dict) else []
+        if items:
+            found = {"items": items,
+                     "signature": hashlib.sha1(json.dumps(
+                         [{"text": i["text"], "kind": i["kind"], "status": i["status"]}
+                          for i in items], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12],
+                     "comment_id": "", "at": 0}
     return found
 
 
@@ -419,7 +446,7 @@ def _fingerprint(items: list) -> str:
          for i in items], ensure_ascii=False, sort_keys=True)
 
 
-def sync(cfg, room, rid: str, thread=None) -> dict:
+def sync(cfg, room, rid: str, thread=None, meta=None) -> dict:
     """Прочитать план заново: пункты руководителя + ответы человека, без потери работы."""
     room_id = _room_id(room)
     if not room_id or not rid:
@@ -428,7 +455,7 @@ def sync(cfg, room, rid: str, thread=None) -> dict:
     store = existed or _empty(rid)
     before = _fingerprint(store.get("items") or [])
     old_sig = str(store.get("source") or "")
-    src = _source(cfg, room, rid, thread)
+    src = _source(cfg, room, rid, thread, meta)
     merged = _merge_items(store.get("items") or [], src["items"])
     replies = _lead_replies(cfg, room, rid, merged, thread)
     for item_id, entry in replies:
@@ -455,15 +482,15 @@ def sync(cfg, room, rid: str, thread=None) -> dict:
     return store
 
 
-def get(cfg, room, rid: str, thread=None) -> dict:
+def get(cfg, room, rid: str, thread=None, meta=None) -> dict:
     """План (сохранённый + свежие пункты), без записи при отсутствии изменений."""
-    return sync(cfg, room, rid, thread)
+    return sync(cfg, room, rid, thread, meta)
 
 
 # ---------------------------------------------------------------- вид для API
-def view(cfg, room, rid: str, thread=None) -> dict:
+def view(cfg, room, rid: str, thread=None, meta=None) -> dict:
     """Форма общего контракта: {state, version, agreed, total, items, branches} + служебное."""
-    store = sync(cfg, room, rid, thread)
+    store = sync(cfg, room, rid, thread, meta)
     branches = _branches(cfg, room, rid)
     items = []
     for item in store.get("items") or []:
@@ -490,7 +517,7 @@ def attach(cfg, room, rec, detail: dict) -> None:
         return
     rid = str(detail.get("id") or (rec or {}).get("root_id") or "")
     try:
-        detail["plan"] = view(cfg, room, rid) if rid else _none_view()
+        detail["plan"] = view(cfg, room, rid, meta=detail.get("metadata")) if rid else _none_view()
     except Exception:                          # noqa: BLE001 - план вторичен для страницы
         detail.setdefault("plan", _none_view())
 
@@ -641,6 +668,7 @@ def approve(cfg, room, rid: str, allow_disputed: bool = False) -> dict:
         "[Михаил · план согласован] Согласовано %d из %d%s. Пункты переделывать не нужно — "
         "можно выпускать результат." % (agreed, total, note))
     store = save(cfg, _room_id(room), store)
+    _spec_hook("on_plan_approved", cfg, rid)
     payload = {"ok": True, "action": "plan_approve", "duplicate": already,
                "message": ("План уже был согласован." if already else
                            "План согласован: %d из %d%s." % (agreed, total, note)),
@@ -668,6 +696,7 @@ def reopen(cfg, room, rid: str, text: str = "") -> dict:
         cfg, room, rid, store, "reopen:%d" % store["reopened_at"],
         "[Михаил · план открыт снова]%s" % ((" — " + note) if note else ""))
     store = save(cfg, _room_id(room), store)
+    _spec_hook("on_plan_reopened", cfg, rid)
     payload = {"ok": True, "action": "plan_reopen", "duplicate": already,
                "message": "План открыт снова — пункты можно менять.",
                "plan": view(cfg, room, rid)}

@@ -1149,11 +1149,131 @@ def _sync_vault(cfg, room: dict, root: str) -> None:
         pass
 
 
+def build_svod_feedback_body(cfg, room: dict, root: str, row: dict, items: list,
+                             version: int = 0, lead: str = "",
+                             intent: str = "feedback", attachments=None) -> str:
+    """Тело карточки «Уточнение» для замечаний к своду (волна 33, K3).
+
+    Руководитель получает ровно то, что нужно: замечания человека с якорями
+    (блок / абзац / решение / файл), версию свода и понятный список шагов.
+    Ни решений, ни вопросов карточка не создаёт — она только передаёт слова.
+    """
+    title = str(row.get("title") or "")
+    status = _STATUS_RU.get(str(row.get("status") or ""), str(row.get("status") or ""))
+    rows = [item for item in items or [] if isinstance(item, dict)]
+    picture = str(intent or "feedback") == "build_picture"
+    head = ("ПРОСЬБА СОБРАТЬ КАРТИНУ СВОДА" if picture
+            else "ЗАМЕЧАНИЯ ЧЕЛОВЕКА К СВОДУ")
+    lines = [
+        "СООБЩЕНИЕ ЧЕЛОВЕКА (передано приложением «Комната команды» из обсуждения свода):",
+        "%s — версия свода %d, замечаний: %d:" % (head, max(0, int(version or 0)), len(rows)),
+        "<<<ЗАМЕЧАНИЯ>>>",
+    ]
+    for number, item in enumerate(rows, start=1):
+        anchor = item.get("anchor") if isinstance(item.get("anchor"), dict) else {}
+        where = ""
+        if anchor:
+            kind_ru = {"block": "блок", "paragraph": "абзац", "decision": "решение",
+                       "file": "файл"}.get(str(anchor.get("kind") or ""), "место свода")
+            where = "%s «%s»" % (kind_ru, anchor.get("title") or anchor.get("id") or "")
+        lines.append("%d)%s" % (number, (" " + where) if where else ""))
+        lines.append("   %s" % str(item.get("text") or "")[:4000])
+    files = [str(path) for path in (attachments or []) if str(path or "").strip()]
+    if files:
+        lines.append("вложения человека: " + ", ".join(files[:10]))
+    lines += [
+        "<<<КОНЕЦ>>>", "",
+        "Задача: %s «%s» (сейчас %s)." % (root, _short(title, 120), status or "неизвестно"),
+        "",
+        "Ты — руководитель комнаты «%s» (%s). Замечания относятся ТОЛЬКО к этому своду."
+        % (str(room.get("title") or room.get("id") or "комната"), lead),
+        "", "Что сделать (по шагам):",
+        "а) Перечитай корень и карточки задачи: kanban_show(task_id=\"%s\")." % root,
+        "б) Учти КАЖДОЕ замечание по его якорю. Если замечание ШИРЕ исходной задачи — "
+        "допиши ТЗ новой версией и скажи об этом явно («добавлено по вашему замечанию…»).",
+        "в) Выпусти НОВУЮ версию свода от той же точки (не переписывай старую): "
+        "схема блоков, краткое «что получилось», действующие решения, 1–3 главных файла.",
+        "г) Итоговые файлы держи ЧИСТЫМИ: без хода обсуждения, отвергнутых вариантов и "
+        "«агент предложил»; история — отдельным журналом.",
+        "д) Ответь короткой реакцией в ветке: kanban_comment(task_id=\"%s\", "
+        "body=\"[Руководитель · свод] Учтено в версии N: …\")." % root,
+        "е) Заверши карточку с явным исходом: kanban_complete(summary=<что изменено, "
+        "по-русски>, metadata={\"svod_feedback\": {\"ids\": [%s], \"version\": %d}})."
+        % (", ".join('"%s"' % str(item.get("id") or "") for item in rows) or '"sf_0"',
+           max(0, int(version or 0))),
+        "",
+        "Ничего молча: что сделано иначе, чем просили, или пропущено — назови вслух.",
+        "Работать можно только инструментами канбана (%s) и своими обычными навыками Hermes."
+        % ", ".join(LEAD_TOOLS),
+    ]
+    return "\n".join(lines)
+
+
+def post_svod_feedback(cfg, room, rid, items, version: int = 0,
+                       intent: str = "feedback", attachments=None) -> dict:
+    """ОДНО сообщение руководителю по замечаниям к своду (волна 33, K3).
+
+    Комментарий в ленте задачи пишется всегда (человек видит свои слова там же),
+    карточка «Уточнение» — одна на задачу: открытая дописывается комментарием
+    (``merged``), иначе создаётся новая. Серия замечаний внутри 60 с приходит
+    человеку как одно сообщение — это решает ``server/svod_feedback.py``.
+    """
+    root = assert_task_id(rid, "rid")
+    room = _room(cfg, room)
+    if not room:
+        raise EngineWriteError("not_found", "Комната запроса не найдена.",
+                               detail={"reason": "room_not_found"}, http_status=404)
+    board = _board_of(room)
+    row = card_row(cfg, board, root)
+    if not row:
+        raise EngineWriteError("not_found", "Запрос не найден на доске комнаты.",
+                               detail={"reason": "no_card", "rid": root}, http_status=404)
+    rows = [item for item in items or [] if isinstance(item, dict) and str(item.get("text") or "").strip()]
+    if not rows:
+        raise EngineWriteError("bad_request", "Пустое замечание отправлять некуда.",
+                               detail={"reason": "empty_text"}, http_status=400)
+    lead = _lead(room, row)
+    head = ("[сборка картины свода v%d]" % max(0, int(version or 0))
+            if str(intent) == "build_picture" else
+            "[обсуждение свода v%d]" % max(0, int(version or 0)))
+    text = "\n".join([head] + ["%d) %s%s" % (
+        number,
+        ("%s: " % _svod_anchor_ru(item.get("anchor"))) if item.get("anchor") else "",
+        _short(item.get("text") or "", 1200)) for number, item in enumerate(rows, start=1)])
+    _comment(cfg, board, root, text)
+    note = _open_note(cfg, board, root, _tenant(room))
+    if note:
+        card_id = assert_task_id(str(note["id"]), "task_id")
+        _comment(cfg, board, card_id, text)
+        merged = True
+    else:
+        body = build_svod_feedback_body(cfg, room, root, row, rows, version=version,
+                                        lead=lead, intent=intent, attachments=attachments)
+        card_id = _create_note(cfg, room, board, root, row, text, None, lead, False,
+                               body=body, key_seed="svod-%d" % max(0, int(version or 0)))
+        merged = False
+    return {"task_id": card_id, "merged": merged, "routed_to": lead, "text": text,
+            "count": len(rows), "version": max(0, int(version or 0)),
+            "at": int(time.time())}
+
+
+def _svod_anchor_ru(anchor) -> str:
+    """«к блоку «Витрина»» — короткая подпись якоря для ленты задачи."""
+    if not isinstance(anchor, dict):
+        return ""
+    kind_ru = {"block": "к блоку", "paragraph": "к абзацу", "decision": "к решению",
+               "file": "к файлу"}.get(str(anchor.get("kind") or ""), "к месту свода")
+    title = str(anchor.get("title") or anchor.get("id") or "").strip()
+    return "%s «%s»" % (kind_ru, title) if title else kind_ru
+
+
 __all__ = ["NOTE_MARK", "ACK_MARK", "LEAD_MARK", "NOTE_TITLE", "URGENT_LINE", "LEAD_TOOLS", "ROLE_RU",
            "get_thread", "post_message", "post_ack", "build_note_body", "build_note_instruction",
            "note_contract_path", "ensure_note_contract_file", "author_label", "role_label",
            "card_row", "NOTE_KEY_PREFIX",
            # W14-D: ответ на вопрос — своя метка, свой бриф, своя карточка руководителю
            # W17-B §3: накопленные ответы — одна карточка по кнопке
+           # W33-S3 (K3): обсуждение внутри свода — одно сообщение с якорями
            "build_answer_body", "post_answer_note", "remind_lead",
-           "build_answers_digest_body", "post_answers_digest"]
+           "build_answers_digest_body", "post_answers_digest",
+           "build_svod_feedback_body", "post_svod_feedback"]

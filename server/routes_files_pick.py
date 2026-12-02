@@ -22,9 +22,12 @@
 * ``POST /api/files/attach-check``  ``{attach:[...], confirm_secret?}`` → по каждому
   пути ``{ok, code, message, name, size, ext, secret}`` — для чипов и «Всё равно
   прикрепить»;
-* ``POST /api/files/attach-open``   ``{path, mode:"open"|"reveal"}`` — «Открыть» и
-  «Открыть в папке» у чипа вложения. Проверка та же, что у вложения (файл есть,
-  это файл, читается): белый список папок и расширений здесь не применяется.
+* ``POST /api/files/attach-open``   ``{path, mode:"open"|"reveal", room?}`` — «Открыть»
+  и «Открыть в папке» у чипа вложения. Путь пускается, только если он лежит в
+  корнях комнаты (как ``/api/files/launch``) ИЛИ человек действительно прикрепил
+  этот файл через приложение (``attach-check``): произвольный путь, в том числе
+  ``../../Windows/win.ini``, получает 403. Белый список расширений здесь не
+  применяется — файл выбрал человек.
 
 Подключение — в ``server/app.py``::
 
@@ -38,14 +41,16 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 try:  # пакетный и «плоский» импорт
-    from . import attachments, proc
+    from . import attachments, config, proc
     from .app_common import MAX_ATTACH, err
     from .files import BLOCKED_EXT, select_command
 except ImportError:  # pragma: no cover
     import attachments  # type: ignore
+    import config  # type: ignore
     import proc  # type: ignore
     from app_common import MAX_ATTACH, err  # type: ignore
     from files import BLOCKED_EXT, select_command  # type: ignore
@@ -247,6 +252,90 @@ def _payload(body) -> dict:
     return body if isinstance(body, dict) else {}
 
 
+# ------------------------------------------------- запомненные вложения ----
+#
+# P1-6 (волна 33): «Открыть» у чипа вложения не должно открывать произвольный
+# файл по пути из тела. Вложение человека по правилу W28 лежит в любой папке —
+# белого списка корней у него нет. Поэтому запоминаем те пути, которые человек
+# ДЕЙСТВИТЕЛЬНО прикрепил через приложение (`attach-check`), и открываем только
+# их плюс файлы внутри корней комнаты (они и так показываются, как артефакты).
+# Список переживает перезапуск (data/state/attach-open-allowed.json), стареет
+# за неделю и ограничен по размеру; ошибки записи не мешают работе.
+
+ATTACH_REMEMBER_S = 7 * 24 * 3600
+ATTACH_REMEMBER_MAX = 2000
+_attach_ledger: dict[str, dict] = {}
+
+
+def _ledger_key(path) -> str:
+    try:
+        return os.path.normcase(str(Path(str(path)).resolve(strict=False)))
+    except (OSError, ValueError, RuntimeError):
+        return os.path.normcase(str(path or ""))
+
+
+def _ledger_file(cfg):
+    state = getattr(cfg, "state_dir", None)
+    if not isinstance(state, (str, os.PathLike)):
+        return None
+    return Path(state) / "attach-open-allowed.json"
+
+
+def _ledger(cfg) -> dict:
+    key = str(getattr(cfg, "state_dir", "") or "")
+    known = _attach_ledger.get(key)
+    if known is not None:
+        return known
+    known = {}
+    target = _ledger_file(cfg)
+    if target is not None:
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            now = time.time()
+            if isinstance(raw, dict):
+                for item_key, at in raw.items():
+                    try:
+                        stamp = float(at or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(item_key, str) and now - stamp < ATTACH_REMEMBER_S:
+                        known[item_key] = stamp
+        except (OSError, ValueError, TypeError):
+            known = {}
+    _attach_ledger[key] = known
+    return known
+
+
+def remember_attachments(cfg, paths) -> None:
+    """Запомнить пути, которые человек прикрепил через приложение (attach-check)."""
+    known = _ledger(cfg)
+    now = time.time()
+    for path in paths or []:
+        if isinstance(path, str) and path.strip():
+            known[_ledger_key(path)] = now
+    fresh = {key: at for key, at in known.items()
+             if now - float(at or 0) < ATTACH_REMEMBER_S}
+    if len(fresh) > ATTACH_REMEMBER_MAX:
+        fresh = dict(sorted(fresh.items(), key=lambda pair: pair[1], reverse=True)
+                     [:ATTACH_REMEMBER_MAX])
+    known.clear()
+    known.update(fresh)
+    target = _ledger_file(cfg)
+    if target is None:
+        return
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(known, ensure_ascii=False), encoding='utf-8')
+    except (OSError, TypeError):
+        pass                    # память в процессе важнее файла
+
+
+def attachment_known(cfg, path) -> bool:
+    """Прикреплял ли человек этот файл через приложение (за последнюю неделю)."""
+    at = _ledger(cfg).get(_ledger_key(path))
+    return bool(at and time.time() - float(at) < ATTACH_REMEMBER_S)
+
+
 class PickRoutes:
     """Обработчики выбора файлов (``self`` — экземпляр ``server.app.App``)."""
 
@@ -321,16 +410,47 @@ class PickRoutes:
                           "name": info["name"], "size": info["size"], "ext": info["ext"],
                           "secret": info["secret"]})
             accepted.append(info["path"])
+        if accepted:
+            remember_attachments(self._pick_cfg(), accepted)
         return 200, {"ok": True, "items": items, "needs_confirm": needs,
                      "accepted": accepted, "max": MAX_ATTACH}, {}
 
     # --- POST /api/files/attach-open ------------------------------------
+    def _attach_roots(self, room_id: str, cfg):
+        """Корни, из которых чип вложения может открыть файл.
+
+        Комната из тела (``room``) или все комнаты: папка проекта и зеркало.
+        Если реестр комнат недоступен — общие ``cfg.allowed_roots``.
+        """
+        try:  # пакетный и «плоский» импорт
+            from . import config as config_mod
+        except ImportError:                       # pragma: no cover
+            import config as config_mod           # type: ignore
+        rooms = []
+        try:
+            rooms = [self._room(room_id)] if room_id else list(self._rooms())
+        except Exception:                         # noqa: BLE001 - комната не найдена/нет реестра
+            rooms = []
+        roots: list = []
+        for room in rooms or []:
+            try:
+                for root in config_mod.room_roots(cfg, room):
+                    if root not in roots:
+                        roots.append(root)
+            except Exception:                     # noqa: BLE001 - корень комнаты вторичен
+                continue
+        if not roots:
+            roots = list(getattr(cfg, "allowed_roots", []) or [])
+        return roots
+
     def h_files_attach_open(self, query, body):
         """«Открыть» / «Открыть в папке» для чипа вложения.
 
-        Тело: ``{path, mode?: "open"|"reveal"}``. Проверка — «файл есть, это файл,
-        читается» (``attachments.check``), без белого списка папок и расширений:
-        файл выбрал человек. Исполняемые типы не запускаем — показываем в папке.
+        Тело: ``{path, mode?: "open"|"reveal", room?}``. Путь пускается только
+        из корней комнаты (как ``/api/files/launch``) или если человек правда
+        прикрепил этот файл через приложение (``attach-check``). Иначе — 403:
+        ``../../Windows/win.ini`` и любой чужой абсолютный путь не откроются.
+        Исполняемые типы не запускаем — показываем в папке.
         """
         data = _payload(body)
         path = data.get("path")
@@ -339,6 +459,21 @@ class PickRoutes:
         mode = str(data.get("mode") or "open").strip().lower()
         if mode not in ("open", "reveal"):
             raise err(400, "mode: open или reveal", field="mode", value=mode)
+        cfg = self._pick_cfg()
+        room_id = str(data.get("room") or "").strip()
+        state = getattr(cfg, "state_dir", None)
+        if isinstance(state, (str, os.PathLike)):
+            # Проверка включена там, где есть настоящее хранилище приложения;
+            # тестовые заглушки без него работают по прежним правилам.
+            allowed = None
+            try:
+                allowed = config.path_allowed(cfg, path, roots=self._attach_roots(room_id, cfg))
+            except Exception:                     # noqa: BLE001 - проверка пути не должна падать
+                allowed = None
+            if allowed is None and not attachment_known(cfg, path):
+                raise err(403, "Файл вне разрешённых каталогов и не прикреплён к задаче — "
+                               "открыть его отсюда нельзя. Откройте файл вручную.",
+                          "outside_roots", path=path)
         try:
             info = attachments.check(path)
         except attachments.AttachmentError as exc:

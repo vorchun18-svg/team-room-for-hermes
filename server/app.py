@@ -957,6 +957,16 @@ from server.routes_map import install_map_routes                                
 install_map_routes(App, ROUTES)
 
 
+# --- интерактивный отчёт задачи (W33-R, K5): мини-приложение из данных -------
+# ``GET /api/requests/{id}/report`` — всегда 200 для существующей задачи:
+# ``{state: ready|none|building, can_build, kind_hint, why, explain, report}``.
+# Действия ``report_build {}`` и ``report_import {path}`` — server/report_from_task.py,
+# server/routes_report_task.py. Модели не вызываются, реестр отчётов не меняется.
+from server.routes_report_task import install_report_task_routes                    # noqa: E402
+
+install_report_task_routes(App, ROUTES)
+
+
 # --- рецепты комнаты (W29B-Q1): повторяющийся процесс одной кнопкой ----------
 # ``GET/POST /api/rooms/{id}/recipes``, ``POST …/recipes/from-request``,
 # ``PATCH/DELETE /api/rooms/{id}/recipes/{rid}``, ``POST …/{rid}/launch|restore``
@@ -1023,6 +1033,15 @@ from server.routes_task_plan import install_task_plan_routes                    
 install_task_plan_routes(App, ROUTES)
 
 
+# --- «ТЗ и итоговая сверка» — версии ТЗ, одобрение, сверка критика (W33-S1, Д66/Д67) ---
+# ``GET /api/requests/{id}/spec`` + поле ``spec`` в деталях; действия ``spec_comment`` /
+# ``spec_approve`` / ``spec_reopen`` — server/task_spec.py, server/routes_spec.py.
+# ``spec_approve`` = ``plan_approve``: ТЗ и план — одна рабочая сущность, одно одобрение.
+from server.routes_spec import install_spec_routes                                    # noqa: E402
+
+install_spec_routes(App, ROUTES)
+
+
 # --- «Пакет задачи» — утверждённый пакет и передача (W32-B2, дефекты 37/38/40/43) ---
 # ``GET /api/requests/{id}/package`` + действия ``package_build`` / ``package_handover
 # {room_id}`` общим маршрутом ``POST /api/requests/{id}/actions`` —
@@ -1033,6 +1052,25 @@ install_task_plan_routes(App, ROUTES)
 from server.routes_package import install_package_routes                            # noqa: E402
 
 install_package_routes(App, ROUTES)
+
+
+# --- «Свод-картина» — схема блоков, решения, главные файлы (W33-S2, Д65/Д69/Д71/Д75) ---
+# ``GET /api/requests/{id}/picture`` и ``GET …/files-check`` + поле ``picture`` в
+# деталях; действие ``picture_request`` (просьба собрать картину) приходит общим
+# маршрутом ``POST /api/requests/{id}/actions`` — server/picture.py,
+# server/purity.py, server/routes_picture.py.
+from server.routes_picture import install_picture_routes                              # noqa: E402
+
+install_picture_routes(App, ROUTES)
+
+
+# --- «Обсуждение внутри свода» (W33-S3, Д68/Д42/Д56-сервер) -------------------
+# Поле ``svod_feedback`` в деталях задачи и ``GET /api/requests/{id}/svod-feedback``;
+# действие ``svod_feedback`` приходит общим маршрутом ``POST /api/requests/{id}/actions``
+# — server/svod_feedback.py, server/routes_svod_feedback.py.
+from server.routes_svod_feedback import install_svod_feedback_routes                  # noqa: E402
+
+install_svod_feedback_routes(App, ROUTES)
 
 
 # --- сервер ----------------------------------------------------------------

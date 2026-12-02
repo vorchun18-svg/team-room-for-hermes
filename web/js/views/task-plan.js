@@ -32,7 +32,8 @@ import { ensureCss, confirmDialog } from '../ui.js';
 import { createSection } from './section-collapse.js';
 import { createAttachPicker } from '../attach-picker.js';
 import { branchMeta, taskHref } from './proposal-card.js';
-import { planModel, planSummaryChips, packageModel } from './task-plan-model.js';
+import { planModel, planSummaryChips, packageModel, specModel, specSummaryChips } from './task-plan-model.js';
+import { buildSpecPanel, SPEC_HINTS } from './task-spec.js';   // W33-C1: единый блок «ТЗ и план» (K1)
 
 /** Стили блока — отдельным файлом (ensureCss дедуплицирует по href). */
 export const PLAN_CSS = 'css/task-plan.css';
@@ -86,7 +87,11 @@ export function buildTaskPlan(opts = {}) {
   const o = opts || {};
   const detail = o.detail && typeof o.detail === 'object' ? o.detail : {};
   const model = planModel(detail.plan);
-  if (!model.present) return null;
+  // W33-C1 (K1): «ТЗ и план» — одна сущность. Сводка ТЗ приходит в детали
+  // (`spec: {state, version, passed, total}`), полное ТЗ читает панель.
+  const spec = specModel(detail.spec);
+  // Нет ни плана, ни ТЗ — блока нет: старая задача выглядит как раньше.
+  if (!model.present && !spec.present) return null;
 
   const api = o.api || null;
   const toast = typeof o.toast === 'function' ? o.toast : () => {};
@@ -99,6 +104,12 @@ export function buildTaskPlan(opts = {}) {
   ensureCss(PROPOSAL_CSS);
 
   const base = '/api/requests/' + encodeURIComponent(requestId);
+
+  // W33-C1: панель ТЗ сверху и поле «Обсудить» снизу. `null`, если ТЗ нет.
+  const specPanel = spec.present
+    ? buildSpecPanel({ detail, requestId, api, toast, refresh })
+    : null;
+  const hasSpec = !!specPanel;
 
   /**
    * Один путь отправки действия: `busy` на кнопке — чтобы второе нажатие не
@@ -125,43 +136,73 @@ export function buildTaskPlan(opts = {}) {
 
   /* ── тело блока (без заголовка: он у общего компонента) ─────────────── */
 
-  const body = h('div', { class: 'task-plan' + (model.known ? '' : ' task-plan--unknown') });
+  const body = h('div', { class: 'task-plan' + (model.known ? '' : ' task-plan--unknown')
+    + (hasSpec ? ' task-plan--with-spec' : '') });
 
-  body.appendChild(h('p', { class: 'task-plan__lead' }, introText(model)));
+  // K1: сверху — ТЗ (цель, результаты, пункты-критерии, сверка, история версий).
+  if (specPanel) body.appendChild(specPanel.top);
 
-  if (model.items.length) {
-    body.appendChild(h('ol', { class: 'task-plan__items', 'data-plan-items': String(model.items.length) },
-      model.items.map((item) => itemRow(item))));
-  } else {
+  if (model.present) {
+    if (hasSpec) body.appendChild(h('div', { class: 'task-plan__subcap' }, 'План работы'));
+    body.appendChild(h('p', { class: 'task-plan__lead' }, introText(model)));
+
+    if (model.items.length) {
+      body.appendChild(h('ol', { class: 'task-plan__items', 'data-plan-items': String(model.items.length) },
+        model.items.map((item) => itemRow(item))));
+    } else {
+      body.appendChild(h('div', { class: 'task-plan__empty small muted' },
+        'В плане пока нет пунктов — руководитель пришлёт их после изучения задачи.'));
+    }
+
+    if (model.branches.length) body.appendChild(branchesBlock(model));
+
+    if (model.approved) body.appendChild(packageBlock());
+  } else if (hasSpec) {
+    // ТЗ есть, плана ещё нет — это не ошибка: план приходит вместе с ТЗ или
+    // после замечания. Решение человека (согласование) доступно и без пунктов.
     body.appendChild(h('div', { class: 'task-plan__empty small muted' },
-      'В плане пока нет пунктов — руководитель пришлёт их после изучения задачи.'));
+      'План работы руководитель пришлёт вместе с ТЗ — после вашего замечания или сразу после согласования.'));
   }
-
-  if (model.branches.length) body.appendChild(branchesBlock(model));
-
-  if (model.approved) body.appendChild(packageBlock());
 
   const foot = footer(model);
   if (foot && foot.childNodes && foot.childNodes.length) body.appendChild(foot);
 
+  // K1: внизу — «Обсудить ТЗ и план» (поле + диктовка + вложения).
+  if (specPanel) body.appendChild(specPanel.bottom);
+
   const section = createSection({
     key: 'plan',
     requestId,
-    title: 'План',
-    hint: 'Предложение руководителя: шаги, вопросы и ветки работы. Пока план не согласован, работа не начинается',
-    // Открыт, когда человеку есть что решать (утвердить план) и когда план уже
-    // согласован или передан: «Утверждённый пакет», «Передать в комнату…» и ссылка
-    // на задачу целевой комнаты — итог, его не прячем за стрелку.
-    defaultOpen: model.canApprove || model.state === 'approved' || model.state === 'handed_over',
-    summary: planSummaryChips(detail.plan),
+    // K1/Д66: одно место — «ТЗ и план (версия N)»: руководитель составляет ТЗ,
+    // план — его рабочая часть; согласование одно.
+    title: hasSpec
+      ? 'ТЗ и план' + (spec.version ? ' (версия ' + spec.version + ')' : '')
+      : 'План',
+    hint: hasSpec
+      ? 'Цель, результаты и пункты-критерии готовности; до вашего согласования исполнители не начинаются'
+      : 'Предложение руководителя: шаги, вопросы и ветки работы. Пока план не согласован, работа не начинается',
+    // Открыт, когда человеку есть что решать (утвердить ТЗ и план) и когда они
+    // уже согласованы или переданы: итог не прячем за стрелку.
+    defaultOpen: hasSpec
+      ? (spec.canApprove || spec.isApproved)
+      : (model.canApprove || model.state === 'approved' || model.state === 'handed_over'),
+    summary: hasSpec ? specSummaryChips(detail.spec) : planSummaryChips(detail.plan),
     className: 'task-plan-sec',
     content: () => [body],
   });
-  // P1: итог и «Согласовать план» — ВНЕ сворачиваемого тела. Свёрнутый блок
-  // раньше прятал единственную кнопку решения; теперь она всегда под заголовком.
+  // P1: итог и «Согласовать» — ВНЕ сворачиваемого тела. Свёрнутый блок раньше
+  // прятал единственную кнопку решения; теперь она всегда под заголовком.
   const pin = h('div', { class: 'task-plan__pin' });
-  pin.appendChild(totalsRow(model, true));
-  if (model.canApprove) pin.appendChild(approveButton(model));
+  if (hasSpec) {
+    // Неизвестное состояние — без счётчиков (правило волны 32): только заголовок
+    // с версией, без чисел и без кнопок решения.
+    if (spec.known) pin.appendChild(specTotals(spec));
+    if (model.present) pin.appendChild(totalsRow(model, true));
+    if (spec.canApprove) pin.appendChild(specApproveButton());
+  } else {
+    pin.appendChild(totalsRow(model, true));
+    if (model.canApprove) pin.appendChild(approveButton(model));
+  }
   section.element.insertBefore(pin, section.body);
   return section.element;
 
@@ -375,20 +416,77 @@ export function buildTaskPlan(opts = {}) {
   }
 
   function footer(m) {
-    const foot = h('div', { class: 'task-plan__footer', role: 'group', 'aria-label': 'Согласование плана' });
-    if (m.canReopen) {
+    const foot = h('div', { class: 'task-plan__footer', role: 'group', 'aria-label': 'Согласование ТЗ и плана' });
+    // K1: у согласованных ТЗ и плана возврат один — `spec_reopen` (то же, что
+    // `plan_reopen`); двух кнопок «вернуть» не показываем.
+    const canReopen = hasSpec ? spec.canReopen : m.canReopen;
+    if (canReopen) {
       const reopen = h('button', {
         type: 'button', class: 'btn btn--secondary btn--sm task-plan__reopen',
-        'data-action': 'plan-reopen', title: PLAN_HINTS.reopen,
+        'data-action': hasSpec ? 'spec-reopen' : 'plan-reopen',
+        title: hasSpec ? SPEC_HINTS.reopen : PLAN_HINTS.reopen,
       }, icon('history', { size: 12 }), 'Вернуть в доработку');
-      reopen.addEventListener('click', () => send('plan_reopen', {}, reopen,
-        'План снова обсуждается — пункты можно менять'));
+      reopen.addEventListener('click', () => send(hasSpec ? 'spec_reopen' : 'plan_reopen', {}, reopen,
+        hasSpec ? 'ТЗ и план снова обсуждаются — правки и замечания открыты'
+          : 'План снова обсуждается — пункты можно менять'));
       foot.appendChild(reopen);
     }
-    if (!m.canApprove && !m.canReopen && m.known && m.items.length === 0) {
+    if (!hasSpec && !m.canApprove && !m.canReopen && m.known && m.items.length === 0) {
       foot.appendChild(h('span', { class: 'small muted' }, 'Согласовывать пока нечего.'));
     }
     return foot;
+  }
+
+  /* ── ТЗ и план: итог в заголовке и одно согласование (K1) ───────────── */
+
+  /** Строка под заголовком: версия, состояние, счёт пунктов и сверки. */
+  function specTotals(m) {
+    const row = h('div', {
+      class: 'task-spec__totals',
+      'data-spec-totals': String(m.passed) + '/' + String(m.total),
+    });
+    row.appendChild(h('span', { class: 'task-spec__totals-ver' },
+      'ТЗ и план' + (m.version ? ' · версия ' + m.version : '')));
+    if (m.known) {
+      row.appendChild(h('span', { class: 'chip chip--' + m.stateTone }, m.stateLabel));
+      if (m.total) {
+        row.appendChild(h('span', {
+          class: m.passed >= m.total ? 'chip chip--ok' : 'chip chip--muted',
+        }, 'выполнено ' + m.passed + ' из ' + m.total));
+      }
+    }
+    return row;
+  }
+
+  /** «Согласовать ТЗ и план» — одно решение на обе части (K1: spec_approve). */
+  function specApproveButton() {
+    const approve = h('button', {
+      type: 'button', class: 'btn btn--primary btn--sm task-plan__approve',
+      'data-action': 'spec-approve', title: SPEC_HINTS.approve,
+    }, icon('check-all', { size: 12 }), 'Согласовать ТЗ и план');
+    approve.addEventListener('click', () => approveSpec(approve));
+    return approve;
+  }
+
+  /** Согласование с подтверждением, если в плане остались спорные пункты. */
+  async function approveSpec(btn) {
+    const disputed = model.present ? model.disputed : 0;
+    let allowDisputed = false;
+    if (disputed > 0) {
+      const ok = await ask({
+        title: 'В плане есть спорные пункты',
+        text: 'Спорных: ' + disputed + ' из ' + model.total + '. Если согласовать ТЗ и план сейчас, '
+          + 'они уйдут в работу как есть — расхождение останется видно в пакете. Продолжить?',
+        confirmLabel: 'Согласовать с расхождениями',
+        cancelLabel: 'Вернуться к пунктам',
+        danger: false,
+      });
+      if (!ok) return;
+      allowDisputed = true;
+    }
+    await send('spec_approve', allowDisputed ? { allow_disputed: true } : {}, btn,
+      allowDisputed ? 'ТЗ и план согласованы с расхождениями — работа уходит исполнителям'
+        : 'ТЗ и план согласованы — работа уходит исполнителям');
   }
 
   /** «Согласовать план»: при спорных — подтверждение с числом и последствием. */
