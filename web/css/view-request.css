@@ -1252,6 +1252,10 @@
   .req__headrow { flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
   .req__title { flex: 1 1 60%; }
   .req__headactions { padding-top: 0; margin-left: auto; }
+  /* W35-C: на 360 px действия шапки были шире экрана (384 px) и давали
+     горизонтальную прокрутку всей странице. Перенос внутри и предел ширины. */
+  .req__headactions { flex-wrap: wrap; max-width: 100%; justify-content: flex-end; }
+  .req__headactions .req-menu { min-width: 0; }
   .req__title { font-size: var(--text-lg); }
   .req__meta { gap: 4px 8px; }
   .req__meta-sep { display: none; }

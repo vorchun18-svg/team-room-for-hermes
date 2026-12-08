@@ -80,7 +80,7 @@ function verdictMetaOf(verdict) {
 /** Подписи вида открытого пункта: что именно ждёт человека. */
 export const OPEN_KIND_RU = {
   question: 'вопрос', decision: 'решение', item: 'пункт ТЗ', spec_item: 'пункт ТЗ',
-  step: 'шаг', card: 'работа',
+  step: 'шаг', card: 'работа', result: 'результат',
 };
 
 /**
@@ -192,14 +192,19 @@ export function buildSpecPanel(opts = {}) {
     top.appendChild(actions);
     // Волна 34 (Д80): пока есть открытые пункты, «Согласовать» не врёт —
     // рядом стоит счётчик «осталось N» и сами пункты со ссылками.
-    if (model.known && (approve.openItems.length || (!approve.canApprove && approve.blockReason))) {
-      top.appendChild(openItemsBlock());
+    // W35-C (Д85): строка «Что будет результатом» входит в этот список — без
+    // неё отчёт спросит человека, что считать результатом.
+    const openItems = effectiveOpenItems();
+    if (model.known && (openItems.length || (!approve.canApprove && approve.blockReason))) {
+      top.appendChild(openItemsBlock(openItems));
     }
 
     if (model.detailed) {
       top.appendChild(goalBlock(model));
       if (!model.simple && model.results.length) top.appendChild(resultsBlock(model));
-      if (!model.simple && model.items.length) top.appendChild(itemsBlock(model));
+      if (model.items.length || model.result.present || model.resultMissing) {
+        top.appendChild(itemsBlock(model));
+      }
       // Простая задача — одна строка цели: сверку и историю не показываем,
       // пока их нет по смыслу (нет пунктов и версий).
       if (!model.simple && model.finalCheck.present
@@ -291,9 +296,32 @@ export function buildSpecPanel(opts = {}) {
     return true;
   }
 
+  /**
+   * Открытые пункты + строка результата (Д85). Если сервер не прислал результат
+   * отдельным открытым пунктом, клиент добавляет его сам: согласование без
+   * определения результата — та же дыра, из-за которой отчёт спрашивает заново.
+   */
+  function effectiveOpenItems() {
+    const list = approve.openItems.slice();
+    if (!model.resultMissing || model.result.present) return list;
+    const rid = model.result.id || 'result';
+    const already = list.some((it) => it.kind === 'result' || it.anchor === rid
+      || String(it.anchor || '').startsWith('result'));
+    if (!already) {
+      list.unshift({
+        id: rid,
+        kind: 'result',
+        kindLabel: OPEN_KIND_RU.result,
+        title: 'Что будет результатом — не указано',
+        anchor: rid,
+      });
+    }
+    return list;
+  }
+
   /** Список «что ещё ждёт ответа» перед согласованием: счётчик, пункты, причина. */
-  function openItemsBlock() {
-    const n = approve.openItems.length;
+  function openItemsBlock(items) {
+    const n = items.length;
     const box = h('div', {
       class: 'task-spec__open',
       'data-open-items': String(n),
@@ -307,7 +335,7 @@ export function buildSpecPanel(opts = {}) {
     if (n) {
       box.appendChild(h('p', { class: 'task-spec__open-hint small muted' },
         'Ответьте на эти пункты или попросите поправить ТЗ — тогда согласование откроется.'));
-      box.appendChild(h('ol', { class: 'task-spec__open-list' }, approve.openItems.map((it) => h('li', {
+      box.appendChild(h('ol', { class: 'task-spec__open-list' }, items.map((it) => h('li', {
         class: 'task-spec__open-item', 'data-open-id': it.id,
       }, h('button', {
         type: 'button', class: 'task-spec__open-link', 'data-action': 'open-item',
@@ -355,8 +383,53 @@ export function buildSpecPanel(opts = {}) {
       }, 'выполнено ' + done + ' из ' + m.items.length));
     }
     box.appendChild(cap);
-    box.appendChild(h('ol', { class: 'task-spec__item-list' }, m.items.map((it, i) => itemRow(it, i))));
+    const rows = [];
+    if (m.result.present || m.resultMissing) rows.push(resultRow(m));
+    rows.push(...m.items.map((it, i) => itemRow(it, i)));
+    box.appendChild(h('ol', { class: 'task-spec__item-list' }, rows));
     return box;
+  }
+
+  /**
+   * Отдельная строка «Что будет результатом» (Д85): тип + что + файл. Живёт в
+   * списке пунктов, поэтому «Перед согласованием» ведёт к ней якорем, а правка
+   * идёт тем же полем и той же кнопкой «Согласовать».
+   */
+  function resultRow(m) {
+    const r = m.result;
+    const missing = !r.present;
+    const row = h('li', {
+      class: 'task-spec__item task-spec__item--result' + (missing ? ' is-missing' : ''),
+      'data-spec-item': r.id || 'result', 'data-result-row': '1', 'data-result-missing': missing ? '1' : '0',
+    });
+    const head = h('div', { class: 'task-spec__item-head' },
+      h('span', { class: 'task-spec__result-label' }, 'Что будет результатом'),
+      h('div', { class: 'task-spec__item-text' },
+        h('span', { class: 'task-spec__result-kind' }, missing ? 'не указано' : r.kindLabel),
+        !missing && r.what ? h('span', { class: 'task-spec__result-what' }, ' — ' + r.what) : null),
+      missing
+        ? h('span', { class: 'chip chip--warn task-spec__item-status', 'data-result-status': 'missing' },
+          'не указано')
+        : (r.statusLabel
+          ? h('span', {
+            class: 'chip chip--' + r.statusTone + ' task-spec__item-status',
+            'data-result-status': r.status,
+            title: 'Состояние строки результата: ' + r.statusLabel,
+          }, r.statusLabel)
+          : null));
+    row.appendChild(head);
+
+    const meta = h('div', { class: 'task-spec__item-meta small' });
+    if (!missing && r.path) {
+      meta.appendChild(h('span', { class: 'task-spec__where', title: r.path },
+        'файл результата: ' + r.path));
+    }
+    if (missing) {
+      meta.appendChild(h('span', { class: 'task-spec__result-hint', 'data-result-hint': '1' },
+        'Не указано, что будет результатом — отчёт спросит вас'));
+    }
+    if (meta.childNodes.length) row.appendChild(meta);
+    return row;
   }
 
   function itemRow(it, i) {

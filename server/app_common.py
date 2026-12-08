@@ -95,7 +95,12 @@ ACTION_ALLOWED = ("dispatch", "comment", "answer", "unblock", "reassign", "rewor
                   # W33-R (K5): интерактивный отчёт задачи — построить из данных
                   # задачи (`report_build`) и превратить Markdown-файл в отчёт
                   # (`report_import {path}`); модели не вызываются.
+                  # W35-B (Д85): отчёт по РЕЗУЛЬТАТУ — `report_build` строит по
+                  # строке ТЗ/ключевому файлу/своду, `report_set_source {kind,path}`
+                  # — «это не тот результат», `report_ask_answer {text}` — человек
+                  # сам сказал, что считать результатом (server/result_source.py).
                   "package_build", "package_handover", "report_build", "report_import",
+                  "report_set_source", "report_ask_answer",
                   # W33-S1 (Д66/Д67): ТЗ задачи — замечание к версии, согласование
                   # (то же, что plan_approve), открыть заново (server/task_spec.py).
                   # W33-C2 (Д68): обсуждение ВНУТРИ свода — «Отправить» = доработка

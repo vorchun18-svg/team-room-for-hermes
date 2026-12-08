@@ -40,7 +40,14 @@ import json
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+
+
+try:  # Д86: локальные адреса — без системного прокси (build_opener(ProxyHandler({})))
+    from local_http import urlopen
+except ImportError:  # импорт как tools.<имя>
+    from tools.local_http import urlopen
 
 #: Статусы карточки, в которых ждать блокировку некому (как в ``server/approvals.py``).
 CLOSED_CARDS = ("done", "archived", "failed", "cancelled")
@@ -381,7 +388,7 @@ def _generic_any(detail: dict) -> bool:
 def _get(base: str, path: str, timeout: float = 20.0) -> dict:
     url = base.rstrip("/") + path
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:   # noqa: S310 - локальный сервер
+    with urlopen(request, timeout=timeout) as response:   # noqa: S310 - локальный сервер
         payload = json.loads(response.read().decode("utf-8", "replace") or "{}")
     return payload if isinstance(payload, dict) else {}
 
@@ -398,7 +405,7 @@ def _post(base: str, path: str, body: dict, timeout: float = 20.0) -> tuple:
                                      headers={"Content-Type": "application/json",
                                               "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - локальный сервер
+        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - локальный сервер
             raw = response.read().decode("utf-8", "replace") or "{}"
             payload = json.loads(raw)
             return response.status, payload if isinstance(payload, dict) else {}
@@ -683,6 +690,245 @@ def walk_today(base: str, timeout: float = 20.0) -> dict:
     return report
 
 
+# ------------------------------------------------ оглавление отчёта (Д84)
+
+#: Сколько ждём отрисовку интерактивного отчёта в браузере, мс.
+TOC_WAIT_MS = 20000
+
+
+def _toc_headings(blocks, depth: int = 0) -> int:
+    """Сколько заголовков попадёт в содержание отчёта (как renderReport)."""
+    count = 0
+    if not isinstance(blocks, list) or depth > 3:
+        return 0
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "heading" and (int(block.get("level") or 2) <= 2):
+            count += 1
+        elif block.get("type") == "columns" and isinstance(block.get("cols"), list):
+            for col in block["cols"]:
+                count += _toc_headings(col, depth + 1)
+    return count
+
+
+def report_pages(base: str, room: str = "", limit: int = 1, timeout: float = 20.0) -> list:
+    """Найти задачи с готовым отчётом, у которого в содержании ≥ 2 пункта.
+
+    Только чтение: ``GET /api/rooms`` → ``GET /api/rooms/<комната>/requests`` →
+    ``GET /api/requests/<id>/report``. Возвращает список
+    ``[{room, request_id, title}]``.
+    """
+    out = []
+    rooms = _get(base, "/api/rooms", timeout).get("rooms") or []
+    rooms = [r for r in rooms if isinstance(r, dict) and r.get("id")]
+    if room:
+        rooms = [r for r in rooms if str(r.get("id")) == room]
+    for row in rooms:
+        room_id = str(row["id"])
+        try:
+            items = _get(base, "/api/rooms/%s/requests?limit=100"
+                         % urllib.parse.quote(room_id, safe=""), timeout).get("items") or []
+        except (urllib.error.URLError, OSError, ValueError):
+            continue                      # комната не прочиталась — идём дальше
+        for summary in items:
+            if not isinstance(summary, dict) or not summary.get("id"):
+                continue
+            rid = str(summary["id"])
+            try:
+                state = _get(base, "/api/requests/%s/report"
+                             % urllib.parse.quote(rid, safe=""), timeout)
+            except (urllib.error.URLError, OSError, ValueError):
+                continue
+            if str(state.get("state") or "") != "ready":
+                continue
+            spec = (state.get("report") or {}).get("spec") or {}
+            if _toc_headings(spec.get("blocks")) < 2:
+                continue                  # содержания нет — нажимать нечего
+            out.append({"room": room_id, "request_id": rid,
+                        "title": str(summary.get("title") or "")[:120]})
+            if len(out) >= max(1, int(limit)):
+                return out
+    return out
+
+
+_WAIT_TOC_JS = """
+new Promise(resolve => {
+  const started = Date.now();
+  const tick = () => {
+    const n = document.querySelectorAll('.report__toc-item a').length;
+    if (n) return resolve(n);
+    if (Date.now() - started > %d) return resolve(0);
+    setTimeout(tick, 100);
+  };
+  tick();
+})
+""" % TOC_WAIT_MS
+
+_CLICK_TOC_JS = """
+(() => {
+  const links = Array.from(document.querySelectorAll('.report__toc-item a'));
+  const a = links[%d];
+  if (!a) return {error: 'нет такого пункта содержания'};
+  const href = String(a.getAttribute('href') || '');
+  const title = String(a.textContent || '').trim();
+  const before = String(location.hash || '');
+  a.click();
+  return {before: before, href: href, title: title, after: String(location.hash || '')};
+})()
+"""
+
+#: Снимок экрана после клика: адрес, отчёт на месте, секция у шапки, фокус.
+_INSPECT_TOC_JS = """
+(() => {
+  const target = document.getElementById(__ID__);
+  const text = String(document.body ? document.body.innerText : '');
+  return {
+    hash: String(location.hash || ''),
+    report: !!document.querySelector('.report'),
+    notfound: text.indexOf('\u0422\u0430\u043a\u043e\u0439 \u0441\u0442\u0440\u0430\u043d\u0438\u0446\u044b \u043d\u0435\u0442') >= 0,
+    targetTop: target ? Math.round(target.getBoundingClientRect().top) : null,
+    active: (document.activeElement && document.activeElement.id)
+      ? String(document.activeElement.id) : ''
+  };
+})()
+"""
+
+
+def _eval_js(browser, expression: str, await_promise: bool = False,
+             timeout: float = 20.0, tries: int = 3):
+    """eval_js в странице с повторами: контекст гибнет при навигации/перерисовке."""
+    last = None
+    for _ in range(max(1, int(tries))):
+        try:
+            return browser.cdp.eval_js(expression, await_promise=await_promise, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            time.sleep(0.4)
+    raise last
+
+
+def check_report_anchors(base: str, room: str = "", limit: int = 1, clicks: int = 0,
+                         width: int = 1440, height: int = 900, timeout: float = 30.0,
+                         chrome: str = "") -> dict:
+    """Открыть задачу с отчётом и нажать КАЖДЫЙ пункт содержания в Chromium.
+
+    Дефект Д84: пункт содержания был обычной ссылкой ``href="#rb-sec-N"``;
+    клик подменял хэш-адрес приложения (``#/room/…/request/…``), и роутер
+    показывал «Такой страницы нет». Проверка считается проваленной, если
+    после клика изменился адрес, отчёт исчез или появился этот экран.
+
+    ``clicks`` — сколько нажатий сделать (0 — по одному разу каждый пункт;
+    для приёмки «20 кликов подряд» передайте 20).
+    """
+    started = time.time()
+    report = {"base": base, "pages": [], "checked": 0, "clicks": 0,
+              "problems": [], "errors": [], "at": int(started), "ms": 0}
+    try:
+        pages = report_pages(base, room=room, limit=limit, timeout=timeout)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        report["errors"].append({"why": "не прочитал сервер: %s" % str(exc)[:180]})
+        report["ms"] = int((time.time() - started) * 1000)
+        return report
+    if not pages:
+        report["errors"].append({"why": "нет задачи с готовым отчётом и содержанием ≥ 2 пунктов"})
+        report["ms"] = int((time.time() - started) * 1000)
+        return report
+
+    try:
+        from tools.cdp import Chrome        # запуск как tools.<имя>
+    except ImportError:
+        from cdp import Chrome              # запуск как «python tools/…»
+
+    try:
+        with Chrome.launch(width=width, height=height, chrome=chrome or None) as browser:
+            for page in pages:
+                rid, room_id = page["request_id"], page["room"]
+                entry = {"room": room_id, "request_id": rid, "title": page.get("title") or "",
+                         "items": 0, "clicks": 0, "problems": 0}
+                url = "%s/#/room/%s/request/%s" % (
+                    base.rstrip("/"), urllib.parse.quote(room_id, safe=""),
+                    urllib.parse.quote(rid, safe=""))
+                try:
+                    browser.navigate(url, timeout=timeout)
+                    time.sleep(0.8)       # страница успевает сменить контекст
+                    items = int(_eval_js(browser, _WAIT_TOC_JS, await_promise=True,
+                                         timeout=TOC_WAIT_MS / 1000 + 5) or 0)
+                except Exception as exc:  # noqa: BLE001 — браузер/страница могли не подняться
+                    entry["error"] = str(exc)[:200]
+                    report["errors"].append({"request": rid, "why": str(exc)[:200]})
+                    report["pages"].append(entry)
+                    continue
+                entry["items"] = items
+                report["checked"] += 1
+                if not items:
+                    entry["error"] = "в отчёте нет пунктов содержания"
+                    report["errors"].append({"request": rid,
+                                             "why": "в отчёте нет пунктов содержания"})
+                    report["pages"].append(entry)
+                    continue
+                total = max(items, int(clicks)) if clicks else items
+                for n in range(total):
+                    idx = n % items
+                    try:
+                        clicked = _eval_js(browser, _CLICK_TOC_JS % idx) or {}
+                    except Exception as exc:  # noqa: BLE001
+                        report["errors"].append({"request": rid,
+                                                 "why": "клик не выполнился: %s" % str(exc)[:160]})
+                        break
+                    href = str(clicked.get("href") or "")
+                    target_id = href[1:] if href.startswith("#") else ""
+                    seen = {}
+                    last_top = object()
+                    deadline = time.time() + 3.0
+                    while time.time() < deadline:
+                        time.sleep(0.2)
+                        try:
+                            seen = _eval_js(
+                                browser,
+                                _INSPECT_TOC_JS.replace("__ID__", json.dumps(target_id))) or {}
+                        except Exception as exc:  # noqa: BLE001
+                            seen = {"error": str(exc)[:160]}
+                            break
+                        top = seen.get("targetTop")
+                        if top is not None and -8 <= int(top) <= int(height * 0.8):
+                            break              # секция уже у шапки — плавная прокрутка дошла
+                        if top == last_top:
+                            break              # встало: страница кончилась, ближе не поднять
+                        last_top = top
+                    entry["clicks"] += 1
+                    report["clicks"] += 1
+                    why = []
+                    before = str(clicked.get("before") or "")
+                    after = str(clicked.get("after") or "")
+                    if before != after or str(seen.get("hash") or "") != before:
+                        why.append("клик по «%s» сменил адрес: %s → %s"
+                                   % (clicked.get("title") or target_id, before, after))
+                    if seen.get("notfound"):
+                        why.append("показан экран «Такой страницы нет»")
+                    if not seen.get("report"):
+                        why.append("отчёт исчез с экрана")
+                    top = seen.get("targetTop")
+                    if top is None:
+                        why.append("целевая секция #%s не найдена" % target_id)
+                    elif not (-8 <= int(top) <= int(height * 0.8)):
+                        why.append("секция не прокручена к шапке (top=%s)" % top)
+                    if target_id and str(seen.get("active") or "") != target_id:
+                        why.append("фокус не на секции (активен «%s»)" % seen.get("active"))
+                    if why:
+                        entry["problems"] += 1
+                        report["problems"].append({
+                            "room": room_id, "request_id": rid, "kind": "report-toc",
+                            "id": target_id, "why": "; ".join(why),
+                            "text": clicked.get("title") or "",
+                        })
+                report["pages"].append(entry)
+    except (urllib.error.URLError, OSError, RuntimeError, ValueError) as exc:
+        report["errors"].append({"why": "браузер не запустился: %s" % str(exc)[:200]})
+    report["ms"] = int((time.time() - started) * 1000)
+    return report
+
+
 # ---------------------------------------------------------------- самопроверка
 
 _GOOD = {"id": "ap_1", "state": "pending", "mode": "grant", "grantable": True,
@@ -856,6 +1102,12 @@ def main(argv=None) -> int:
                         help="нажать кнопки ждущих пунктов и проверить смену состояния")
     parser.add_argument("--max-press", type=int, default=MAX_PRESS,
                         help="сколько нажатий за обход (по умолчанию %d)" % MAX_PRESS)
+    # Д84 (волна 35): пункты содержания отчёта не должны уводить с задачи.
+    parser.add_argument("--report-anchors", action="store_true",
+                        help="открыть задачу с отчётом в Chromium и нажать каждый пункт содержания")
+    parser.add_argument("--clicks", type=int, default=0,
+                        help="сколько кликов по содержанию сделать (0 — по одному разу каждый пункт)")
+    parser.add_argument("--chrome", default="", help="путь к chrome.exe (иначе автопоиск)")
     args = parser.parse_args(argv)
 
     if args.selftest:
@@ -887,6 +1139,28 @@ def main(argv=None) -> int:
         parser.print_help()
         print("\nНужен --base http://127.0.0.1:ПОРТ (или --items ФАЙЛ, или --selftest).")
         return 2
+    if args.report_anchors:
+        # --limit в общем обходе по умолчанию 120; для отчётов по умолчанию одна
+        # задача (иначе браузер нажимал бы содержание десятков задач подряд).
+        anchors_limit = args.limit if args.limit < MAX_REQUESTS else 1
+        report = check_report_anchors(args.base, room=args.room, limit=max(1, anchors_limit),
+                                      clicks=args.clicks, chrome=args.chrome)
+        print("Содержание отчёта: задач %d · пунктов нажато %d · проблем: %d · %d мс"
+              % (report.get("checked") or 0, report.get("clicks") or 0,
+                 len(report.get("problems") or []), report.get("ms") or 0))
+        if report.get("errors"):
+            for item in report["errors"][:5]:
+                print("  ? %s — %s" % (item.get("request") or "сервер", item.get("why")))
+        for item in report.get("problems") or []:
+            print("  ТУПИК [%s] %s #%s — %s" % (item.get("request_id") or "-",
+                                                item.get("text") or "-",
+                                                item.get("id") or "-", item.get("why")))
+        if not report.get("problems") and not report.get("errors"):
+            print("Адрес и экран не меняются: каждый пункт содержания прокручивает к секции.")
+        if args.json:
+            with open(args.json, "w", encoding="utf-8") as fh:
+                json.dump(report, fh, ensure_ascii=False, indent=2)
+        return 0 if (not report.get("problems") and not report.get("errors")) else 1
     if args.press:
         try:
             report = walk_press(args.base, room=args.room, limit=args.limit,

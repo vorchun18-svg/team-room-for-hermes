@@ -20,6 +20,8 @@
  * для всего, чего нет в контракте, и ни одного «можно нажать».
  */
 
+import { RESULT_KIND_RU } from './report-result.js';
+
 /* ─────────────────────────────────────────────────────────── слова и статусы */
 
 /** Состояния плана словами для человека (контракт B1). */
@@ -314,6 +316,18 @@ export const VERDICT_RU = {
   partial: { label: 'частично', tone: 'warn' },
 };
 
+/**
+ * W35-C (Д85): строка «Что будет результатом» в ТЗ. Вид результата — тот же
+ * словарь, что у экрана отчёта (`report-result.js`), чтобы «документ» нигде не
+ * назывался иначе. Статус строки согласуется как обычный пункт ТЗ.
+ */
+export const RESULT_STATUS_RU = {
+  ...SPEC_ITEM_STATE_RU,
+  proposed: { label: 'предложено', tone: 'muted' },
+  agreed: { label: 'согласовано', tone: 'ok' },
+  done: { label: 'выполнено', tone: 'ok' },
+};
+
 /** Состояние итоговой сверки с ТЗ (K1). */
 export const FINAL_CHECK_RU = {
   none: { label: 'сверки ещё не было', tone: 'muted' },
@@ -342,6 +356,45 @@ export function verdictMeta(verdict) {
     : { verdict: key, label: 'вердикта нет', tone: 'muted' };
 }
 
+/** Статус строки результата — как у обычного пункта ТЗ. */
+export function resultStatusMeta(status) {
+  const key = String(status || '');
+  if (!key) return { status: '', label: '', tone: 'muted' };
+  return Object.prototype.hasOwnProperty.call(RESULT_STATUS_RU, key)
+    ? Object.assign({ status: key }, RESULT_STATUS_RU[key])
+    : { status: key, label: 'состояние неизвестно', tone: 'muted' };
+}
+
+/**
+ * Строка «Что будет результатом» (Д85): тип, что именно и файл результата.
+ * `present: false` — строки нет; `result_missing` тогда говорит, что её
+ * отсутствие осознано сервером (старые задачи поля не присылают вовсе).
+ */
+export function resultModel(raw) {
+  const r = raw && typeof raw === 'object' ? raw : null;
+  if (!r) {
+    return {
+      present: false, id: 'result', kind: '', kindLabel: '', what: '', path: '',
+      status: '', statusLabel: '', statusTone: 'muted',
+    };
+  }
+  const kind = txt(r.kind, 24);
+  const what = txt(r.what, 600);
+  const path = txt(r.path, 400);
+  const st = resultStatusMeta(r.status);
+  return {
+    present: Boolean(what || path || kind),
+    id: txt(r.id, 40) || 'result',
+    kind,
+    kindLabel: RESULT_KIND_RU[kind] || 'результат',
+    what,
+    path,
+    status: st.status,
+    statusLabel: st.label,
+    statusTone: st.tone,
+  };
+}
+
 /**
  * ТЗ и план из детали задачи — в одном виде для вида и тестов (K1).
  *
@@ -367,6 +420,7 @@ export function specModel(spec) {
       simple: true, items: [], finalCheck: finalCheckModel(null), history: [], approvedAt: 0,
       total: 0, passed: 0, canApprove: false, isApproved: false, canReopen: false,
       detailed: false, outOfSync: false, outOfSyncReason: '', leadDeclaredVersion: 0,
+      result: resultModel(null), resultMissing: false,
     };
   }
 
@@ -409,7 +463,10 @@ export function specModel(spec) {
 
   const total = num(p.total) || num(fc.total) || items.length;
   const passed = p.passed === undefined || p.passed === null ? fc.passed : num(p.passed);
-  const detailed = items.length > 0 || results.length > 0 || !!txt(p.goal, 4000) || !!txt(p.title, 400);
+  const result = resultModel(p.result);
+  const resultMissing = p.result_missing === true;
+  const detailed = items.length > 0 || results.length > 0 || !!txt(p.goal, 4000)
+    || !!txt(p.title, 400) || result.present || resultMissing;
   // W34-C1 (Д77 б): руководитель объявил новую версию ТЗ, а блока `tz` не прислал —
   // приложение осталось на прежней. Человек должен видеть расхождение, а не тишину.
   const outOfSync = p.out_of_sync === true;
@@ -442,6 +499,8 @@ export function specModel(spec) {
     isApproved: known && state === 'approved',
     canReopen: known && state === 'approved',
     detailed,
+    result,
+    resultMissing,
   };
 }
 
@@ -496,6 +555,10 @@ export function specSummaryChips(spec) {
   const m = specModel(spec);
   if (!m.present || !m.known) return [];
   const chips = [{ text: m.stateLabel, tone: m.stateTone }];
+  // Д85: без строки результата отчёт спросит человека — видно уже в заголовке.
+  if (m.resultMissing && !m.result.present) {
+    chips.push({ text: 'результат не указан', tone: 'warn' });
+  }
   const fc = m.finalCheck;
   if (fc.known && m.total > 0) {
     chips.push({
@@ -511,6 +574,8 @@ export function specSummaryChips(spec) {
 export default {
   planModel, planSummaryChips, itemStatusMeta, itemKindLabel, packageModel,
   specModel, specSummaryChips, specItemStatusMeta, verdictMeta,
+  resultModel, resultStatusMeta,
   PLAN_STATE_RU, ITEM_STATUS_RU, ITEM_KIND_RU, RESPONSE_RU, OPEN_STATES,
   SPEC_STATE_RU, SPEC_ITEM_STATE_RU, VERDICT_RU, FINAL_CHECK_RU, SPEC_OPEN_STATES,
+  RESULT_STATUS_RU, RESULT_KIND_RU,
 };

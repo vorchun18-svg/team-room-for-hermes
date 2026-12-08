@@ -620,11 +620,14 @@ class WriteRoutes:
             # картину из УЖЕ готовых файлов и результатов. Отправка — механизм K3
             # (`svod_feedback.send_to_lead`), пока его нет — сообщение от человека.
             return self._picture_action(room, rec, rid, dict(body), action)
-        if action in ("report_build", "report_import"):
-            # W33-R (K5, Д60/Д70): интерактивный отчёт задачи — «Построить» из
-            # данных задачи и «Превратить файл в отчёт» (Markdown из разрешённой
-            # папки). Модели не вызываются, реестр отчётов не меняется —
-            # server/report_from_task.py, server/routes_report_task.py.
+        if action in ("report_build", "report_import", "report_set_source",
+                      "report_ask_answer"):
+            # W33-R (K5) + W35-B (Д85): интерактивный отчёт задачи — построить по
+            # РЕЗУЛЬТАТУ (строка ТЗ, ключевой файл, свод), выбрать другой источник
+            # («это не тот результат»), ответить «что считать результатом», либо
+            # превратить Markdown в отчёт. Модели не вызываются, реестр не меняется —
+            # server/result_source.py, server/report_from_result.py,
+            # server/routes_report_task.py.
             return self._report_action(room, rec, rid, dict(body), action)
         if action in ("accept", "reopen_accepted"):
             # W30-D1 §3: «Принять» (только из «Готово (по мнению системы)») и

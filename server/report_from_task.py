@@ -370,7 +370,12 @@ def build(detail: dict) -> dict:
 
 
 def tabs_from_blocks(blocks: list, fallback: str = "Обзор") -> list:
-    """Вкладки по заголовкам второго уровня: ``[{id, title, blocks}]``."""
+    """Вкладки по заголовкам второго уровня: ``[{id, title, blocks}]``.
+
+    W35-B: если у заголовка есть ``source_ref`` (ссылка на место в тексте
+    результата), вкладка получает её же — «каждая вкладка ссылается на источник».
+    Старые блоки поля не несут, поэтому прежнее поведение не меняется.
+    """
     tabs: list = []
     current = {"id": "t1", "title": _text(fallback, 80) or "Обзор", "blocks": []}
     for block in _as_list(blocks):
@@ -384,6 +389,8 @@ def tabs_from_blocks(blocks: list, fallback: str = "Обзор") -> list:
                            "blocks": []}
             else:
                 current["title"] = title or current["title"]
+            if isinstance(block.get("source_ref"), dict):
+                current["source_ref"] = dict(block["source_ref"])
             continue
         if len(current["blocks"]) < MAX_BLOCKS_PER_TAB:
             current["blocks"].append(block)
@@ -391,6 +398,14 @@ def tabs_from_blocks(blocks: list, fallback: str = "Обзор") -> list:
         tabs.append(current)
     if len(tabs) > MAX_TABS:
         tabs = tabs[:MAX_TABS]
+    for tab in tabs:
+        # W35-B: у каждой вкладки есть ссылка на текст результата — берём у
+        # заголовка, а если его нет (первая вкладка «Обзор») — у первого блока.
+        if not isinstance(tab.get("source_ref"), dict):
+            for block in tab.get("blocks") or []:
+                if isinstance(block, dict) and isinstance(block.get("source_ref"), dict):
+                    tab["source_ref"] = dict(block["source_ref"])
+                    break
     return tabs
 
 
@@ -399,14 +414,19 @@ def report_object(spec: dict, rid: str, source: str = "built") -> dict:
 
     ``tabs`` — контракт (по ним строится оглавление и проверяются тесты),
     ``spec`` — то же для общего рендерера отчётов (reportkit), без второй сборки.
+    W35-B: ``built_from`` (по какому результату построен) поднимается в объект
+    отчёта, если он есть в спецификации.
     """
     spec = spec if isinstance(spec, dict) else {}
     tabs = tabs_from_blocks(spec.get("blocks"))
-    return {"id": _text(rid, 60), "title": _text(spec.get("title"), 200) or "Отчёт",
-            "subtitle": _text(spec.get("subtitle"), 200),
-            "summary": _text(spec.get("summary"), 1500),
-            "tabs": tabs, "spec": spec, "source": source,
-            "version": int(spec.get("version") or 1)}
+    out = {"id": _text(rid, 60), "title": _text(spec.get("title"), 200) or "Отчёт",
+           "subtitle": _text(spec.get("subtitle"), 200),
+           "summary": _text(spec.get("summary"), 1500),
+           "tabs": tabs, "spec": spec, "source": source,
+           "version": int(spec.get("version") or 1)}
+    if isinstance(spec.get("built_from"), dict):
+        out["built_from"] = dict(spec["built_from"])
+    return out
 
 
 # --- Markdown → вкладки -----------------------------------------------------

@@ -241,6 +241,7 @@ test('все textarea в web/js: общий helper или явное исклю�
     'views/composer.js',              // equipField
     'views/request-reply.js',         // equipField
     'views/request-thread.js',        // equipField (W34-G2: поле «Диалог по задаче»)
+    'views/report-embed.js',          // equipField (W35-C: поле «что считать результатом»)
   ]);
   // Поля, которые получают .mic-field/микрофон автоподстановкой D1 при появлении.
   const AUTO = new Set([

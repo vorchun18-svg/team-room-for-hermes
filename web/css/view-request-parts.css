@@ -358,7 +358,23 @@
   border-radius: var(--radius-md); background: var(--card);
 }
 .rp-embed__body.is-expanded .rp-embed__frame { height: min(72vh, 900px); }
-.rp-embed__report { min-width: 0; }
+.rp-embed__report { min-width: 0; container-type: inline-size; }
+/* W35-C: отчёт живёт в карточке уже 1100 px, а media-запрос report.css смотрит
+   на окно. Без этого при широком окне оглавление «съедало» колонку и текст
+   сжимался до 216 px. Узкий контейнер — одна колонка, широкий — с оглавлением. */
+.rp-embed__report .report__layout { grid-template-columns: minmax(0, 1fr); }
+.rp-embed__report .report__toc { display: none; }
+/* W35-fix2: «Содержание» видно, пока оглавление скрыто; на широкой карточке
+   (≥760 px) места хватает широкому оглавлению — свёрнутый блок убираем.
+   Селектор с .rp-embed__report сильнее media-запроса report.css (1100 px),
+   поэтому поведение зависит от ширины КАРТОЧКИ, а не окна. */
+.rp-embed__report .report__toc-compact { display: block; }
+@container (min-width: 760px) {
+  .rp-embed__report .report__layout { grid-template-columns: 216px minmax(0, 1fr); }
+  .rp-embed__report .report__toc { display: block; }
+  .rp-embed__report .report__toc-compact { display: none; }
+}
+
 .rp-embed__report .report { padding: 0; }
 /* Заголовок и подзаголовок отчёта уже стоят в шапке карточки — не дублируем. */
 .rp-embed__report .report__head { display: block; }
@@ -372,6 +388,108 @@
 .rp-embed__more { position: relative; z-index: 3; display: flex; justify-content: center; margin-top: calc(-1 * var(--space-8)); pointer-events: none; }
 .rp-embed__more[hidden] { display: none; }
 .rp-embed__more .btn { pointer-events: auto; box-shadow: var(--shadow-sm); background: var(--popover); }
+
+/* ── W35-C (Д85): источник отчёта, кандидаты, вопрос о результате ────────── */
+
+.rp-embed__pick-slot:empty { display: none; }
+
+/* Плашка «Построен по: …» — вверху отчёта, путь файла мелко под источником. */
+.rp-src {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3); padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border, #e4e4e7);
+  border-left: 3px solid var(--chart-1, var(--accent-strong, #0053fd));
+  border-radius: var(--radius-sm, 8px);
+  background: var(--muted, #f4f4f5);
+  min-width: 0;
+}
+.rp-src__main { min-width: 0; flex: 1 1 220px; }
+.rp-src__line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; min-width: 0; }
+.rp-src__cap { flex: none; }
+.rp-src__label { color: var(--foreground, #18181b); overflow-wrap: anywhere; }
+.rp-src__path {
+  margin-top: 2px; overflow-wrap: anywhere; word-break: break-word;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: var(--text-2xs, 11px); line-height: 1.4;
+}
+/* W35-fix2: мелкая честная пометка, если в файле остались черновые заметки. */
+.rp-src__draft { margin-top: 3px; color: var(--warning-text, #b45309); overflow-wrap: anywhere; }
+.rp-src__btn { flex: none; }
+
+/* Панель «Это не тот результат» / вопрос «что считать результатом». */
+.rp-pick {
+  margin-bottom: var(--space-3); padding: var(--space-3);
+  border: 1px solid var(--border, #e4e4e7);
+  border-radius: var(--radius-md, 10px);
+  background: var(--card, #fff);
+  min-width: 0;
+}
+.rp-pick__cap-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
+.rp-pick__title { font-size: var(--text-md, 15px); overflow-wrap: anywhere; }
+.rp-pick__close { flex: none; min-width: 44px; min-height: 44px; }
+.rp-pick__why { margin: var(--space-1) 0 0; color: var(--foreground, #18181b); overflow-wrap: anywhere; }
+.rp-pick__hint { margin: var(--space-1) 0 var(--space-2); }
+.rp-pick__list {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--space-2); margin-bottom: var(--space-3); min-width: 0;
+}
+.rp-pick__item {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  min-height: 44px; width: 100%; min-width: 0;
+  padding: 10px 12px; text-align: left;
+  font: inherit; color: inherit; cursor: pointer;
+  border: 1px solid var(--border, #e4e4e7);
+  border-radius: var(--radius-sm, 8px);
+  background: var(--card, #fff);
+}
+.rp-pick__item:hover { background: var(--muted, #f4f4f5); }
+.rp-pick__item:focus-visible { outline: 2px solid var(--chart-1, var(--accent-strong, #0053fd)); outline-offset: 1px; }
+.rp-pick__item[aria-checked="true"] {
+  border-color: var(--chart-1, var(--accent-strong, #0053fd));
+  box-shadow: inset 0 0 0 1px var(--chart-1, var(--accent-strong, #0053fd));
+}
+.rp-pick__mark {
+  flex: none; position: relative; width: 18px; height: 18px; border-radius: 50%;
+  border: 2px solid var(--border-strong, var(--border, #d4d4d8)); background: var(--card, #fff);
+}
+.rp-pick__item[aria-checked="true"] .rp-pick__mark {
+  border-color: var(--chart-1, var(--accent-strong, #0053fd));
+}
+.rp-pick__item[aria-checked="true"] .rp-pick__mark::after {
+  content: ""; position: absolute; inset: 3px; border-radius: 50%;
+  background: var(--chart-1, var(--accent-strong, #0053fd));
+}
+.rp-pick__name { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
+.rp-pick__path {
+  flex-basis: 100%; padding-left: 26px; overflow-wrap: anywhere;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: var(--text-2xs, 11px);
+}
+.rp-pick__field { margin-bottom: var(--space-2); min-width: 0; }
+.rp-pick__input { width: 100%; min-width: 0; resize: vertical; }
+.rp-pick__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.rp-pick__err { color: var(--danger, #dc2626); margin-top: var(--space-1); }
+.rp-pick__err.hidden { display: none; }
+
+/* Карточка-вопрос вместо отчёта (state=ask). */
+.rp-ask {
+  padding: var(--space-3); border: 1px solid var(--border, #e4e4e7);
+  border-left: 3px solid var(--info, #3b82f6);
+  border-radius: var(--radius-md, 10px);
+  background: var(--card, #fff);
+  min-width: 0;
+}
+.rp-ask__head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rp-ask__title { font-size: var(--text-md, 15px); overflow-wrap: anywhere; }
+.rp-ask__why, .rp-ask__explain { margin: var(--space-1) 0 0; overflow-wrap: anywhere; }
+
+/* Крупные цели нажатия отчёта — не меньше 44 px (планшет/сенсор). */
+.rp-src__btn, .rp-pick__apply, .rp-pick__send,
+.rp-ask .btn, .rp-embed__actions .btn, .rp-embed__process .btn { min-height: 44px; }
+.rp-src__btn, .rp-pick__apply, .rp-pick__send { padding: 10px 14px; }
+.rp-embed__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
 
 /* ── Узкие экраны: без горизонтального скролла ───────────────────────────── */
 @media (max-width: 900px) {
@@ -412,6 +530,17 @@
 @media (max-width: 560px) {
   .rp-embed__actions { width: 100%; }
   .rp-embed__actions .btn { flex: 1 1 auto; }
+  /* W35-C: на узком экране плашка и выбор источника — в столбик, без скролла. */
+  .rp-src { align-items: stretch; }
+  .rp-src__btn { width: 100%; justify-content: center; }
+  .rp-pick { padding: var(--space-2); }
+  .rp-pick__list { grid-template-columns: minmax(0, 1fr); }
+  .rp-pick__actions { flex-direction: column; }
+  .rp-pick__actions .btn { width: 100%; justify-content: center; }
+  .rp-pick__close { margin-left: auto; }
+  /* Вкладки отчёта на узком экране переносятся, а не скроллятся вбок. */
+  .rp-embed__report .rb-tabs__bar { flex-wrap: wrap; overflow-x: visible; }
+  .rp-embed__report .rb-tabs__tab { white-space: normal; text-align: left; }
   .rp-embed__frame { height: 260px; }
   .rp-pipeline__now { align-items: flex-start; }
   .rp-warning { flex-wrap: wrap; }

@@ -6,10 +6,14 @@
 проверить без боевых данных:
 
 * ``GET /api/requests/{id}/report`` — всегда 200 для существующей задачи:
-  ``{state: ready|none, can_build, kind_hint, why, explain, report}``;
-  готовый отчёт команды — ``ready`` с вкладками, иначе ``none`` и «Построить»;
+  ``{state: ready|ask|none, can_build, kind_hint, why, explain, source, question,
+  built_from, report}``; готовый отчёт команды — ``ready`` с вкладками,
+  источник есть — ``none`` и «Построить», результата нет — ``ask`` с вопросом
+  «Что считать результатом этой задачи?» (волна 35, Д85);
 * ``POST /api/requests/{id}/actions``:
-  ``report_build {}`` — отчёт из данных задачи (мок: заранее собранный, без модели),
+  ``report_build {}`` — отчёт по результату (мок: заранее собранный, без модели),
+  ``report_set_source {kind, path}`` — «это не тот результат»,
+  ``report_ask_answer {text}`` — человек сказал, что считать результатом,
   ``report_import {path}`` — Markdown-файл → вкладки (путь только показывается).
 
 Состояние — только в памяти мок-сервера, фикстуры не перезаписываются.
@@ -127,30 +131,56 @@ def _has_registry(rid: str) -> bool:
     return rid == "t_9f3c2a10"
 
 
+ASK_TEXT = "Что считать результатом этой задачи?"
+
+
+def ask_state(rid: str, candidates: list | None = None) -> dict:
+    """Ответ K5, когда результата нет: система СПРАШИВАЕТ человека (волна 35).
+
+    Отчёт по ходу работы не строится; клиент показывает вопрос и список
+    кандидатов (файлы задачи и свод) — решения/этапы/вопросы в него не входят.
+    """
+    return {"rid": rid, "state": "ask", "can_build": True, "kind_hint": "simple",
+            "why": "Результата пока нет: отчёт строится по результату.",
+            "explain": EXPLAIN, "report": None, "source": None,
+            "question": {"text": ASK_TEXT,
+                         "hint": "Напишите, что считать результатом, или выберите источник.",
+                         "candidates": list(candidates or [])},
+            "built_from": None, "at": int(time.time())}
+
+
 def report_state(server, rid: str) -> dict:
-    """Ответ K5 для существующей задачи: ready или none (никогда 404)."""
+    """Ответ K5 для существующей задачи: ready, none или ask (никогда 404)."""
     store = _store(server)
     if rid in store["imported"]:
         return {"rid": rid, "state": "ready", "can_build": True, "kind_hint": "complex",
                 "why": "Отчёт собран из файла Markdown.", "explain": EXPLAIN,
                 "report": store["imported"][rid], "source": "import",
-                "at": int(time.time())}
+                "question": None, "built_from": None, "at": int(time.time())}
     if rid in store["built"]:
         return {"rid": rid, "state": "ready", "can_build": True, "kind_hint": "complex",
-                "why": "Отчёт построен приложением из данных задачи.", "explain": EXPLAIN,
-                "report": store["built"][rid], "source": "built", "at": int(time.time())}
+                "why": "Отчёт построен по результату задачи.", "explain": EXPLAIN,
+                "report": store["built"][rid],
+                "source": {"kind": "spec", "label": "Строка ТЗ «Что будет результатом»",
+                           "path": None},
+                "question": None,
+                "built_from": (store["built"][rid] or {}).get("built_from"),
+                "at": int(time.time())}
     if _has_registry(rid):
         return {"rid": rid, "state": "ready", "can_build": False, "kind_hint": "complex",
                 "why": "У задачи есть отчёт команды — он и показан.", "explain": EXPLAIN,
-                "report": _registry(rid), "source": "registry", "at": int(time.time())}
+                "report": _registry(rid), "source": "registry", "question": None,
+                "built_from": None, "at": int(time.time())}
     complex_task = rid in COMPLEX_RIDS
     why = ("В задаче 4 блока, 7 пунктов ТЗ и 3 файла — по частям удобнее разбирать "
            "во вкладках отчёта." if complex_task else
            "В задаче пока 1 блок и 2 пункта ТЗ — для простой задачи отчёт не обязателен.")
     return {"rid": rid, "state": "none", "can_build": True,
             "kind_hint": "complex" if complex_task else "simple",
-            "why": why, "explain": EXPLAIN, "report": None, "source": None,
-            "at": int(time.time())}
+            "why": why, "explain": EXPLAIN, "report": None,
+            "source": {"kind": "spec", "label": "Строка ТЗ «Что будет результатом»",
+                       "path": None},
+            "question": None, "built_from": None, "at": int(time.time())}
 
 
 def _error(status: int, message: str, detail: dict | None = None):

@@ -13,8 +13,15 @@
 * Блок ``tz`` в JSON-комментарии руководителя::
 
       {"tz": {"title": "…", "goal": "…", "results": ["…"],
+              "result": {"kind": "document|answer|changes|action",
+                         "what": "что именно получит человек", "path": "C:/…"},
               "items": [{"id": "i1", "text": "…"}],
               "reason": "почему новая версия", "simple": false}}
+
+  ``result`` — строка «Что будет результатом» (W35-B, Д85): тип и что именно
+  (документ/файл, ответ/вывод, набор изменений, действие), необязательный путь к
+  файлу результата. Согласуется вместе с ТЗ: ``proposed`` до одобрения,
+  ``agreed`` после; человек может задать её сам (``set_result``).
 
 * Блок ``final_check`` в JSON-комментарии критика::
 
@@ -68,6 +75,14 @@ MAX_ATTACH = 20
 MAX_HISTORY = 40
 MAX_WHERE = 300
 MAX_NOTE = 600
+#: W35-B (Д85): строка «Что будет результатом» — тип и что именно.
+RESULT_KINDS = ("document", "answer", "changes", "action")
+RESULT_KIND_RU = {"document": "документ", "answer": "ответ", "changes": "изменения",
+                  "action": "действие"}
+RESULT_STATUSES = ("proposed", "agreed", "edited")
+MAX_RESULT_WHAT = 600
+MAX_RESULT_PATH = 600
+
 #: Окно «одно нажатие — одно сообщение руководителю» (как у плана).
 MSG_WINDOW_S = 60
 
@@ -281,6 +296,64 @@ def _norm_results(raw) -> list[str]:
     return out
 
 
+def _block_text(value, limit: int) -> str:
+    """Многострочный текст (строка «что будет результатом» может быть разметкой).
+
+    В отличие от ``_text`` сохраняет переводы строк: руководитель может написать
+    ответ или перечень прямо в строке результата, и отчёт разберёт его структуру.
+    """
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        value = str(value)
+    if not isinstance(value, str):
+        return ""
+    text = value.replace("\x00", " ").replace("\r\n", "\n").replace("\r", "\n")
+    out, blank = [], 0
+    for line in text.split("\n"):
+        line = line.rstrip()
+        if not line.strip():
+            blank += 1
+            if blank > 2:
+                continue
+        else:
+            blank = 0
+        out.append(line)
+    clean = "\n".join(out).strip()
+    if limit and len(clean) > limit:
+        clean = clean[: max(1, limit - 1)].rstrip() + "…"
+    return clean
+
+
+def _norm_result(raw, status: str = "", source: str = "lead") -> dict | None:
+    """Строка «Что будет результатом» → ``{kind, what, path, status, source, at}``.
+
+    Принимает объект ``{kind, what, path}`` или просто строку. Пустая (нет ни
+    ``what``, ни ``path``) — None: «руководитель не дал» — это не ошибка, а
+    честное отсутствие (``spec.result_missing``).
+    """
+    if isinstance(raw, str) and raw.strip():
+        raw = {"what": raw}
+    if not isinstance(raw, dict):
+        return None
+    what = _block_text(raw.get("what") or raw.get("text") or raw.get("title"), MAX_RESULT_WHAT)
+    path = _text(raw.get("path"), MAX_RESULT_PATH)
+    if not what and not path:
+        return None
+    kind = _text(raw.get("kind"), 20).lower()
+    if kind not in RESULT_KINDS:
+        kind = ""
+    state = _text(status or raw.get("status"), 20).lower()
+    if state not in RESULT_STATUSES:
+        state = "proposed"
+    try:
+        at = int(raw.get("at") or 0)
+    except (TypeError, ValueError):
+        at = 0
+    return {"kind": kind, "what": what, "path": path, "status": state,
+            "source": _text(raw.get("source"), 20).lower() or source, "at": at}
+
+
 def _norm_tz(block: dict) -> dict:
     """Блок `tz` → чистая форма; `simple: true` — цель одной строкой, без пунктов."""
     block = block if isinstance(block, dict) else {}
@@ -291,15 +364,27 @@ def _norm_tz(block: dict) -> dict:
     items = [] if simple else _norm_items(block.get("items"))
     reason = _text(block.get("reason"), MAX_TEXT)
     return {"title": title, "goal": goal, "results": results, "items": items,
+            "result": _norm_result(block.get("result")),
             "reason": reason, "simple": simple}
 
 
 def _signature(tz: dict) -> str:
+    """Отпечаток блока ТЗ. Старые версии без `result` дают ПРЕЖНИЙ отпечаток.
+
+    Иначе у всех существующих задач отпечаток изменился бы и версия ТЗ выросла
+    на пустом месте (ложное «ТЗ не согласовано» после обновления).
+    """
     payload = {"title": tz["title"], "goal": tz["goal"], "results": tz["results"],
                "items": [{"id": i["id"], "text": i["text"]} for i in tz["items"]],
                "simple": tz["simple"]}
-    return hashlib.sha1(json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    base = hashlib.sha1(json.dumps(payload, ensure_ascii=False, sort_keys=True)
                         .encode("utf-8")).hexdigest()[:12]
+    result = tz.get("result") or {}
+    if result:
+        tail = "|result:%s|%s|%s" % (result.get("kind") or "", result.get("what") or "",
+                                     result.get("path") or "")
+        base = hashlib.sha1((base + tail).encode("utf-8")).hexdigest()[:12]
+    return base
 
 
 # ---------------------------------------------------------------- форма сверки
@@ -354,11 +439,11 @@ def _check_state(items: list[dict], total: int) -> str:
 # ---------------------------------------------------------------- хранилище
 def _empty(rid: str) -> dict:
     return {"rid": str(rid), "version": 0, "title": "", "goal": "", "results": [],
-            "items": [], "simple": False, "source_sig": "", "source_comment": "",
-            "source_at": 0, "history": [], "approved_at": 0, "reopened_at": 0,
-            "final_check": {"items": [], "at": 0}, "final_check_queue": None,
-            "final_check_auto": None, "last_comment": None, "lead_waiting": None,
-            "last_lead_msg": None, "created_at": 0, "updated_at": 0}
+            "items": [], "simple": False, "result": None, "source_sig": "",
+            "source_comment": "", "source_at": 0, "history": [], "approved_at": 0,
+            "reopened_at": 0, "final_check": {"items": [], "at": 0},
+            "final_check_queue": None, "final_check_auto": None, "last_comment": None,
+            "lead_waiting": None, "last_lead_msg": None, "created_at": 0, "updated_at": 0}
 
 
 def _norm_store(data, rid: str) -> dict:
@@ -374,6 +459,8 @@ def _norm_store(data, rid: str) -> dict:
     store["goal"] = _text(store.get("goal"), MAX_GOAL)
     store["simple"] = bool(store.get("simple"))
     store["results"] = _norm_results(store.get("results"))
+    store["result"] = _norm_result(store.get("result"), source="lead") \
+        if isinstance(store.get("result"), dict) else None
     store["items"] = ([] if store["simple"]
                       else _norm_items([{"id": i.get("id"), "text": i.get("text")}
                                         for i in store.get("items") or []
@@ -445,6 +532,16 @@ def render_md(store: dict) -> str:
     results = store.get("results") or []
     if results:
         lines += ["## Результаты", ""] + ["- %s" % r for r in results] + [""]
+    result = store.get("result") or None
+    if result:
+        kind_ru = RESULT_KIND_RU.get(result.get("kind") or "", "результат")
+        lines += ["## Что будет результатом", "",
+                  "- Тип: %s." % kind_ru,
+                  "- Что именно: %s" % (result.get("what") or "—")]
+        if result.get("path"):
+            lines += ["- Файл: `%s`" % result["path"]]
+        lines += ["- Статус: %s." % ("согласовано" if result.get("status") == "agreed"
+                                     else "предложено"), ""]
     items = store.get("items") or []
     if items:
         lines += ["## Пункты-критерии готовности", ""]
@@ -508,6 +605,19 @@ def sync(cfg, room, rid: str, thread=None, meta=None) -> dict:
             store["title"], store["goal"] = tz["title"], tz["goal"]
             store["results"], store["items"] = tz["results"], tz["items"]
             store["simple"] = tz["simple"]
+            # W35-B (Д85): строка «Что будет результатом» — вместе с версией ТЗ.
+            # Решение человека (source=human) новой версией без строки не стираем:
+            # руководитель её просто не повторил, а человек уже сказал, что считать
+            # результатом.
+            result = tz.get("result")
+            if result:
+                result = dict(result)
+                result["status"] = "agreed" if int(store.get("approved_at") or 0) else "proposed"
+                result["source"] = "lead"
+                result["at"] = int(src.get("at") or _now())
+                store["result"] = result
+            elif str((store.get("result") or {}).get("source") or "") != "human":
+                store["result"] = None
             store["source_sig"] = signature
             store["source_comment"] = str(src.get("comment_id") or "")
             store["source_at"] = int(src.get("at") or 0)
@@ -571,6 +681,19 @@ def _final_view(store: dict) -> dict:
         state = "queued"
     return {"state": state, "at": int(check.get("at") or 0),
             "passed": passed, "total": total, "items": items}
+
+
+def _result_view(store: dict) -> dict | None:
+    """Строка «Что будет результатом» для API (K1): тип, что именно, путь, статус."""
+    result = store.get("result") if isinstance(store.get("result"), dict) else None
+    if not result:
+        return None
+    kind = str(result.get("kind") or "")
+    return {"kind": kind, "kind_ru": RESULT_KIND_RU.get(kind, ""),
+            "what": str(result.get("what") or ""), "path": str(result.get("path") or ""),
+            "status": str(result.get("status") or "proposed"),
+            "source": str(result.get("source") or "lead"),
+            "at": int(result.get("at") or 0)}
 
 
 def _declared_version(comments) -> int:
@@ -694,12 +817,18 @@ def view(cfg, room, rid: str, thread=None, meta=None) -> dict:
     declared = _declared_version(_comments(cfg, room, rid, thread))   # Д77 б
     version = int(store.get("version") or 0)
     out_of_sync = bool(declared and declared > version)
+    result = _result_view(store)
     return {"state": state,
             "version": int(store.get("version") or 0),
             "title": store.get("title") or "",
             "goal": store.get("goal") or "",
             "results": list(store.get("results") or []),
             "items": _items_view(store),
+            # W35-B (Д85): строка «Что будет результатом» и честный признак,
+            # что руководитель её не дал — клиент показывает подсказку, а отчёт
+            # по результату без неё не построится (спросит человека).
+            "result": result,
+            "result_missing": bool(not result and store.get("source_sig")),
             "text_md": render_md(store) if store.get("source_sig") else "",
             "history": list(store.get("history") or []),
             "approved_at": int(store.get("approved_at") or plan_approved or 0),
@@ -725,6 +854,9 @@ def summary(cfg, room, rid: str, thread=None, meta=None) -> dict:
             "passed": full["final_check"]["passed"], "total": full["final_check"]["total"],
             "open_items": full["open_items"], "can_approve": full["can_approve"],
             "block_reason": full["block_reason"],
+            # W35-B (Д85): строка «Что будет результатом» видна уже в детали задачи.
+            "result": full.get("result"),
+            "result_missing": bool(full.get("result_missing")),
             "lead_declared_version": full.get("lead_declared_version") or 0,
             "out_of_sync": bool(full.get("out_of_sync")),
             "out_of_sync_reason": full.get("out_of_sync_reason") or ""}
@@ -744,7 +876,8 @@ def attach(cfg, room, rid: str, detail: dict, thread=None) -> None:
 
 def _none_view() -> dict:
     return {"state": "none", "version": 0, "title": "", "goal": "", "results": [],
-            "items": [], "text_md": "", "history": [], "approved_at": 0,
+            "items": [], "result": None, "result_missing": False, "text_md": "",
+            "history": [], "approved_at": 0,
             "final_check": {"state": "none", "at": 0, "passed": 0, "total": 0, "items": []},
             "simple": False, "lead_waiting": None, "updated_at": 0}
 
@@ -847,6 +980,8 @@ def approve(cfg, room, rid: str, allow_disputed: bool = False) -> dict:
     already = bool(store.get("approved_at")) and not store.get("reopened_at")
     store["approved_at"] = _now()
     store["reopened_at"] = 0
+    if isinstance(store.get("result"), dict):
+        store["result"]["status"] = "agreed"      # W35-B: строка результата согласована
     if not already:
         store, warning, _dup = _tell_lead(
             cfg, room, rid, store, "spec-approve:%d" % store["approved_at"],
@@ -883,6 +1018,8 @@ def reopen(cfg, room, rid: str, text: str = "") -> dict:
     note = _text(text, MAX_TEXT)
     store["approved_at"] = 0
     store["reopened_at"] = _now()
+    if isinstance(store.get("result"), dict):
+        store["result"]["status"] = "proposed"    # W35-B: ТЗ открыто заново
     store, warning, _dup = _tell_lead(
         cfg, room, rid, store, "spec-reopen:%d" % store["reopened_at"],
         "[ТЗ открыто снова]%s" % ((" — " + note) if note else ""))
@@ -909,6 +1046,8 @@ def on_plan_approved(cfg, room_or_id, rid: str) -> None:
             return
         store["approved_at"] = _now()
         store["reopened_at"] = 0
+        if isinstance(store.get("result"), dict):
+            store["result"]["status"] = "agreed"   # W35-B: план согласован — ТЗ тоже
         save(cfg, store)
     except Exception:                            # noqa: BLE001 - план важнее связи с ТЗ
         pass
@@ -925,12 +1064,46 @@ def on_plan_reopened(cfg, room_or_id, rid: str) -> None:
             return
         store["approved_at"] = 0
         store["reopened_at"] = _now()
+        if isinstance(store.get("result"), dict):
+            store["result"]["status"] = "proposed"  # W35-B: план открыт — ТЗ тоже
         save(cfg, store)
     except Exception:                            # noqa: BLE001 - план важнее связи с ТЗ
         pass
 
 
+# ---------------------------------------------------------------- строка результата (W35-B)
+def set_result(cfg, room, rid: str, text: str, kind: str = "", path: str = "") -> dict:
+    """Человек сам сказал, что считать результатом (``report_ask_answer``).
+
+    Строка сохраняется в ТЗ как ``result`` со статусом ``agreed`` и источником
+    ``human``: это решение человека, а не предложение руководителя. ТЗ при этом
+    не переписывается (версия не растёт) — меняется только строка результата.
+    """
+    body = _block_text(text, MAX_RESULT_WHAT)
+    file_path = _text(path, MAX_RESULT_PATH)
+    if not body and not file_path:
+        raise SpecError("Напишите, что считать результатом (одна-две фразы)",
+                        "text_required", 400, {"field": "text"})
+    store = sync(cfg, room, rid)
+    if not store.get("rid"):
+        store = _empty(rid)
+    kind_low = _text(kind, 20).lower()
+    result = {"kind": kind_low if kind_low in RESULT_KINDS else "",
+              "what": body, "path": file_path, "status": "agreed",
+              "source": "human", "at": _now()}
+    store["result"] = result
+    store["history"] = (list(store.get("history") or []) + [{
+        "version": int(store.get("version") or 0), "at": _now(),
+        "reason": "результат задан человеком", "added": []}])[-MAX_HISTORY:]
+    saved = save(cfg, store)
+    if saved.get("version"):
+        _write_version(cfg, rid, saved)
+    return _result_view(saved) or {}
+
+
 __all__ = ["SpecError", "SPEC_STATES", "ITEM_STATUSES", "VERDICTS", "FINAL_STATES",
+           "RESULT_KINDS", "RESULT_KIND_RU", "RESULT_STATUSES",
            "MAX_ITEMS", "MAX_ITEM_TEXT", "spec_path", "version_path", "specs_dir",
            "load", "save", "sync", "get", "view", "summary", "attach", "render_md",
-           "comment", "approve", "reopen", "on_plan_approved", "on_plan_reopened"]
+           "comment", "approve", "reopen", "set_result", "on_plan_approved",
+           "on_plan_reopened"]

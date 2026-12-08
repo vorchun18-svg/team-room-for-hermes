@@ -105,7 +105,7 @@ test('P2-1: точка видима без класса tab__count (свой р�
 
 const READY = {
   state: 'ready',
-  can_build: false,
+  source: { kind: 'spec', label: 'Строка ТЗ', path: null },
   report: {
     kind: 'html',
     title: 'Отчёт «План запуска»',
@@ -115,7 +115,7 @@ const READY = {
   },
 };
 
-test('P2-2: у готового отчёта есть «Дополнить файлом», отчёт на месте', async () => {
+test('P2-2 (W35): у готового отчёта есть плашка «Построен по» и «Это не тот результат»', async () => {
   installFakeDom();
   try {
     const { renderReportEmbed } = await import('../web/js/views/report-embed.js');
@@ -132,58 +132,65 @@ test('P2-2: у готового отчёта есть «Дополнить фа�
     assert.match(text, /Отчёт «План запуска»/, 'готовый отчёт показан');
     const frame = elements(el).find((n) => String(n.tagName).toLowerCase() === 'iframe');
     assert.ok(frame, 'отчёт рисуется');
-    assert.ok(buttonByText(el, 'Дополнить файлом'), 'у готового отчёта есть кнопка импорта файла');
+    assert.match(text, /Построен по/, 'плашка источника на месте');
+    assert.match(text, /Строка ТЗ/, 'источник назван');
+    assert.ok(buttonByText(el, 'Это не тот результат'), 'кнопка «Это не тот результат» есть');
+    assert.equal(buttonByText(el, 'Дополнить файлом'), null,
+      'старого импорта файла в отчёте по результату нет');
   } finally {
     uninstallFakeDom();
   }
 });
 
-test('P2-2: неудачный импорт не стирает уже построенный отчёт', async () => {
+test('P2-2 (W35): сбой выбора источника не стирает уже построенный отчёт', async () => {
   installFakeDom();
   try {
     const { renderReportEmbed } = await import('../web/js/views/report-embed.js');
     const api = {
       get: async () => READY,
-      post: async (url) => {
-        if (url === '/api/files/pick') return { paths: ['C:/teamroom/inbox/menu-plan.md'] };
-        throw Object.assign(new Error('Файл не похож на Markdown'), { code: 'bad_request' });
-      },
+      post: async () => { throw Object.assign(new Error('Сервер не принял источник'), { code: 'bad_request' }); },
     };
     const el = renderReportEmbed({ id: 't_a1b2c3d4', room: 'cafe' },
       { api, room: { id: 'cafe' }, toast: () => {} });
     await tick();
-    const btn = buttonByText(el, 'Дополнить файлом');
-    assert.ok(btn, 'кнопка импорта есть');
-    btn.dispatch('click');
+    const open = elements(el).find((n) => n.getAttribute('data-action') === 'report-not-this');
+    assert.ok(open, 'кнопка выбора другого источника есть');
+    open.dispatch('click');
+    await tick(20);
+    const cand = elements(el).find((n) => String(n.getAttribute('class') || '').includes('rp-pick__item'));
+    assert.ok(cand, 'кандидат отрисован');
+    cand.dispatch('click');
+    const rebuild = elements(el).find((n) => n.getAttribute('data-action') === 'report-rebuild');
+    assert.ok(rebuild, 'кнопка пересборки есть');
+    rebuild.dispatch('click');
     await tick(80);
 
     const text = String(el.textContent);
     assert.match(text, /Отчёт «План запуска»/, 'прежний отчёт остался на экране');
     assert.ok(elements(el).some((n) => String(n.tagName).toLowerCase() === 'iframe'),
       'отчёт не исчез');
-    assert.match(text, /Файл не превращён в отчёт/, 'причина сбоя названа словами');
-    assert.match(text, /Прежний отчёт оставлен как был/, 'человеку сказано, что отчёт цел');
+    assert.match(text, /Сервер не принял источник/, 'причина сбоя названа словами');
   } finally {
     uninstallFakeDom();
   }
 });
 
-test('P2-2: пока отчёта нет, «Превратить файл в отчёт» остаётся на месте', async () => {
+test('P2-2 (W35): пока отчёта нет — «Построить отчёт», без старого импорта', async () => {
   installFakeDom();
   try {
     const { renderReportEmbed } = await import('../web/js/views/report-embed.js');
     const api = {
-      get: async () => ({ state: 'none', can_build: true, explain: 'Отчёт соберётся из задачи.' }),
+      get: async () => ({ state: 'none', can_build: true, explain: 'Отчёт соберётся по результату.' }),
       post: async () => ({}),
     };
     const el = renderReportEmbed({ id: 't_b2c3d4e5', room: 'cafe' },
       { api, room: { id: 'cafe' }, toast: () => {} });
     await tick();
     const text = String(el.textContent);
-    assert.match(text, /Отчёта ещё нет/);
-    assert.ok(buttonByText(el, 'Превратить файл в отчёт'), 'в пустом состоянии кнопка прежняя');
-    assert.equal(buttonByText(el, 'Дополнить файлом'), null,
-      'двух кнопок импорта одновременно нет');
+    assert.match(text, /Отчёта по результату пока нет/);
+    assert.ok(buttonByText(el, 'Построить отчёт'), 'кнопка сборки на месте');
+    assert.equal(buttonByText(el, 'Превратить файл в отчёт'), null,
+      'старого импорта файла больше нет');
   } finally {
     uninstallFakeDom();
   }

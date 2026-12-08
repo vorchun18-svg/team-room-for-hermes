@@ -46,7 +46,6 @@ import subprocess
 import sys
 import time
 import urllib.error
-import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -314,11 +313,21 @@ def default_vault_dir(live: Path) -> Path | None:
     return (root / "Vault") if root else None
 
 
+#: Локальные проверки идут НАПРЯМУЮ: если в системе включён прокси, urllib
+#: по реестру заворачивает в него и http://127.0.0.1 — перенос падал бы на
+#: «сервер не отвечает», хотя сервер работает. Общий помощник — tools/local_http.py
+#: (Д86): один opener на все инструменты, без дублей.
+try:
+    from local_http import OPENER as LOCAL_OPENER
+except ImportError:  # импорт как tools.deploy_live
+    from tools.local_http import OPENER as LOCAL_OPENER
+
+
 def http_get(port: int, path: str, timeout: float = HEALTH_TIMEOUT_S):
     """(код, данные) без падения на 4xx/5xx: код нужен для проверки «без 5xx»."""
     url = "http://127.0.0.1:%d%s" % (port, path)
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        with LOCAL_OPENER.open(url, timeout=timeout) as response:
             raw = response.read(4 * 1024 * 1024)
             status = int(getattr(response, "status", 200) or 200)
     except urllib.error.HTTPError as exc:

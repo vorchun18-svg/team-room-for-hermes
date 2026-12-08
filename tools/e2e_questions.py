@@ -33,7 +33,12 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.error import URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+try:  # Д86: локальные адреса — без системного прокси (build_opener(ProxyHandler({})))
+    from local_http import urlopen
+except ImportError:  # импорт как tools.<имя>
+    from tools.local_http import urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:

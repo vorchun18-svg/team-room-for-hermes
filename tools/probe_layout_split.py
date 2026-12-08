@@ -32,7 +32,12 @@ import argparse
 import json
 import sys
 import time
-import urllib.request
+
+try:  # Д86: локальные адреса — без системного прокси (build_opener(ProxyHandler({})))
+    from local_http import urlopen
+except ImportError:  # импорт как tools.<имя>
+    from tools.local_http import urlopen
+
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -113,7 +118,7 @@ JS = r"""
 
 
 def room_requests(base: str, room: str) -> list:
-    data = json.load(urllib.request.urlopen(f"{base}/api/rooms/{room}/requests", timeout=20))
+    data = json.load(urlopen(f"{base}/api/rooms/{room}/requests", timeout=20))
     return data.get("items") or data.get("requests") or []
 
 

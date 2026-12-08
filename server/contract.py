@@ -436,8 +436,9 @@ def summary_format_rule() -> str:
 #: умышленно короткая: короткий устав уже упирается в `card_budget.CONTRACT_SHORT_MAX`,
 #: и рост текста вытесняет перечень полей `metadata` (tests/test_card_budget.py).
 W33_CARD_RULES = (
-    "ТЗ — блок `tz` (новая версия — только с ним), картина — `picture`, сверка — "
-    "`final_check`; детали — в файле устава.")
+    "ТЗ — блок `tz` (строка «Что будет результатом» обязательна: `result`: "
+    "kind document|answer|changes|action, what, path; новая версия — только с ним), "
+    "картина — `picture`, сверка — `final_check`; детали — в файле устава.")
 
 
 def w33_rules(short: bool = True) -> str:

@@ -22,7 +22,12 @@ import os
 import re
 import subprocess
 import sys
-import urllib.request
+
+try:  # Д86: локальные адреса — без системного прокси (build_opener(ProxyHandler({})))
+    from local_http import urlopen
+except ImportError:  # импорт как tools.<имя>
+    from tools.local_http import urlopen
+
 from pathlib import Path
 
 PLUGIN_ID = "team-room"
@@ -74,7 +79,7 @@ def check_plugin(source: Path, target: Path) -> tuple[bool, str]:
 def check_server(port: int) -> tuple[bool, str]:
     url = "http://127.0.0.1:%d/api/health" % port
     try:
-        with urllib.request.urlopen(url, timeout=3.0) as response:
+        with urlopen(url, timeout=3.0) as response:
             payload = json.loads(response.read(65536).decode("utf-8", "replace"))
     except Exception as exc:  # noqa: BLE001
         return False, "не отвечает (%s) — сторож поднимет" % exc.__class__.__name__

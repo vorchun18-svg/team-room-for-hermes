@@ -111,6 +111,24 @@
 .task-spec__item--partial { background: var(--ui-bg-tertiary); }
 .task-spec__item--missing { opacity: 0.86; }
 
+/* W35-C (Д85): строка «Что будет результатом» — первая в списке пунктов. */
+.task-spec__item--result {
+  border-left: 3px solid var(--chart-1, var(--accent-strong));
+  background: var(--ui-bg-tertiary);
+}
+.task-spec__item--result.is-missing { border-left-color: var(--warn, #d97706); }
+.task-spec__result-label {
+  flex: none;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ui-text-primary);
+  line-height: 1.45;
+}
+.task-spec__result-kind { font-weight: 600; color: var(--ui-text-primary); }
+.task-spec__result-what { color: var(--ui-text-primary); overflow-wrap: anywhere; }
+.task-spec__result-hint { color: var(--warn, #b45309); overflow-wrap: anywhere; }
+.task-spec__result-hint::before { content: "· "; color: var(--ui-text-tertiary); }
+
 .task-spec__item-head {
   display: flex;
   align-items: flex-start;

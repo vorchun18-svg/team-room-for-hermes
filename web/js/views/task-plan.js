@@ -455,6 +455,11 @@ export function buildTaskPlan(opts = {}) {
       'ТЗ и план' + (m.version ? ' · версия ' + m.version : '')));
     if (m.known) {
       row.appendChild(h('span', { class: 'chip chip--' + m.stateTone }, m.stateLabel));
+      // W35-C (Д85): строка результата — часть ТЗ; без неё отчёт спросит человека.
+      if (m.resultMissing && !m.result.present) {
+        row.appendChild(h('span', { class: 'chip chip--warn', 'data-result-missing': '1' },
+          'результат не указан'));
+      }
       if (m.total) {
         row.appendChild(h('span', {
           class: m.passed >= m.total ? 'chip chip--ok' : 'chip chip--muted',

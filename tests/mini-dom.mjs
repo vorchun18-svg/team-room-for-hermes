@@ -100,6 +100,11 @@ export class MiniEl {
   get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
 
   appendChild(node) {
+    if (node && node.nodeType === 11) {
+      for (const child of [...node.childNodes]) this.appendChild(child);
+      node.childNodes = [];
+      return node;
+    }
     if (node.parentNode) node.parentNode.removeChild(node);
     node.parentNode = this;
     this.childNodes.push(node);
@@ -162,6 +167,16 @@ export class MiniEl {
   querySelector(sel) { return findAll(this, sel)[0] || null; }
   querySelectorAll(sel) { return findAll(this, sel); }
   matches(sel) { return matches(this, sel); }
+
+  /** Ближайший предок (или сам узел), подходящий под простой селектор. */
+  closest(sel) {
+    let cur = this;
+    while (cur && cur.nodeType === 1) {
+      if (matches(cur, sel)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
 }
 
 function selectorParts(sel) {
@@ -210,6 +225,7 @@ export const DOC = {
   createElement(tag) { return new MiniEl(tag); },
   createElementNS(_ns, tag) { return new MiniEl(tag); },
   createTextNode(text) { return new MiniText(text); },
+  createDocumentFragment() { const f = new MiniEl('#fragment'); f.nodeType = 11; return f; },
   getElementById(id) { return findAll(this.body, '#' + id)[0] || null; },
   querySelector(sel) { return findAll(this.body, sel)[0] || null; },
   querySelectorAll(sel) { return findAll(this.body, sel); },

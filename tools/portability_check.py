@@ -32,6 +32,12 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+
+try:  # Д86: локальные адреса — без системного прокси (build_opener(ProxyHandler({})))
+    from local_http import urlopen
+except ImportError:  # импорт как tools.<имя>
+    from tools.local_http import urlopen
+
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -103,7 +109,7 @@ def http(method: str, url: str, body=None, timeout: float = 45.0,
     last: Exception | None = None
     for attempt in range(max(1, attempts)):
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urlopen(req, timeout=timeout) as resp:
                 return resp.status, resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode("utf-8", "replace")

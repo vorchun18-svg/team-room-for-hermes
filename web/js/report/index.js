@@ -140,6 +140,105 @@ function collectHeadings(blocks, out = [], depth = 0) {
   return out;
 }
 
+/* ---------- внутренние якоря: прокрутка без смены адреса (Д84) ---------- */
+
+/**
+ * Ближайшая ссылка внутри отчёта. Обход по parentNode, а не `closest()`:
+ * так обработчик работает и в браузере, и в мини-DOM тестов.
+ * @param {Node|null} node
+ * @param {Element} root
+ * @returns {Element|null}
+ */
+function anchorFrom(node, root) {
+  let cur = node;
+  while (cur && cur !== root) {
+    if (cur.nodeType === 1 && cur.localName === 'a' && typeof cur.getAttribute === 'function') {
+      return cur.getAttribute('href') === null ? null : cur;
+    }
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
+/** Найти элемент по id в пределах отчёта (без глобального document). */
+function findById(root, id) {
+  if (!id) return null;
+  const stack = [root];
+  while (stack.length) {
+    const node = stack.pop();
+    for (const child of node.childNodes || []) {
+      if (child.nodeType !== 1) continue;
+      if (child.id === id) return child;
+      stack.push(child);
+    }
+  }
+  return null;
+}
+
+/** 'rb-sec-3' | '%D0%B8...' → id; '' — не внутренний якорь. */
+function anchorId(href) {
+  const raw = String(href || '');
+  if (raw.charAt(0) !== '#') return '';
+  let id = raw.slice(1);
+  try { id = decodeURIComponent(id); } catch { /* оставить как есть */ }
+  return id;
+}
+
+/**
+ * Прокрутить к секции и поставить на неё фокус — адрес страницы НЕ трогаем.
+ * Отступ под липкую шапку даёт CSS (`.view { scroll-padding-top }` и
+ * `.rb-heading { scroll-margin-top }`).
+ * @returns {boolean} нашли ли секцию
+ */
+function jumpToSection(root, id) {
+  const target = findById(root, id);
+  if (!target) return false;
+  try {
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  } catch {
+    try { target.scrollIntoView(); } catch { /* мини-DOM без прокрутки */ }
+  }
+  // Фокус — на секцию: Tab продолжит с неё, экранный диктор прочитает заголовок.
+  if (target.hasAttribute && !target.hasAttribute('tabindex') && target.setAttribute) {
+    target.setAttribute('tabindex', '-1');
+  }
+  try {
+    if (typeof target.focus === 'function') target.focus({ preventScroll: true });
+  } catch { /* фокус не критичен */ }
+  return true;
+}
+
+/**
+ * Один обработчик на весь отчёт: клик (и Enter/Space) по любому внутреннему
+ * якорю — оглавление, `[текст](#id)` из Markdown, ссылки блока links —
+ * прокручивает к секции и НЕ меняет `location.hash`. Иначе приложение живёт на
+ * хэш-адресах (`#/room/.../request/...`), а `#rb-sec-0` роутер принимает за
+ * чужую страницу и показывает «Такой страницы нет» (Д84).
+ * @param {HTMLElement} root
+ */
+function bindAnchors(root) {
+  const handle = (ev, viaKey) => {
+    if (ev && ev.defaultPrevented) return;
+    const a = anchorFrom(ev && ev.target, root);
+    if (!a) return;
+    const href = String(a.getAttribute('href') || '').trim();
+    if (href.charAt(0) !== '#') return;           // внешние ссылки — как раньше
+    if (href.charAt(1) === '/') return;           // #/room/... — маршрут приложения, не якорь
+    if (ev && ev.preventDefault) ev.preventDefault();
+    if (viaKey && ev.stopPropagation) ev.stopPropagation();
+    // '#' без id — служебная ссылка на файл (data-path): адрес тоже не меняем.
+    jumpToSection(root, anchorId(href));
+  };
+  root.addEventListener('click', (ev) => handle(ev, false));
+  root.addEventListener('keydown', (ev) => {
+    const key = ev && (ev.key !== undefined ? ev.key : ev.keyCode);
+    if (key !== 'Enter' && key !== ' ' && key !== 'Spacebar' && key !== 13 && key !== 32) return;
+    handle(ev, true);
+  });
+}
+
 /* ---------- публичный API ---------- */
 
 /**
@@ -218,9 +317,10 @@ export function renderReport(el, spec, ctx = {}) {
   /* ---- оглавление + блоки ---- */
   const layout = h('div', { class: 'report__layout' });
   const toc = h('aside', { class: 'report__toc', 'aria-label': 'Оглавление отчёта' });
-  if (headings.length > 1) {
-    toc.appendChild(h('div', { class: 'report__toc-title' }, 'Содержание'));
-    const nav = h('nav', { class: 'report__toc-nav' });
+
+  /** Навигация по заголовкам — одна и та же у широкого оглавления и у «Содержания». */
+  const tocNav = (className) => {
+    const nav = h('nav', { class: className });
     const ul = h('ul');
     for (const b of headings) {
       const id = headingIds.get(b);
@@ -229,11 +329,31 @@ export function renderReport(el, spec, ctx = {}) {
         h('a', { href: `#${id}` }, String(b.text ?? ''))));
     }
     nav.appendChild(ul);
-    toc.appendChild(nav);
+    return nav;
+  };
+
+  if (headings.length > 1) {
+    toc.appendChild(h('div', { class: 'report__toc-title' }, 'Содержание'));
+    toc.appendChild(tocNav('report__toc-nav'));
   } else {
     toc.classList.add('is-empty');
   }
   layout.appendChild(toc);
+
+  /* W35-fix2: на узких экранах широкое оглавление скрыто, поэтому разделы
+     открываются свёрнутым блоком «Содержание». Это <details>/<summary>: кнопка
+     работает мышью, Enter/Space и экранным диктором; ссылки внутри — те же
+     внутренние якоря, их клик ловит общий bindAnchors(root) и адрес не меняет. */
+  if (headings.length > 1) {
+    const compact = h('details', {
+      class: 'report__toc-compact', 'data-report-toc': 'compact',
+      'aria-label': 'Содержание отчёта',
+    },
+    h('summary', { class: 'report__toc-compact__btn' },
+      h('span', { class: 'report__toc-compact__cap' }, 'Содержание')),
+    tocNav('report__toc-compact__nav'));
+    layout.appendChild(compact);
+  }
 
   const main = h('div', { class: 'report__main' });
   if (blocks.length) main.appendChild(renderBlocks(blocks));
@@ -242,6 +362,7 @@ export function renderReport(el, spec, ctx = {}) {
   root.appendChild(layout);
 
   el.appendChild(root);
+  bindAnchors(root);
 
   // печать: раскрыть свёрнутые блоки, чтобы в PDF попало всё
   // (typeof window — чтобы renderReport можно было гонять в тестах без DOM)

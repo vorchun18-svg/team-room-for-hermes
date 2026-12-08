@@ -991,11 +991,13 @@ from server.routes_map import install_map_routes                                
 install_map_routes(App, ROUTES)
 
 
-# --- интерактивный отчёт задачи (W33-R, K5): мини-приложение из данных -------
+# --- интерактивный отчёт задачи (W33-R → W35-B, Д85): отчёт по РЕЗУЛЬТАТУ -----
 # ``GET /api/requests/{id}/report`` — всегда 200 для существующей задачи:
-# ``{state: ready|none|building, can_build, kind_hint, why, explain, report}``.
-# Действия ``report_build {}`` и ``report_import {path}`` — server/report_from_task.py,
-# server/routes_report_task.py. Модели не вызываются, реестр отчётов не меняется.
+# ``{state: ready|ask|none, source, report, question, built_from, can_build, ...}``.
+# Действия ``report_build`` (по строке ТЗ/ключевому файлу/своду), ``report_set_source``
+# («это не тот результат»), ``report_ask_answer`` (человек сказал, что считать
+# результатом), ``report_import`` — server/routes_report_task.py,
+# server/result_source.py, server/report_from_result.py. Модели не вызываются.
 from server.routes_report_task import install_report_task_routes                    # noqa: E402
 
 install_report_task_routes(App, ROUTES)

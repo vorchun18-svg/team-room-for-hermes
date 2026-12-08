@@ -103,12 +103,12 @@
 ```bash
 python tools/deploy_live.py --check-quiet --live-root C:/TeamRoom/Team/team-room
 python tools/deploy_live.py --dry-run --live-root C:/TeamRoom/Team/team-room \
-    --build-root C:/TeamRoom/Team/team-room-dev/dist/team-room-1.11.0
+    --build-root C:/TeamRoom/Team/team-room-dev/dist/team-room-1.12.0
 python tools/deploy_live.py --wait-quiet --max-wait-min 240 \
     --live-root C:/TeamRoom/Team/team-room \
-    --build-root C:/TeamRoom/Team/team-room-dev/dist/team-room-1.11.0
+    --build-root C:/TeamRoom/Team/team-room-dev/dist/team-room-1.12.0
 python tools/deploy_live.py --deploy --live-root C:/TeamRoom/Team/team-room \
-    --build-root C:/TeamRoom/Team/team-room-dev/dist/team-room-1.11.0
+    --build-root C:/TeamRoom/Team/team-room-dev/dist/team-room-1.12.0
 ```
 
 **«Тихо»** — подряд `--quiet-minutes` (по умолчанию 10) в досках всех комнат нет:

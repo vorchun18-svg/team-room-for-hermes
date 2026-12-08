@@ -1,33 +1,42 @@
 /**
- * report-embed.js — интерактивный отчёт задачи на странице задачи (W33-R, K5).
+ * report-embed.js — интерактивный отчёт задачи на странице задачи.
  *
- * Что изменилось (Д60, Д70)
- * ------------------------
- * Раньше блок отчёта исчезал, если в реестре не было отчёта, а 404 реестра
- * показывался общим текстом «Задача не найдена — возможно, её убрали в архив».
- * Это вводило в заблуждение: задача на месте, отчёта просто нет.
+ * Волна 35 (Д85). Отчёт строится по РЕЗУЛЬТАТУ задачи, а не по ходу работы.
+ * Контракт `GET /api/requests/{id}/report`:
  *
- * Теперь источник состояния — `GET /api/requests/{id}/report`, который для
- * существующей задачи ВСЕГДА отвечает 200:
- *   {state: ready|none|building, can_build, kind_hint, why, explain, report}
- * * `ready` — отчёт рисуется вкладками (reportkit); HTML-отчёт — в sandbox-iframe;
- * * `none`  — «Отчёта ещё нет»: объяснение, почему он нужен (или не нужен),
- *             кнопки «Построить» и «Превратить файл в отчёт»;
- * * неизвестное состояние — не ошибка и не тупик: текст без кнопок.
+ *   {state: 'ready'|'ask'|'none',
+ *    source: {kind: 'spec'|'file'|'svod', label, path},
+ *    report: {id, title, tabs[], spec, source,
+ *             built_from: {kind, label, path, hash}} | null,
+ *    question: {text, candidates: [{kind, label, path}]} | null,
+ *    why, explain}
  *
- * «Построить» → `POST /api/requests/{id}/actions {action:"report_build"}` —
- * сервер собирает отчёт из данных задачи без вызова модели.
- * «Превратить файл в отчёт» → выбор файла (`POST /api/files/pick`) и
- * `report_import {path}`: Markdown из разрешённой папки → вкладки.
+ * Экран:
+ *   * `ready` — вверху плашка «Построен по: <источник>» (+ путь мелко) и кнопка
+ *     «Это не тот результат»: кандидаты (файлы, «Итоговый свод», «Строка ТЗ») и
+ *     поле «Написать, что считать результатом» → `report_set_source` /
+ *     `report_ask_answer` → перерисовка;
+ *   * `ask` — карточка-вопрос «Что считать результатом этой задачи?» с теми же
+ *     кандидатами, общим полем с диктовкой (`equipField`) и кнопкой
+ *     «Построить отчёт»;
+ *   * `none` — понятное объяснение и «Построить отчёт» (это не ошибка и не
+ *     «такой страницы нет»).
+ *
+ * Вкладки о ходе работы («Решения», «Этапы», «Кто чем занят», «Вопросы»,
+ * «Ход работы», «Файлы-процесс») не рисуются, даже если их прислал старый
+ * сервер: `report-result.js` вычищает их из спецификации до отрисовки.
+ *
+ * Действия идут общим `api.post` на `/api/requests/{id}/actions`.
  */
 
 import { h } from '../util.js';
 import { icon } from '../icons.js';
 import { fileUrl } from '../api.js';
-import { ensureCss, skeleton, errorBanner } from '../ui.js';
-import { errorText, notFoundText } from '../text-ru.js';
+import { ensureCss, skeleton, errorBanner, field } from '../ui.js';
+import { errorText, notFoundText, REPORT_RU } from '../text-ru.js';
+import { filterReportSpec, reportCandidates, sourceOf } from './report-result.js';
 
-const STYLE_SPEC = ['css/report.css', 'css/report-charts.css'];
+const STYLE_SPEC = ['css/report.css', 'css/report-charts.css', 'css/view-request-parts.css'];
 
 /** Короткий кэш состояния: страница задачи опрашивается, лишний GET не нужен. */
 const CACHE = new Map();
@@ -50,7 +59,7 @@ export function reportErrorDetail(err) {
   return parts.join(' · ');
 }
 
-/** Спецификация reportkit из ответа K5: вкладки или готовый spec сервера. */
+/** Спецификация reportkit: готовый spec сервера или вкладки `tabs`. */
 function specFromReport(report) {
   const r = report && typeof report === 'object' ? report : {};
   if (r.spec && Array.isArray(r.spec.blocks) && r.spec.blocks.length) return r.spec;
@@ -61,13 +70,22 @@ function specFromReport(report) {
   return { version: 1, title: String(r.title || 'Отчёт'), blocks };
 }
 
-function sourceLabel(source) {
-  if (source === 'registry') return 'Отчёт команды';
-  if (source === 'built') return 'Собран приложением из данных задачи';
-  if (source === 'import') return 'Собран из файла Markdown';
-  return 'Таблицы, графики и связи';
+/** Старое поле `report.source` (строка) — по-русски, без техники. */
+function legacySourceLabel(value) {
+  const key = String(value || '');
+  if (key === 'registry') return 'Отчёт команды';
+  if (key === 'built') return 'Собран приложением из результата задачи';
+  if (key === 'import') return 'Собран из файла Markdown';
+  return '';
 }
 
+/**
+ * Нарисовать блок отчёта.
+ * @param {object} detail деталь задачи
+ * @param {object} ctx `ctx.api` обязателен; `ctx.renderKit(holder, spec, opts)` —
+ *   необязательная точка подмены рендерера (приёмка и node-тесты).
+ * @returns {HTMLElement|null}
+ */
 export function renderReportEmbed(detail, ctx) {
   if (!detail || !detail.id) return null;
   const rid = String(detail.id);
@@ -75,35 +93,38 @@ export function renderReportEmbed(detail, ctx) {
   if (!api || typeof api.get !== 'function') return null;
 
   const section = h('section', {
-    class: 'card rp-embed', 'data-rp': 'report', 'aria-label': 'Интерактивный отчёт',
+    class: 'card rp-embed', 'data-rp': 'report', 'aria-label': 'Отчёт по результату',
   });
 
-  const titleEl = h('h2', { class: 'rp-embed__title' }, 'Интерактивный отчёт');
-  const subEl = h('p', { class: 'rp-embed__sub small muted' }, 'Мини-приложение по задаче');
+  const titleEl = h('h2', { class: 'rp-embed__title' }, 'Отчёт по результату');
+  const subEl = h('p', { class: 'rp-embed__sub small muted' }, REPORT_RU.explain);
   const titleBox = h('div', { class: 'rp-embed__titles' },
-    h('div', { class: 'rp-embed__kicker small muted' }, 'Интерактивный отчёт'),
+    h('div', { class: 'rp-embed__kicker small muted' }, REPORT_RU.kicker),
     titleEl, subEl);
-  // W33 P2-2: импорт файла живёт в шапке и доступен и у готового отчёта, а не
-  // только пока отчёта нет. Слот пуст в состояниях, где импорт неуместен.
-  const headTools = h('div', { class: 'rp-embed__tools' });
-  const head = h('div', { class: 'rp-embed__head' }, titleBox, headTools);
+  const head = h('div', { class: 'rp-embed__head' }, titleBox);
   section.appendChild(head);
 
   const bannerSlot = h('div', { class: 'rp-embed__banner-slot' });
+  const pickSlot = h('div', { class: 'rp-embed__pick-slot' });
   const body = h('div', { class: 'rp-embed__body' });
   section.appendChild(bannerSlot);
+  section.appendChild(pickSlot);
   section.appendChild(body);
 
   let payload = null;
   let loading = false;
+  let pickOpen = false;
+  let choice = null;          // выбранный кандидат {kind,label,path}
+  let draft = '';             // набранный текст «что считать результатом»
+  let pickField = null;       // контрол поля (создаётся при отрисовке панели)
 
   const toast = (text, kind) => {
     if (typeof ctx.toast === 'function') ctx.toast(text, kind || 'ok');
   };
 
-  const setHeader = (title, sub) => {
+  const setHeader = (title) => {
     if (title) titleEl.textContent = String(title);
-    if (sub) subEl.textContent = String(sub);
+    subEl.textContent = REPORT_RU.explain;
   };
 
   function showSkeleton() {
@@ -112,31 +133,200 @@ export function renderReportEmbed(detail, ctx) {
     body.appendChild(skeleton(4));
   }
 
-  /** W33 P2-2 / «без тупиков»: у готового отчёта тоже есть путь «Дополнить файлом». */
-  function showImportAction(label) {
-    headTools.replaceChildren(h('button', {
-      class: 'btn btn--secondary rp-embed__import',
+  /* ───────────────────────────── плашка «Построен по» ───────────────── */
+
+  function sourceBar() {
+    const source = sourceOf(payload);
+    const label = source.label
+      || legacySourceLabel(payload && payload.report && payload.report.source)
+      || 'Источник';
+    const bar = h('div', {
+      class: 'rp-src', 'data-report-source': source.kind || '', 'data-built-label': label,
+    });
+    const main = h('div', { class: 'rp-src__main' },
+      h('div', { class: 'rp-src__line' },
+        h('span', { class: 'rp-src__cap small muted' }, REPORT_RU.builtFrom + ':'),
+        h('strong', { class: 'rp-src__label' }, ' ' + label)),
+      source.path && source.path !== label
+        ? h('div', { class: 'rp-src__path small muted', title: source.path }, source.path)
+        : null,
+      source.clean === false
+        ? h('div', { class: 'rp-src__draft small muted', 'data-report-draft': '1',
+          title: 'В исходном файле остались пометки черновика' }, REPORT_RU.draftNote)
+        : null);
+    bar.appendChild(main);
+    bar.appendChild(h('button', {
+      type: 'button', class: 'btn btn--secondary rp-src__btn', 'data-action': 'report-not-this',
+      'aria-expanded': pickOpen ? 'true' : 'false',
+      title: REPORT_RU.notThisHint,
+      onclick: () => { pickOpen = !pickOpen; paintPick(); },
+    }, icon('arrow-swap', { size: 14 }), h('span', {}, REPORT_RU.notThis)));
+    return bar;
+  }
+
+  /* ───────────────────── кандидаты и поле «что считать» ─────────────── */
+
+  /** Поле ввода с общей диктовкой (D1, `equipField`) — как в других местах. */
+  function makeField(placeholder) {
+    const ta = h('textarea', {
+      class: 'textarea rp-pick__input', rows: 3,
+      placeholder, 'aria-label': REPORT_RU.field,
+      'data-field-hint': REPORT_RU.fieldHint,
+    });
+    ta.value = draft;
+    ta.addEventListener('input', () => { draft = String(ta.value || ''); });
+    const wrap = field({ control: ta, hint: REPORT_RU.fieldHint });
+    wrap.classList.add('rp-pick__field');
+    // Диктовка — лениво: без неё поле остаётся обычным и экран не падает.
+    void (async () => {
+      try {
+        const mod = await import('../dictation.js');
+        if (mod && typeof mod.equipField === 'function') {
+          mod.equipField(ta, {
+            box: false, counter: true, api,
+            room: ctx.room && ctx.room.id ? ctx.room.id : '', rid, toast,
+          });
+        }
+      } catch { /* старый браузер/тесты: поле без микрофона */ }
+    })();
+    return { wrap, ta };
+  }
+
+  function candidateButton(cand) {
+    const checked = choice && choice.kind === cand.kind && choice.path === cand.path
+      && choice.label === cand.label;
+    const btn = h('button', {
       type: 'button',
-      title: 'Собрать отчёт из файла Markdown. Уже построенный отчёт заменится только после успешного импорта',
-      onclick: () => importFile(),
-    }, icon('paperclip', { size: 14 }), h('span', {}, label)));
+      class: 'rp-pick__item' + (checked ? ' is-chosen' : ''),
+      role: 'radio', 'aria-checked': checked ? 'true' : 'false',
+      'data-kind': cand.kind, 'data-label': cand.label,
+      'data-path': cand.path || '',
+    }, h('span', { class: 'rp-pick__mark', 'aria-hidden': 'true' }),
+    h('span', { class: 'rp-pick__name' }, cand.label),
+    cand.path ? h('span', { class: 'rp-pick__path small muted' }, cand.path) : null);
+    return btn;
   }
 
-  function hideImportAction() {
-    headTools.replaceChildren();
+  /** Панель выбора источника. Одна и та же для `ready` и `ask`. */
+  function paintPick() {
+    pickSlot.textContent = '';
+    if (!pickOpen) return;
+    const ask = String((payload && payload.state) || '') === 'ask';
+    const q = payload && payload.question && typeof payload.question === 'object'
+      ? payload.question : null;
+    const cands = reportCandidates(payload, detail);
+    if (choice && !cands.some((c) => c.kind === choice.kind && c.path === choice.path
+      && c.label === choice.label)) choice = null;
+
+    const panel = h('div', {
+      class: 'rp-pick', 'data-pick': ask ? 'ask' : 'ready',
+      'data-report-ask': ask ? '1' : null,
+    });
+    if (ask) {
+      // В состоянии ask это и есть карточка-вопрос: один заголовок, причина,
+      // кандидаты, поле и кнопка — без второго дубля ниже.
+      panel.appendChild(h('div', { class: 'rp-pick__cap-row' },
+        h('strong', { class: 'rp-pick__title' }, REPORT_RU.askTitle)));
+      // Сервер присылает тот же вопрос в `text` и полезную подсказку в `hint`.
+      // Показываем подсказку; одинаковый с заголовком текст не дублируем.
+      const whyText = String((q && (q.hint || q.text)) || REPORT_RU.askWhy).trim();
+      if (whyText && whyText !== REPORT_RU.askTitle) {
+        panel.appendChild(h('p', { class: 'rp-pick__why' }, whyText));
+      }
+    } else {
+      panel.appendChild(h('div', { class: 'rp-pick__cap-row' },
+        h('strong', { class: 'rp-pick__title' }, REPORT_RU.pickTitle),
+        h('button', {
+          type: 'button', class: 'btn btn--ghost btn--icon rp-pick__close',
+          'aria-label': 'Свернуть выбор источника', title: 'Свернуть',
+          onclick: () => { pickOpen = false; paintPick(); },
+        }, icon('close', { size: 12 }))));
+      if (q && q.text) {
+        panel.appendChild(h('p', { class: 'rp-pick__why' }, String(q.text)));
+      }
+    }
+    panel.appendChild(h('p', { class: 'rp-pick__hint small muted' }, REPORT_RU.pickHint));
+
+    const list = h('div', {
+      class: 'rp-pick__list', role: 'radiogroup', 'aria-label': 'Источники результата',
+    });
+    const nodes = [];
+    for (const cand of cands) {
+      const btn = candidateButton(cand);
+      nodes.push(btn);
+      btn.addEventListener('click', () => {
+        choice = cand;
+        for (const node of nodes) {
+          node.setAttribute('aria-checked', node === btn ? 'true' : 'false');
+          node.classList.toggle('is-chosen', node === btn);
+        }
+      });
+      list.appendChild(btn);
+    }
+    panel.appendChild(list);
+
+    pickField = makeField(REPORT_RU.field);
+    panel.appendChild(pickField.wrap);
+
+    const errLine = h('div', { class: 'rp-pick__err small hidden', role: 'alert' });
+    const apply = h('button', {
+      type: 'button', class: 'btn btn--primary rp-pick__apply',
+      'data-action': ask ? 'report-build' : 'report-rebuild',
+      title: ask ? 'Собрать отчёт по выбранному результату'
+        : 'Пересобрать отчёт по выбранному источнику',
+    }, icon(ask ? 'sparkles' : 'refresh', { size: 14 }),
+    h('span', {}, ask ? REPORT_RU.build : REPORT_RU.rebuild));
+    const send = h('button', {
+      type: 'button', class: 'btn btn--secondary rp-pick__send',
+      'data-action': 'report-send-answer', title: REPORT_RU.fieldHint,
+    }, icon('send', { size: 14 }), h('span', {}, REPORT_RU.send));
+    const actions = h('div', { class: 'rp-pick__actions' }, apply, send);
+
+    const fail = (text) => {
+      errLine.textContent = text || '';
+      errLine.classList.toggle('hidden', !text);
+    };
+    const busy = (on) => { apply.disabled = on; send.disabled = on; };
+
+    apply.addEventListener('click', () => {
+      const text = String(pickField.ta.value || '').trim();
+      if (text) { submitAnswer(text, busy, fail); return; }
+      if (choice) { submitSource(choice, busy, fail); return; }
+      if (ask) { build(busy, fail); return; }
+      fail(REPORT_RU.chooseFirst);
+    });
+    send.addEventListener('click', () => {
+      const text = String(pickField.ta.value || '').trim();
+      if (!text) { fail(REPORT_RU.chooseFirst); return; }
+      submitAnswer(text, busy, fail);
+    });
+
+    panel.appendChild(actions);
+    panel.appendChild(errLine);
+    pickSlot.appendChild(panel);
   }
 
-  /** Показать готовый отчёт (вкладки reportkit или HTML-страница в sandbox). */
-  async function renderReady(report) {
+  /* ─────────────────────────────── состояния ────────────────────────── */
+
+  /** Готовый отчёт: плашка источника + вкладки результата. */
+  async function renderReady(state) {
+    const report = state && state.report ? state.report : null;
+    if (!report) {
+      renderNone(state && state.state === 'none' ? state : { state: 'none' },
+        'Сервер не отдал отчёт, хотя состояние «готов».');
+      return;
+    }
     body.textContent = '';
     body.removeAttribute('aria-busy');
     bannerSlot.textContent = '';
-    if (!report) {
-      renderNone({ why: 'Сервер не отдал отчёт, хотя состояние «готов».' });
-      return;
-    }
-    setHeader(report.title || 'Отчёт', sourceLabel(report.source));
-    showImportAction('Дополнить файлом');
+    setHeader(report.title || 'Отчёт по результату');
+    bannerSlot.appendChild(sourceBar());
+    // W35-fix2: после ответа на вопрос карточка-вопрос больше не висит под
+    // готовым отчётом (дубль вопроса). Панель выбора остаётся только если её
+    // открыл человек кнопкой «Это не тот результат».
+    if (pickOpen) paintPick();
+    else pickSlot.textContent = '';
+
     if (report.kind === 'html') {
       const iframe = h('iframe', {
         class: 'rp-embed__frame',
@@ -144,19 +334,24 @@ export function renderReportEmbed(detail, ctx) {
         sandbox: 'allow-scripts',
         loading: 'lazy',
         referrerpolicy: 'no-referrer',
-        title: String(report.title || 'Интерактивный отчёт'),
+        title: String(report.title || 'Отчёт по результату'),
       });
       body.classList.add('rp-embed__body--html');
       body.appendChild(iframe);
       return;
     }
+
     body.classList.remove('rp-embed__body--html');
+    const filtered = filterReportSpec(specFromReport(report));
+    if (filtered.dropped > 0 && filtered.keptTabs === 0) {
+      body.appendChild(processOnlyCard());
+      return;
+    }
+
     for (const href of STYLE_SPEC) ensureCss(href);
-    const mod = await import('../report/index.js');
-    if (typeof mod.renderReport !== 'function') throw new Error('Рендерер отчётов не загрузился');
     const holder = h('div', { class: 'rp-embed__report' });
     body.appendChild(holder);
-    mod.renderReport(holder, specFromReport(report), { fileUrl });
+    await paintReport(holder, filtered.spec);
     if (Array.isArray(report.warnings) && report.warnings.length) {
       bannerSlot.appendChild(h('div', {
         class: 'banner banner--warn rp-embed__banner', role: 'status',
@@ -165,54 +360,66 @@ export function renderReportEmbed(detail, ctx) {
     }
   }
 
-  /**
-   * Состояние «Отчёта ещё нет» — не ошибка.
-   * @param {object} state ответ K5
-   * @param {boolean} [unknown] неизвестное состояние: без кнопок (правило волны 33)
-   */
-  function renderNone(state, unknown = false) {
+  /** Рендерер reportkit: обычный или подменённый (node-тесты, приёмка). */
+  async function paintReport(holder, spec) {
+    const custom = ctx && typeof ctx.renderKit === 'function' ? ctx.renderKit : null;
+    if (custom) { custom(holder, spec, { fileUrl }); return; }
+    const mod = await import('../report/index.js');
+    if (typeof mod.renderReport !== 'function') throw new Error('Рендерер отчётов не загрузился');
+    mod.renderReport(holder, spec, { fileUrl });
+  }
+
+  /** Старый отчёт был только про процесс: показываем это словами и «Построить». */
+  function processOnlyCard() {
+    const box = h('div', { class: 'rp-embed__empty rp-embed__process' });
+    box.appendChild(h('p', { class: 'rp-embed__explain' }, REPORT_RU.processOnly));
+    const actions = h('div', { class: 'empty__actions rp-embed__actions' });
+    actions.appendChild(h('button', {
+      type: 'button', class: 'btn btn--primary', onclick: () => build(),
+    }, icon('sparkles', { size: 14 }), h('span', {}, REPORT_RU.build)));
+    box.appendChild(actions);
+    return box;
+  }
+
+  /** `ask`: карточка-вопрос «что считать результатом» вместо отчёта. */
+  function renderAsk(state) {
     body.textContent = '';
     body.removeAttribute('aria-busy');
     body.classList.remove('rp-embed__body--html');
-    hideImportAction();
-    const hint = state && state.kind_hint === 'complex' ? 'complex'
-      : state && state.kind_hint === 'simple' ? 'simple' : '';
-    setHeader('Отчёта ещё нет', hint === 'complex'
-      ? 'Задача сложная — отчёт поможет разобрать её по частям'
-      : 'У задачи пока нет интерактивного отчёта');
+    setHeader('Отчёт по результату');
+    bannerSlot.textContent = '';
+    pickOpen = true;
+    paintPick();
+  }
+
+  /** `none`: отчёта по результату ещё нет — не ошибка и не тупик. */
+  function renderNone(state, extraReason) {
+    body.textContent = '';
+    body.removeAttribute('aria-busy');
+    body.classList.remove('rp-embed__body--html');
+    pickOpen = false;
+    paintPick();
+    bannerSlot.textContent = '';
+    setHeader(REPORT_RU.noneTitle);
 
     const box = h('div', { class: 'rp-embed__empty' });
-    const explain = String((state && state.explain) || '');
-    if (explain) box.appendChild(h('p', { class: 'rp-embed__explain' }, explain));
-    const why = String((state && state.why) || '');
+    box.appendChild(h('p', { class: 'rp-embed__explain' },
+      String((state && state.explain) || REPORT_RU.noneWhy)));
+    const why = String((state && state.why) || extraReason || '');
     if (why) box.appendChild(h('p', { class: 'small muted rp-embed__why' }, why));
-    if (hint === 'simple') {
-      box.appendChild(h('p', { class: 'small muted' },
-        'Для простой задачи отчёт не обязателен: достаточно свода.'));
+    if (state && state.result_missing) {
+      box.appendChild(h('p', { class: 'small muted' }, REPORT_RU.askWhy));
     }
-    if (unknown) {
-      box.appendChild(h('p', { class: 'small muted' },
-        'Приложение не знает такого состояния отчёта — обновите страницу. Кнопок нет, чтобы не сделать лишнего.'));
-      body.appendChild(box);
-      return;
-    }
-    const actions = h('div', { class: 'empty__actions' });
-    if (state && state.can_build !== false) {
+    const actions = h('div', { class: 'empty__actions rp-embed__actions' });
+    if (!state || state.can_build !== false) {
       actions.appendChild(h('button', {
-        class: 'btn btn--primary', type: 'button', onclick: () => build(),
-      }, icon('sparkles', { size: 14 }), h('span', {}, 'Построить')));
+        type: 'button', class: 'btn btn--primary', onclick: () => build(),
+      }, icon('sparkles', { size: 14 }), h('span', {}, REPORT_RU.build)));
     }
-    const importBtn = h('button', {
-      class: 'btn btn--secondary', type: 'button', onclick: () => importFile(),
-    }, icon('paperclip', { size: 14 }), h('span', {}, 'Превратить файл в отчёт'));
-    actions.appendChild(importBtn);
     actions.appendChild(h('button', {
-      class: 'btn btn--ghost', type: 'button', onclick: () => load(true),
+      type: 'button', class: 'btn btn--ghost', onclick: () => load(true),
     }, h('span', {}, 'Обновить')));
     box.appendChild(actions);
-    box.appendChild(h('p', { class: 'small muted' },
-      '«Построить» собирает отчёт из того, что уже есть в задаче: картина, ТЗ, '
-      + 'решения, ход работы, файлы. Модели не вызываются.'));
     body.appendChild(box);
   }
 
@@ -223,19 +430,20 @@ export function renderReportEmbed(detail, ctx) {
   function renderEmptyReport(err) {
     const reason = (err && err.details && err.details.reason)
       || (err && err.message) || 'в отчёте ноль блоков';
-    setHeader('Отчёт пуст — 0 блоков', String(reason));
+    setHeader('Отчёт пуст — 0 блоков');
     body.textContent = '';
     body.removeAttribute('aria-busy');
-    showImportAction('Дополнить файлом');
+    bannerSlot.textContent = '';
+    pickSlot.textContent = '';
     const box = h('div', { class: 'rp-embed__empty' });
     box.appendChild(h('p', { class: 'rp-embed__explain' },
       'Отчёт собран, но в нём ноль блоков: заголовок есть, данных нет. '
-      + 'Так бывает, когда команда ещё не собрала итог.'));
+      + 'Так бывает, когда результат ещё не зафиксирован.'));
     box.appendChild(h('p', { class: 'small muted' }, String(reason)));
-    box.appendChild(h('div', { class: 'empty__actions' },
-      h('button', { class: 'btn btn--primary', type: 'button', onclick: () => build() },
-        icon('sparkles', { size: 14 }), h('span', {}, 'Построить из данных задачи')),
-      h('button', { class: 'btn btn--ghost', type: 'button', onclick: () => load(true) },
+    box.appendChild(h('div', { class: 'empty__actions rp-embed__actions' },
+      h('button', { type: 'button', class: 'btn btn--primary', onclick: () => build() },
+        icon('sparkles', { size: 14 }), h('span', {}, REPORT_RU.build)),
+      h('button', { type: 'button', class: 'btn btn--ghost', onclick: () => load(true) },
         h('span', {}, 'Обновить'))));
     body.appendChild(box);
     const where = (err && err.details && err.details.path) ? String(err.details.path) : '';
@@ -246,7 +454,8 @@ export function renderReportEmbed(detail, ctx) {
     body.textContent = '';
     body.removeAttribute('aria-busy');
     bannerSlot.textContent = '';
-    hideImportAction();
+    pickSlot.textContent = '';
+    pickOpen = false;
     // Старый сервер: пустой отчёт приходил кодом report_empty. Это не ошибка.
     if (err && err.code === 'report_empty') {
       renderEmptyReport(err);
@@ -264,6 +473,37 @@ export function renderReportEmbed(detail, ctx) {
       if (exact && exact !== t.message) {
         body.appendChild(h('div', { class: 'rp-embed__reason small muted' }, exact));
       }
+      body.appendChild(h('p', { class: 'small muted rp-embed__hint' },
+        'Отчёт по результату не загрузился. Обновите страницу или попробуйте ещё раз.'));
+    }
+  }
+
+  function apply() {
+    const state = String((payload && payload.state) || '');
+    if (state === 'ready') {
+      renderReady(payload).catch((err) => showError(err));
+    } else if (state === 'ask') {
+      renderAsk(payload);
+    } else if (state === 'none') {
+      renderNone(payload);
+    } else if (state === 'building') {
+      body.textContent = '';
+      body.setAttribute('aria-busy', 'true');
+      setHeader('Отчёт собирается');
+      body.appendChild(skeleton(3));
+      bannerSlot.textContent = '';
+      pickSlot.textContent = '';
+      // Никакой второй сборки: ждём, пока сервер скажет «готов».
+      const timer = setInterval(() => { load(true).catch(() => {}); }, 5000);
+      const stop = () => clearInterval(timer);
+      const observer = typeof MutationObserver === 'function'
+        ? new MutationObserver(() => {
+          if (!section.isConnected) { stop(); observer.disconnect(); }
+        })
+        : null;
+      if (observer) observer.observe(document.body, { childList: true, subtree: true });
+    } else {
+      renderNone(payload || {}, 'Приложение не знает такого состояния отчёта.');
     }
   }
 
@@ -281,6 +521,7 @@ export function renderReportEmbed(detail, ctx) {
       const data = await api.get(`/api/requests/${encodeURIComponent(rid)}/report`);
       payload = data && typeof data === 'object' ? data : { state: 'none' };
       CACHE.set(rid, { at: Date.now(), payload });
+      if (payload.state !== 'ask') pickOpen = false;
       apply();
     } catch (err) {
       CACHE.delete(rid);
@@ -290,104 +531,81 @@ export function renderReportEmbed(detail, ctx) {
     }
   }
 
-  function apply() {
-    const state = String((payload && payload.state) || '');
-    if (state === 'ready') {
-      renderReady(payload.report).catch((err) => showError(err));
-    } else if (state === 'none') {
-      renderNone(payload);
-    } else if (state === 'building') {
-      body.textContent = '';
-      body.setAttribute('aria-busy', 'true');
-      setHeader('Отчёт собирается', 'Можно вернуться через минуту');
-      body.appendChild(skeleton(3));
-      bannerSlot.textContent = '';
-      hideImportAction();
-      // Никакой второй сборки: ждём, пока сервер скажет «готов».
-      const timer = setInterval(() => { load(true).catch(() => {}); }, 5000);
-      const stop = () => clearInterval(timer);
-      const observer = typeof MutationObserver === 'function'
-        ? new MutationObserver(() => {
-          if (!section.isConnected) { stop(); observer.disconnect(); }
-        })
-        : null;
-      if (observer) observer.observe(document.body, { childList: true, subtree: true });
-    } else {
-      renderNone(payload || {}, true);
-    }
+  /* ─────────────────────────────── действия ─────────────────────────── */
+
+  function postAction(bodyObj) {
+    return api.post(`/api/requests/${encodeURIComponent(rid)}/actions`, bodyObj);
   }
 
-  /** «Построить»: сервер собирает отчёт из данных задачи (модели не вызываются). */
-  async function build() {
-    body.textContent = '';
+  /** «Построить отчёт»: сервер собирает отчёт по результату, модели не вызываются. */
+  async function build(busy, fail) {
+    if (busy) busy(true);
+    if (fail) fail('');
     body.setAttribute('aria-busy', 'true');
-    body.appendChild(skeleton(3));
-    bannerSlot.textContent = '';
     try {
-      const res = await api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
-        { action: 'report_build' });
-      const report = res && res.report ? res.report : null;
-      if (!report) throw new Error('Сервер не вернул отчёт после сборки');
-      payload = { state: 'ready', can_build: true, report, source: report.source || 'built' };
-      CACHE.set(rid, { at: Date.now(), payload });
-      await renderReady(report);
-      toast(res && res.already
-        ? 'У задачи уже есть отчёт команды — показан он'
-        : 'Отчёт построен из данных задачи', 'ok');
+      const res = await postAction({ action: 'report_build' });
+      if (res && res.report) {
+        payload = {
+          state: 'ready', report: res.report,
+          source: res.source || (res.report && res.report.built_from) || null,
+          question: null, explain: res.explain || '',
+        };
+        CACHE.set(rid, { at: Date.now(), payload });
+        await renderReady(payload);
+        toast('Отчёт построен по результату', 'ok');
+      } else if (res && (res.question || String(res.state) === 'ask')) {
+        payload = {
+          state: 'ask', question: res.question || null,
+          source: res.source || null, explain: res.explain || '',
+        };
+        CACHE.set(rid, { at: Date.now(), payload });
+        renderAsk(payload);
+      } else {
+        await load(true);
+      }
     } catch (err) {
-      showError(err);
+      if (fail) fail((err && err.message) || 'Не удалось построить отчёт');
+      else showError(err);
+    } finally {
+      body.removeAttribute('aria-busy');
+      if (busy) busy(false);
     }
   }
 
-  /**
-   * Импорт не удался. W33 P2-2: если отчёт уже был построен, он остаётся на месте —
-   * сбой чтения файла не имеет права стереть готовый отчёт, только назвать причину.
-   */
-  function importFail(err, keep) {
-    if (!keep) {
-      showError(err);
-      return;
+  /** Другой источник: `report_set_source` → перечитать состояние и перерисовать. */
+  async function submitSource(cand, busy, fail) {
+    if (busy) busy(true);
+    if (fail) fail('');
+    try {
+      await postAction({
+        action: 'report_set_source',
+        kind: cand.kind, label: cand.label, path: cand.path || null,
+      });
+      toast('Источник выбран — отчёт пересобран', 'ok');
+      choice = cand;
+      await load(true);
+    } catch (err) {
+      if (fail) fail((err && err.message) || 'Не удалось выбрать источник');
+      else showError(err);
+    } finally {
+      if (busy) busy(false);
     }
-    payload = keep;
-    renderReady(keep.report).then(() => {
-      const t = errorText(err);
-      bannerSlot.appendChild(h('div', {
-        class: 'banner banner--warn rp-embed__banner', role: 'status',
-      }, icon('warning', { size: 14 }),
-      h('div', { class: 'banner__text' },
-        `Файл не превращён в отчёт: ${t.message}. Прежний отчёт оставлен как был.`)));
-    }).catch(() => showError(err));
   }
 
-  /** «Превратить файл в отчёт»: выбор Markdown и сборка вкладок без модели. */
-  async function importFile() {
-    // Уже построенный отчёт запоминаем ДО любых чисток экрана.
-    const keep = payload && payload.state === 'ready' ? payload : null;
-    let path = '';
+  /** Своё определение результата словами: `report_ask_answer` → перерисовка. */
+  async function submitAnswer(text, busy, fail) {
+    if (busy) busy(true);
+    if (fail) fail('');
     try {
-      const picked = await api.post('/api/files/pick', { title: 'Файл Markdown для отчёта' });
-      const paths = Array.isArray(picked && picked.paths) ? picked.paths : [];
-      path = paths.length ? String(paths[0]) : '';
-      if (!path) return;                      // человек закрыл окно — это не ошибка
+      await postAction({ action: 'report_ask_answer', text });
+      draft = '';
+      toast('Записано, что считать результатом', 'ok');
+      await load(true);
     } catch (err) {
-      importFail(err, keep);
-      return;
-    }
-    hideImportAction();
-    body.textContent = '';
-    body.setAttribute('aria-busy', 'true');
-    body.appendChild(skeleton(3));
-    bannerSlot.textContent = '';
-    try {
-      const res = await api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
-        { action: 'report_import', path });
-      if (!res || !res.report) throw new Error('Сервер не вернул отчёт из файла');
-      payload = { state: 'ready', can_build: true, report: res.report, source: 'import' };
-      CACHE.set(rid, { at: Date.now(), payload });
-      await renderReady(res.report);
-      toast('Файл превращён в отчёт', 'ok');
-    } catch (err) {
-      importFail(err, keep);
+      if (fail) fail((err && err.message) || 'Не удалось записать результат');
+      else showError(err);
+    } finally {
+      if (busy) busy(false);
     }
   }
 

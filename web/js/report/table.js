@@ -39,6 +39,8 @@ function linkCell(value) {
   if (/^(https?:|mailto:)/i.test(href)) {
     return h('a', { class: 'rb-link', href, target: '_blank', rel: 'noopener noreferrer' }, label);
   }
+  // Д84: внутренний якорь отчёта — прокрутка без смены адреса страницы.
+  if (href.charAt(0) === '#') return h('a', { class: 'rb-link', href, title: href }, label);
   return h('a', { class: 'rb-link', href: '#', dataset: { path: href }, title: href }, label);
 }
 

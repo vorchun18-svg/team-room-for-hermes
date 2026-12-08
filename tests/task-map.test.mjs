@@ -160,27 +160,37 @@ const detail = () => ({
     { kind: 'folder', title: 'Сметы', items: [{ title: 'estimate.xlsx', state: 'missing' }] }],
 });
 
-test('buildReportFromTask: отчёт собирается из данных и проходит проверку формы', () => {
-  const spec = buildReportFromTask(detail());
+test('buildReportFromTask: отчёт собирается по результату, без хода работы', () => {
+  const d = detail();
+  d.spec = {
+    state: 'approved', version: 1,
+    result: { kind: 'document', what: 'Смета доставки за неделю', path: 'C:/data/rooms/cafe/result/smeta.md', status: 'done' },
+  };
+  const spec = buildReportFromTask(d);
   assert.equal(spec.version, 1);
   assert.match(spec.title, /Отчёт по задаче/);
-  assert.ok(spec.blocks.length >= 4);
   const types = spec.blocks.map((b) => b.type);
-  assert.ok(types.includes('stats'));
-  assert.ok(types.includes('table'));
-  assert.ok(types.includes('checklist'));
-  const stats = spec.blocks.find((b) => b.type === 'stats');
-  assert.equal(stats.items.find((i) => i.label === 'Этапов').value, 2);
-  assert.equal(stats.items.find((i) => i.label === 'Файлов').value, 2); // папка раскрыта
-  const table = spec.blocks.find((b) => b.type === 'table');
-  assert.deepEqual(table.rows[0], { step: 'Свести котировки', state: 'открыт', owner: '—' });
+  assert.ok(types.includes('heading'));
+  assert.ok(types.includes('text'));
+  assert.ok(types.includes('links'));
+  assert.equal(types.includes('stats'), false, 'счётчиков процесса нет');
+  assert.equal(types.includes('table'), false, 'таблиц процесса нет');
+  const text = spec.blocks.filter((b) => b.type === 'text').map((b) => b.md).join(' ');
+  assert.match(text, /документ/i);
+  assert.match(text, /Смета доставки за неделю/);
+  const links = spec.blocks.find((b) => b.type === 'links');
+  assert.equal(links.items[0].path, 'C:/data/rooms/cafe/result/smeta.md');
+  const all = JSON.stringify(spec);
+  assert.equal(/Этапы|Решения|Кто чем занят|Ход работы/.test(all), false,
+    'вкладок о ходе работы в отчёте нет');
 });
 
 test('buildReportFromTask: пустая задача объясняется, а не даёт пустой отчёт', () => {
   const spec = buildReportFromTask({ id: 't_ffffffff' });
   const callouts = spec.blocks.filter((b) => b.type === 'callout');
-  assert.equal(callouts.length, 2);
-  assert.match(callouts[1].md, /начнёт работу/);
+  assert.equal(callouts.length, 1);
+  assert.match(callouts[0].md, /Результат ещё не зафиксирован|результат/i);
+  assert.match(callouts[0].md, /не строится/);
   assert.ok(spec.blocks.every((b) => b.type && (b.blocks === undefined)));
 });
 
@@ -339,7 +349,7 @@ test('renderReportEmbed: пустой отчёт — объяснение и «�
     const text = all.join(' ');
     assert.match(text, /Отчёт пуст — 0 блоков/);
     assert.match(text, /ноль блоков/);
-    assert.match(text, /Построить из данных задачи/);
+    assert.match(text, /Построить отчёт/);
     assert.equal(/Задача не найдена/.test(text), false, 'общего «задача не найдена» быть не должно');
     // Точная причина называется словами и путём файла.
     const exact = reportErrorDetail({ details: err.details });

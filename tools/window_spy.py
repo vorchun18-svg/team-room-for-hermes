@@ -48,6 +48,12 @@ import threading
 import time
 import urllib.error
 import urllib.request
+
+try:  # Д86: локальные адреса — без системного прокси (build_opener(ProxyHandler({})))
+    from local_http import urlopen
+except ImportError:  # импорт как tools.<имя>
+    from tools.local_http import urlopen
+
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -226,7 +232,7 @@ def _http(url: str, *, method: str = "GET", body: bytes | None = None,
     req = urllib.request.Request(url, data=body, method=method,
                                  headers=headers or {"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urlopen(req, timeout=timeout) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()

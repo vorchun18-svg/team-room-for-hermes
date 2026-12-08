@@ -40,6 +40,12 @@ from pathlib import Path
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
+try:  # Д86: локальные адреса — без системного прокси (build_opener(ProxyHandler({})))
+    from local_http import urlopen
+except ImportError:  # импорт как tools.<имя>
+    from tools.local_http import urlopen
+
+
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -505,7 +511,7 @@ class Live:
             headers["Content-Type"] = "application/json"
         req = urlrequest.Request(self.base + path, data=data, headers=headers, method=method)
         try:
-            with urlrequest.urlopen(req, timeout=120) as resp:
+            with urlopen(req, timeout=120) as resp:
                 raw = resp.read()
                 return resp.status, _payload(raw, resp.headers), dict(resp.headers)
         except urlerror.HTTPError as exc:

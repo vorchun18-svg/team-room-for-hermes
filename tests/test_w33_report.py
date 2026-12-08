@@ -62,6 +62,9 @@ def detail(**kwargs) -> dict:
         "title": "Свести заказы кофейни и химчистки",
         "title_short": "Свести заказы",
         "status": "working",
+        # W35-B: отчёт строится по РЕЗУЛЬТАТУ — у задачи есть итоговый свод.
+        "synthesis": {"state": "ready", "version": 2,
+                      "text_md": "Итог: заказы сведены за неделю, смета доставки готова."},
         "picture": picture(2),
         "spec": {"state": "approved", "version": 2, "title": "ТЗ на свод",
                  "goal": "Свести заказы за неделю",
@@ -232,6 +235,7 @@ class Stub(routes_report_task.ReportTaskRoutes):
 
     def __init__(self, data_dir: str, vault_dir: str, detail_data=None, error=None):
         self.cfg = SimpleNamespace(data_dir=data_dir, vault_dir=vault_dir,
+                                   state_dir=os.path.join(data_dir, "state"),
                                    reports_dir=os.path.join(data_dir, "reports"))
         self.log = SimpleNamespace(error=lambda *a, **k: None,
                                    warning=lambda *a, **k: None)
@@ -349,7 +353,9 @@ class TestActions(unittest.TestCase):
                          (Path(self.data) / "reports").exists() else [], [])
         _status, view, _headers = stub.h_task_report({}, None, RID)
         self.assertEqual(view["state"], "ready")
-        self.assertEqual(view["source"], "built")
+        # W35-B: источник — сам результат (у фикстуры это итоговый свод), а не «built».
+        self.assertEqual((view["source"] or {}).get("kind"), "svod")
+        self.assertEqual(view["report"]["source"], "built")
 
     def test_build_does_not_touch_registry(self):
         folder = Path(self.data) / "reports" / "cafe" / "r-20261201-1010-abcd"

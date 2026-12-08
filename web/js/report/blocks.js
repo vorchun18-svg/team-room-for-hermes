@@ -517,6 +517,10 @@ function refLink(ref, ctx) {
   if (/^(https?:|mailto:)/i.test(s)) {
     return h('a', { class: 'rb-link', href: s, target: '_blank', rel: 'noopener noreferrer' }, s);
   }
+  // Д84: внутренний якорь (#id) ведёт обработчик отчёта — без смены адреса.
+  if (s.charAt(0) === '#') {
+    return h('a', { class: 'rb-link', href: s, title: s }, s);
+  }
   return h('a', { class: 'rb-link', href: '#', dataset: { path: s }, title: s }, s);
 }
 
@@ -533,9 +537,13 @@ export function links(spec, ctx) {
     const target = it.url || it.path;
     const title = String(it.title ?? target ?? '');
     if (target) {
-      const a = /^(https?:|mailto:)/i.test(String(target))
-        ? h('a', { class: 'rb-link rb-links__a', href: String(target), target: '_blank', rel: 'noopener noreferrer' }, title)
-        : h('a', { class: 'rb-link rb-links__a', href: '#', dataset: { path: String(target) }, title: String(target) }, title);
+      const t = String(target);
+      const a = /^(https?:|mailto:)/i.test(t)
+        ? h('a', { class: 'rb-link rb-links__a', href: t, target: '_blank', rel: 'noopener noreferrer' }, title)
+        : t.charAt(0) === '#'
+          // Д84: внутренний якорь отчёта — прокрутка без смены адреса.
+          ? h('a', { class: 'rb-link rb-links__a', href: t, title: t }, title)
+          : h('a', { class: 'rb-link rb-links__a', href: '#', dataset: { path: t }, title: t }, title);
       li.appendChild(a);
     } else {
       li.appendChild(h('span', { class: 'rb-links__a' }, title));

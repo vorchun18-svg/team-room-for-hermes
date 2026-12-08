@@ -33,7 +33,10 @@ import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+try:  # Д86: локальные адреса — без системного прокси (build_opener(ProxyHandler({})))
+    from local_http import urlopen
+except ImportError:  # импорт как tools.<имя>
+    from tools.local_http import urlopen
 
 #: Единый скрытый запуск процессов (server/proc.py): иначе Chrome мигает консолью.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))

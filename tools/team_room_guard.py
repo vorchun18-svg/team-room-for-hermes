@@ -32,7 +32,6 @@ import subprocess
 import sys
 import time
 import urllib.error
-import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -45,6 +44,9 @@ DEFAULT_PORT = 8777
 PLUGIN_ID = "team-room"
 MAX_STARTS = 3
 START_WINDOW_S = 600
+
+#: Одно и то же сообщение в чат — не чаще раза в час (сторож ходит раз в 2 мин).
+REPEAT_QUIET_S = 3600
 HEALTH_WAIT_S = 25.0
 #: Свежесть метки записи диктовки: `data/state/recording-active.json` обновляется
 #: клиентом при каждой отправке части записи. Моложе 120 с — сервер не перезапускаем:
@@ -164,11 +166,25 @@ class Journal:
 
 
 # ── сеть и процессы ──────────────────────────────────────────────────────────
+#: Локальные проверки НЕ идут через системный прокси. На этой машине включён
+#: прокси (реестр Windows, 127.0.0.1:12334), и urllib заворачивает в него даже
+#: http://127.0.0.1 — сторож получал 502/сброс и часами писал «сервер не
+#: отвечает», хотя сервер работал. Общий помощник — tools/local_http.py (Д86).
+try:
+    from local_http import OPENER as LOCAL_OPENER
+except ImportError:  # импорт как tools.team_room_guard
+    from tools.local_http import OPENER as LOCAL_OPENER
+
+#: Сколько проверок подряд «жив, но не отвечает» терпим до перезапуска:
+#: сторож ходит раз в 2 минуты, 3 круга — это ~6 минут тишины.
+UNHEALTHY_RESTART_AFTER = 3
+
+
 def health_ok(port: int, timeout: float = 3.0) -> bool:
     """Отвечает ли ИМЕННО «Комната команды» (а не любой процесс на порту)."""
     url = "http://127.0.0.1:%d/api/health" % port
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        with LOCAL_OPENER.open(url, timeout=timeout) as response:
             if getattr(response, "status", 200) != 200:
                 return False
             payload = json.loads(response.read(65536).decode("utf-8", "replace"))
@@ -186,6 +202,30 @@ def port_open(port: int, timeout: float = 1.5) -> bool:
             return True
     except OSError:
         return False
+
+
+def pids_on_port(port: int) -> list:
+    """PID процессов, слушающих порт (по netstat). Гасим только СВОИ порты."""
+    pids: list = []
+    try:
+        out = proc.run(["netstat", "-ano"], capture_output=True, timeout=20)
+        text = (out.stdout or b"").decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001
+        return pids
+    marker = ":%d " % port
+    for line in text.splitlines():
+        if "LISTENING" not in line.upper() or marker not in line:
+            continue
+        parts = line.split()
+        if not parts:
+            continue
+        try:
+            pid = int(parts[-1])
+        except ValueError:
+            continue
+        if pid and pid not in pids:
+            pids.append(pid)
+    return pids
 
 
 def pid_alive(pid: int) -> bool:
@@ -347,15 +387,39 @@ def ensure_server(ctx: dict, messages: list[str]) -> None:
         for _ in range(10):
             time.sleep(1.0)
             if health_ok(port):
+                ctx["state"]["unhealthy_streak"] = 0
                 return
+        streak = int(ctx["state"].get("unhealthy_streak") or 0) + 1
+        ctx["state"]["unhealthy_streak"] = streak
+        ctx["journal"].add(
+            "warning", "server pid %d alive but unhealthy (streak %d)" % (running_pid, streak))
+        if streak < UNHEALTHY_RESTART_AFTER:
+            # Раньше сторож писал одно и то же БЕСКОНЕЧНО и ничего не делал:
+            # сервер мог лежать часами. Теперь — предупреждение один раз,
+            # затем перезапуск.
+            if streak == 1:
+                messages.append(
+                    "Сервер «Комнаты команды» не отвечает. Если не оживёт за %d минут — "
+                    "перезапущу сам." % (UNHEALTHY_RESTART_AFTER * 2))
+            return
+        # Завис: гасим ИМЕННО процессы своего порта (по netstat) и поднимаем заново.
+        victims = pids_on_port(port) or [running_pid]
+        ctx["journal"].add(
+            "warning", "server stuck for %d checks — restarting pids %s"
+            % (streak, ",".join(str(p) for p in victims)))
+        for pid in victims:
+            kill_pid(pid)
+        time.sleep(1.0)
+        try:
+            pid_path.unlink()
+        except OSError:
+            pass
+        ctx["state"]["unhealthy_streak"] = 0
         messages.append(
-            "Сервер «Комнаты команды» запущен (pid %d), но не отвечает — см. data/logs/server-%d.err"
-            % (running_pid, port)
-        )
-        ctx["journal"].add("warning", "server pid %d alive but unhealthy" % running_pid)
-        return
-
-    if port_open(port):
+            "Сервер «Комнаты команды» завис и не отвечал %d минут — перезапустил его."
+            % (streak * 2))
+        # дальше — обычный путь запуска ниже
+    elif port_open(port):
         # Порт занят, а health молчит: это НЕ наш процесс, убивать нельзя.
         ctx["journal"].add("warning", "port %d busy, foreign process" % port)
         messages.append(
@@ -566,6 +630,30 @@ def patch_python_defaults(ctx: dict, messages: list[str]) -> None:
 
 
 # ── главный ход ─────────────────────────────────────────────────────────────
+def dedupe_messages(state: dict, messages: list, journal: "Journal") -> list:
+    """Одно и то же сообщение — не чаще раза в час.
+
+    Сторож ходит каждые 2 минуты. Раньше при зависшем сервере он печатал одну
+    и ту же строку сотни раз: чат забивался одинаковыми сообщениями.
+    """
+    now = time.time()
+    sent = state.get("sent") if isinstance(state.get("sent"), dict) else {}
+    sent = {k: float(v) for k, v in sent.items() if isinstance(v, (int, float))
+            and now - float(v) < 7 * 24 * 3600}
+    kept: list = []
+    for line in messages:
+        key = hashlib.sha256(line.encode("utf-8")).hexdigest()[:16]
+        if now - float(sent.get(key) or 0) < REPEAT_QUIET_S:
+            if journal is not None:
+                journal.add("info", "message suppressed (repeat within %d min): %s"
+                            % (REPEAT_QUIET_S // 60, line[:80]))
+            continue
+        sent[key] = now
+        kept.append(line)
+    state["sent"] = sent
+    return kept
+
+
 def run(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Сторож «Командных комнат» для крона Hermes")
     parser.add_argument("--dry-run", action="store_true", help="ничего не менять и не писать")
@@ -637,6 +725,8 @@ def run(argv: list[str] | None = None) -> int:
             % ("на месте" if plugin_ok else "пришлось восстановить", health)
         )
         journal.add("info", "bundle changed -> %s" % sorted(current_files))
+
+    messages = dedupe_messages(state, messages, journal)
 
     if not args.dry_run:
         state["version"] = STATE_VERSION

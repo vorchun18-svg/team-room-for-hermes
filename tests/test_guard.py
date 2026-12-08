@@ -452,6 +452,57 @@ class GuardTests(unittest.TestCase):
         self.assertFalse(defer.exists(), "отметка отсрочки не снята после перезапуска")
 
 
+    # 13. одно и то же сообщение не повторяется чаще раза в час (иначе чат
+    #     забивался одинаковыми строками каждые 2 минуты)
+    def test_same_message_not_repeated_within_hour(self) -> None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("guard_mod", GUARD)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["guard_mod"] = mod
+        spec.loader.exec_module(mod)
+        state: dict = {}
+        first = mod.dedupe_messages(state, ["Сервер не отвечает"], None)
+        second = mod.dedupe_messages(state, ["Сервер не отвечает"], None)
+        self.assertEqual(first, ["Сервер не отвечает"])
+        self.assertEqual(second, [], "повтор ушёл в чат второй раз")
+        other = mod.dedupe_messages(state, ["Другое сообщение"], None)
+        self.assertEqual(other, ["Другое сообщение"], "разные сообщения не глушатся")
+
+    # 14. health_ok не ходит через системный прокси: на машине включён прокси,
+    #     и раньше сторож часами писал «сервер не отвечает», хотя сервер жил
+    def test_health_uses_opener_without_proxy(self) -> None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("guard_mod2", GUARD)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["guard_mod2"] = mod
+        spec.loader.exec_module(mod)
+        # build_opener(ProxyHandler({})) не ставит обработчик прокси вовсе —
+        # значит запросы к localhost идут напрямую, мимо прокси из реестра.
+        proxies = [h for h in mod.LOCAL_OPENER.handlers
+                   if isinstance(h, urllib.request.ProxyHandler)]
+        self.assertEqual(proxies, [], "LOCAL_OPENER пустит запрос через прокси")
+
+        class FakeResp:
+            status = 200
+            def read(self, limit: int = 65536) -> bytes:
+                return b'{"app": {"name": "team-room"}}'
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+
+        calls: list = []
+
+        class FakeOpener:
+            def open(self, url, timeout=None):
+                calls.append(url)
+                return FakeResp()
+
+        mod.LOCAL_OPENER = FakeOpener()
+        self.assertTrue(mod.health_ok(8899, timeout=3.0))
+        self.assertEqual(calls, ["http://127.0.0.1:8899/api/health"],
+                         "health_ok должен идти напрямую, без прокси")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

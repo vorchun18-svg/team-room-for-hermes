@@ -71,7 +71,7 @@ BLOCK_STATES = {"done", "partial", "open"}
 ANCHOR_KINDS = {"block", "paragraph", "decision", "file"}
 FEEDBACK_INTENTS = {"feedback", "build_picture"}
 FEEDBACK_STATUSES = {"sent", "answered"}
-REPORT_STATES = {"ready", "none", "building"}
+REPORT_STATES = {"ready", "ask", "none"}
 REPORT_KINDS = {"simple", "complex"}
 #: Поля контракта, которые можно не отдавать (K2: «label?»); если отданы — сверяем.
 OPTIONAL_FIELDS = {"label"}
@@ -81,6 +81,9 @@ MAP_KINDS = {"task", "step", "question", "decision", "child", "file", "plan_item
 
 TZ = {"title": "Заказы кофейни и химчистки", "goal": "Свести заказы в один список и посчитать доставку",
       "results": ["Список заказов на неделю", "Расчёт доставки по адресам"],
+      # W35-B (Д85): строка «Что будет результатом» — отчёт строится по ней.
+      "result": {"kind": "document", "what": "Список заказов и расчёт доставки по адресам",
+                 "path": ""},
       "items": [{"id": "i1", "text": "Список заказов с окнами времени"},
                 {"id": "i2", "text": "Расчёт доставки на два адреса"},
                 {"id": "i3", "text": "Смета закупки зерна"}],
