@@ -504,5 +504,24 @@ class GuardTests(unittest.TestCase):
                          "health_ok должен идти напрямую, без прокси")
 
 
+    # 15. запуск ТАК, КАК его запускает крон: обёртка делает runpy.run_path,
+    #     папки tools в путях импорта нет, рабочая папка чужая. Раньше сторож
+    #     падал «No module named local_http» и сыпал сообщениями в чат.
+    def test_guard_runs_like_cron_wrapper(self) -> None:
+        code = "\n".join([
+            "import runpy, sys",
+            "sys.argv = [r'%s', '--dry-run', '--project-root', r'%s', '--port', '%d']"
+            % (GUARD, self.sandbox.project, self.port),
+            "runpy.run_path(r'%s', run_name='__main__')" % GUARD,
+        ])
+        result = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=120, cwd=tempfile.gettempdir())
+        out = (result.stdout or "") + (result.stderr or "")
+        self.assertNotIn("No module named", out, out)
+        self.assertNotIn("сломался", out, out)
+        self.assertNotIn("Traceback", out, out)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

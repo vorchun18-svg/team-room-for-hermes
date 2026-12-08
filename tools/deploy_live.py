@@ -317,10 +317,12 @@ def default_vault_dir(live: Path) -> Path | None:
 #: по реестру заворачивает в него и http://127.0.0.1 — перенос падал бы на
 #: «сервер не отвечает», хотя сервер работает. Общий помощник — tools/local_http.py
 #: (Д86): один opener на все инструменты, без дублей.
-try:
-    from local_http import OPENER as LOCAL_OPENER
-except ImportError:  # импорт как tools.deploy_live
-    from tools.local_http import OPENER as LOCAL_OPENER
+# Крон запускает сторожа через обёртку (runpy.run_path): папки скрипта в путях
+# импорта там НЕТ — добавляем сами, иначе «No module named local_http».
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+from local_http import OPENER as LOCAL_OPENER  # noqa: E402
 
 
 def http_get(port: int, path: str, timeout: float = HEALTH_TIMEOUT_S):

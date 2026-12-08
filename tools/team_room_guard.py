@@ -170,10 +170,12 @@ class Journal:
 #: прокси (реестр Windows, 127.0.0.1:12334), и urllib заворачивает в него даже
 #: http://127.0.0.1 — сторож получал 502/сброс и часами писал «сервер не
 #: отвечает», хотя сервер работал. Общий помощник — tools/local_http.py (Д86).
-try:
-    from local_http import OPENER as LOCAL_OPENER
-except ImportError:  # импорт как tools.team_room_guard
-    from tools.local_http import OPENER as LOCAL_OPENER
+# Крон запускает сторожа через обёртку (runpy.run_path): папки скрипта в путях
+# импорта там НЕТ — добавляем сами, иначе «No module named local_http».
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+from local_http import OPENER as LOCAL_OPENER  # noqa: E402
 
 #: Сколько проверок подряд «жив, но не отвечает» терпим до перезапуска:
 #: сторож ходит раз в 2 минуты, 3 круга — это ~6 минут тишины.
