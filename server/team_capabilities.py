@@ -236,7 +236,9 @@ def capability(cfg, profile) -> dict:
                 "subagents": {"enabled": False, "model": "", "provider": "",
                               "limit": None, "reason": REASON_UNREAD}}
     toolsets = (data.get("platform_toolsets") or {}).get("cli") or []
-    has_toolset = "delegation" in toolsets
+    # Нет своего списка platform_toolsets.cli — Hermes берёт набор по умолчанию, где delegation включён
+    # (сверено с `hermes -p <профиль> tools list`). Причину «нет набора» пишем только при явном списке без него.
+    has_toolset = ("delegation" in toolsets) if toolsets else True
     deleg = data.get("delegation") or {}
     limit = _int(deleg.get("max_concurrent_children"))
     effective = DEFAULT_LIMIT if limit is None else limit
