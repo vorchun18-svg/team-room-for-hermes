@@ -1,0 +1,259 @@
+/* w36-reaction.css — K1 волны 36 (Д91): цепочка реакции под сообщением,
+ * итог руководителя, вопросы, блок «Нужно ваше решение», точка на вкладке.
+ *
+ * Только токены дизайн-системы (--ui-*, --space-*, --radius-*, --text-*),
+ * поэтому светлая и тёмная темы работают без отдельных правил. Никаких
+ * фиксированных ширин: на 360 px всё переносится, горизонтальной прокрутки нет.
+ */
+
+/* ─────────────────────────────────────── цепочка под сообщением ─────────── */
+
+.w36-reaction {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--ui-stroke-tertiary, var(--border-subtle, var(--border)));
+  border-radius: var(--radius-md, 8px);
+  background: var(--ui-bg-quaternary, var(--surface-2, transparent));
+  overflow-wrap: anywhere;
+}
+
+.w36-reaction[data-w36-state="accounted"] {
+  border-left: 3px solid var(--ok, #2e7d32);
+}
+
+.w36-reaction[data-w36-state="needs_you"] {
+  border-left: 3px solid var(--warn, #d97706);
+}
+
+.w36-reaction__chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: var(--text-xs, 11px);
+}
+
+.w36-reaction__step {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 1px 7px;
+  border-radius: var(--radius-full, 999px);
+  background: var(--ui-bg-tertiary, rgba(127, 127, 127, 0.08));
+  color: var(--ui-text-secondary, var(--text-muted));
+  line-height: 1.5;
+}
+
+.w36-reaction__step--done {
+  color: var(--ui-text-secondary, var(--text-muted));
+}
+
+.w36-reaction__step--current {
+  background: var(--ui-accent-soft, var(--accent-soft, rgba(76, 154, 255, 0.14)));
+  color: var(--ui-text-primary, var(--text));
+  font-weight: 600;
+}
+
+.w36-reaction__step--todo {
+  opacity: 0.6;
+}
+
+.w36-reaction__arrow {
+  color: var(--ui-text-tertiary, var(--text-muted));
+  font-size: var(--text-xs, 11px);
+}
+
+.w36-reaction__meta {
+  font-size: var(--text-xs, 11px);
+}
+
+.w36-reaction__summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--ui-bg-tertiary, rgba(127, 127, 127, 0.06));
+}
+
+.w36-reaction__cap {
+  font-size: var(--text-xs, 11px);
+  font-weight: 600;
+  color: var(--ui-text-tertiary, var(--text-muted));
+}
+
+.w36-reaction__summary-text {
+  font-size: var(--text-sm, 13px);
+  line-height: 1.5;
+  color: var(--ui-text-primary, var(--text));
+  overflow-wrap: anywhere;
+}
+
+.w36-reaction__artifacts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.w36-reaction__chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.w36-reaction__artifact {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--ui-stroke-tertiary, var(--border-subtle, var(--border)));
+  border-radius: var(--radius-sm, 6px);
+  font-size: var(--text-xs, 11px);
+  color: var(--ui-text-secondary, var(--text-muted));
+  overflow-wrap: anywhere;
+}
+
+.w36-reaction__questions {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 4px 6px;
+  border-left: 2px solid var(--warn, #d97706);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--ui-bg-tertiary, rgba(217, 119, 6, 0.08));
+}
+
+.w36-reaction__qhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.w36-reaction__qlist {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.w36-reaction__q {
+  font-size: var(--text-sm, 13px);
+  line-height: 1.45;
+  color: var(--ui-text-primary, var(--text));
+  overflow-wrap: anywhere;
+}
+
+.w36-reaction__qgo {
+  flex-shrink: 0;
+}
+
+/* Заметка руководителя (kind: "note") — не вопрос: спокойный цвет, без
+ * жёлтой рамки «Вопрос к вам». */
+.w36-reaction__notes {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 2px 0 0;
+}
+
+.w36-reaction__notelist {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.w36-reaction__note {
+  font-size: var(--text-sm, 13px);
+  line-height: 1.45;
+  color: var(--ui-text-secondary, var(--text-muted));
+  overflow-wrap: anywhere;
+}
+
+/* ─────────────────────────────── правая колонка «Нужно ваше решение» ─────── */
+
+.w36-decisions__list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+}
+
+.w36-decisions__row {
+  min-width: 0;
+}
+
+.w36-decisions__text {
+  font-size: var(--text-sm, 13px);
+  line-height: 1.5;
+  color: var(--ui-text-primary, var(--text));
+  overflow-wrap: anywhere;
+}
+
+.w36-decisions__src {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-xs, 11px);
+}
+
+.w36-decisions__hint {
+  margin: 0 0 6px;
+  font-size: var(--text-xs, 11px);
+  line-height: 1.45;
+}
+
+.w36-decisions.is-flash {
+  animation: w36-flash 1.4s ease-out;
+}
+
+.thr-msg.is-flash {
+  animation: w36-flash 1.4s ease-out;
+}
+
+@keyframes w36-flash {
+  0% { box-shadow: 0 0 0 2px var(--ui-accent, var(--accent, #4c9aff)); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .w36-decisions.is-flash,
+  .thr-msg.is-flash { animation: none; }
+}
+
+/* ───────────────────────────────────── точка на вкладке задачи ──────────── */
+
+.w36-tab-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--ui-accent, var(--accent, #4c9aff));
+  vertical-align: middle;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 1px var(--ui-bg-primary, transparent);
+}

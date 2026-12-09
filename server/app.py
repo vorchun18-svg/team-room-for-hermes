@@ -1110,6 +1110,24 @@ from server.routes_delivery import install_delivery_routes                      
 install_delivery_routes(App, ROUTES)
 
 
+# --- W36-P2: реакция руководителя на сообщение человека (K1, Д91) -------------
+# ``reaction`` у каждого сообщения человека в детали задачи + ``last_reaction_at``;
+# только разбор комментариев руководителя и карточки «Уточнение», без моделей —
+# server/reaction.py, server/routes_reaction.py.
+from server.routes_reaction import install_reaction_routes                            # noqa: E402
+
+install_reaction_routes(App, ROUTES)
+
+
+# --- W36-P2: возможности участников (K3, Д90) ---------------------------------
+# ``GET /api/team/capabilities?room=<id>`` — субагенты включены/выключены, модель,
+# лимит и причина; ТОЛЬКО чтение config.yaml профилей — server/team_capabilities.py,
+# server/routes_team.py.
+from server.routes_team import install_team_routes                                    # noqa: E402
+
+install_team_routes(App, ROUTES)
+
+
 # --- «Обсуждение внутри свода» (W33-S3, Д68/Д42/Д56-сервер) -------------------
 # Поле ``svod_feedback`` в деталях задачи и ``GET /api/requests/{id}/svod-feedback``;
 # действие ``svod_feedback`` приходит общим маршрутом ``POST /api/requests/{id}/actions``

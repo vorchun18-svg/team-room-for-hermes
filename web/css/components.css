@@ -332,6 +332,10 @@ body.room-dragging { user-select: none; cursor: grabbing; }
   min-height: var(--topbar-height); padding: var(--space-1) var(--space-6);
   min-width: 0;
 }
+.topbar__row { padding-right: calc(var(--space-6) + var(--host-controls-end, 0px)); }
+/* Hermes 1.0.0 рисует «Свернуть/Развернуть/Закрыть» поверх комнаты: шапка уступает им место,
+   а её высота не меньше нижнего края этих кнопок (переменные задаёт theme-bridge из плагина). */
+:root[data-host-chrome] .topbar__row { min-height: max(var(--topbar-height), var(--host-controls-top, 0px)); }
 .topbar__lead { display: flex; align-items: center; gap: var(--space-2); flex: 1 1 240px; min-width: 0; }
 .topbar__meta { display: flex; align-items: center; gap: var(--space-2); flex: 0 1 auto; min-width: 0; }
 .topbar__actions { display: flex; align-items: center; gap: var(--space-2); flex: none; margin-left: auto; }

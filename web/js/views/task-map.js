@@ -18,7 +18,8 @@
  * 5. Большое окно: явный ✕ в углу поверх всего, затемнение, закрытие по клику
  *    на затемнение и по Esc из любого места, возврат фокуса на кнопку.
  * 6. Клик по блоку картины — панель: название, описание, статус, ссылки и поле
- *    замечания; «Отправить» → `svod_feedback` с якорем `{kind:'block', id}`
+ *    замечания; «к этому пункту» ставит метку K4 — слова уходят в единственное
+ *    поле «Сообщение по задаче» внизу страницы
  *    (K3; пока сервер не принимает — честное сообщение, без молчания).
  * 7. Состояние вида (масштаб, сдвиг, выбор, список, полный экран) живёт вне
  *    перерисовки и в `sessionStorage` по ключу задачи: переживает обновление.
@@ -29,6 +30,7 @@ import { h, s } from '../util.js';
 import { icon } from '../icons.js';
 import { ensureCss, skeleton, errorBanner, emptyState } from '../ui.js';
 import { errorText } from '../text-ru.js';
+import { pointButton } from './message-point.js';
 import {
   KINDS, NODE_W, NODE_H, mapUrl, kindLabel, statusLabel, statusTone,
   filterNodes, visibleEdges, neighbors, edgeKey, kindCounts, splitTitle, edgePath,
@@ -692,50 +694,18 @@ function createMap(rid, detail, ctx, opts) {
       body.appendChild(list);
     }
 
-    // Замечание к месту: якорь из узла, текст уходит одним действием K3.
+    // Волна 36 (K4): вместо своего поля — метка «к этому пункту». Слова
+    // уходят в единственное поле «Сообщение по задаче» внизу страницы; действие
+    // Прежнее отдельное действие свода интерфейс больше не вызывает.
     const say = h('p', { class: 'tm-panel__say small', 'aria-live': 'polite' });
-    const field = h('textarea', {
-      class: 'tm-panel__field', rows: '2',
-      placeholder: anchor ? 'Что поправить в этом месте?' : 'Замечание по задаче',
-      'aria-label': 'Замечание',
+    const pointLabel = anchor ? 'Карта задачи, ' + anchorCaption(node) : 'Карта задачи';
+    const point = pointButton({
+      kind: 'svod',
+      ref: String((node.ref && node.ref.id) || node.id || 'map'),
+      label: pointLabel,
     });
-    const send = h('button', { class: 'btn btn--primary btn--sm', type: 'button' }, 'Отправить');
     const chip = h('span', { class: 'tm-panel__anchor small muted' },
       anchor ? anchorCaption(node) : 'без привязки к месту');
-
-    async function submit() {
-      const text = String(field.value || '').trim();
-      if (!text) {
-        say.textContent = 'Сначала напишите замечание — пустое не отправится.';
-        say.className = 'tm-panel__say small is-warn';
-        if (typeof field.focus === 'function') field.focus();
-        return;
-      }
-      send.disabled = true;
-      say.textContent = 'Отправляю…';
-      say.className = 'tm-panel__say small muted';
-      try {
-        const payload = { action: 'svod_feedback', text };
-        if (anchor) payload.anchor = anchor;
-        const res = await currentCtx.api.post(
-          `/api/requests/${encodeURIComponent(rid)}/actions`, payload);
-        field.value = '';
-        const extra = res && (res.message || res.status_text || '');
-        say.textContent = extra || 'Замечание отправлено руководителю — он учтёт его в новой версии.';
-        say.className = 'tm-panel__say small is-ok';
-        if (typeof currentCtx.toast === 'function') currentCtx.toast('Замечание отправлено', 'ok');
-      } catch (err) {
-        say.textContent = (err && err.message)
-          ? `Не отправлено: ${err.message}` : 'Не отправлено: нет связи.';
-        say.className = 'tm-panel__say small is-danger';
-      } finally {
-        send.disabled = false;
-      }
-    }
-    send.addEventListener('click', submit);
-    field.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); submit(); }
-    });
 
     const actions = h('div', { class: 'tm-panel__actions' });
     if (node.kind === 'file' && node.ref && node.ref.id) {
@@ -758,8 +728,9 @@ function createMap(rid, detail, ctx, opts) {
       body,
       h('div', { class: 'tm-panel__remark' },
         h('div', { class: 'tm-panel__anchor-row' }, chip),
-        field,
-        h('div', { class: 'tm-panel__send' }, send)),
+        h('p', { class: 'tm-panel__hint small muted' },
+          'Слова по этому месту — в поле «Сообщение по задаче» внизу страницы: метка встанет сама.'),
+        point ? h('div', { class: 'tm-panel__send' }, point) : null),
       say,
       actions);
     stage.appendChild(panel);

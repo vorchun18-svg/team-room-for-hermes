@@ -288,21 +288,18 @@ test('W33: клик по блоку — описание и замечание �
     assert.match(text(panel), /Сводит цены двух перевозчиков/);
     assert.match(text(panel), /к блоку «Смета перевозчиков»/);
 
-    const field = byClass(panel, 'tm-panel__field');
-    const send = button(panel, 'Отправить');
-    send.dispatch('click');
+    // Волна 36: своего поля у карты нет — только метка «к этому пункту».
+    assert.equal(byClass(panel, 'tm-panel__field'), null, 'поля замечания больше нет');
+    const point = q(panel, (n) => n.getAttribute && n.getAttribute('data-action') === 'point-anchor')[0];
+    assert.ok(point, 'кнопка «к этому пункту» на месте');
+    assert.equal(point.getAttribute('data-anchor-kind'), 'svod');
+    assert.equal(point.getAttribute('data-anchor-ref'), 'b1');
+    point.dispatch('click');
     await tick(2);
-    assert.equal(posts.length, 0, 'пустое замечание не уходит');
-    assert.match(text(panel), /Сначала напишите замечание/);
-
-    field.value = 'Поправить смету срочности';
-    send.dispatch('click');
-    await tick(4);
-    assert.equal(posts.length, 1);
-    assert.equal(posts[0].url, '/api/requests/t_a1b2c3d4/actions');
-    assert.equal(posts[0].body.action, 'svod_feedback');
-    assert.equal(posts[0].body.text, 'Поправить смету срочности');
-    assert.deepEqual(posts[0].body.anchor, { kind: 'block', id: 'b1' });
+    assert.equal(posts.length, 0, 'метка ничего не отправляет — поле сообщения одно');
+    const { getAnchor, clearAnchor } = await import('../web/js/views/message-point.js');
+    assert.deepEqual(getAnchor(), { kind: 'svod', ref: 'b1', label: 'Карта задачи, к блоку «Смета перевозчиков»' });
+    clearAnchor();
     mod.resetTaskMap(RID);
   } finally {
     uninstallFakeDom();

@@ -5,7 +5,7 @@
  *   #/                          — обзор комнат (views/rooms.js)
  *   #/room/<id>                 — комната, вкладка по умолчанию «Задачи» (доска)
  *   #/room/<id>/<tab>           — вкладка: tasks|composer|team|roadmap|backlog|delos|
- *                                 reports|journal|inbox|duties (порядок — TABS)
+ *                                 reports|journal|duties (порядок — TABS)
  *   #/room/<id>/request/<root>  — страница запроса
  *   #/search?q=<текст>          — глобальный поиск
  *   #/settings                  — настройки
@@ -36,10 +36,9 @@ export const TABS = [
   { id: 'delos', title: TAB_TITLES.delos, icon: 'checklist' },
   { id: 'reports', title: TAB_TITLES.reports, icon: 'report' },
   { id: 'journal', title: TAB_TITLES.journal, icon: 'history' },
-  // W26-D9: «Входящие» — записи комнаты (диктовка/вручную) и их разбор.
-  // Новые служебные вкладки — в хвосте: шапку не забивают, на узком виде
-  // первыми уходят в «Ещё ▾».
-  { id: 'inbox', title: TAB_TITLES.inbox, icon: 'inbox' },
+  // W36-P1 (Д89): «Входящие» убраны из интерфейса ПОЛНОСТЬЮ. Серверные
+  // маршруты и данные inbox остаются для совместимости; старый адрес
+  // `#/room/<id>/inbox` ниже ведёт на экран комнаты без «Такой страницы нет».
   // W26-D8: дежурства — задания Hermes по расписанию для этой комнаты.
   { id: 'duties', title: TAB_TITLES.duties, icon: 'clock' },
   // W29B-Q1: «Рецепты» — повторяющийся процесс комнаты одной кнопкой.
@@ -109,6 +108,16 @@ export function parseHash(hash) {
       route.query = Object.assign({}, query, { focus: 'input' });
       route.redirect = '#/room/' + encodeURIComponent(segments[1]) + '/tasks?focus=input';
     }
+    // W36-P1 (Д89): «Входящие» больше нет в интерфейсе. Старые адреса
+    // `#/room/<id>/inbox` (закладки, ссылки дежурств, история) ведут на экран
+    // комнаты — БЕЗ ошибки «Такой страницы нет» и без пустого экрана.
+    // Ловим и более длинные старые адреса, где `inbox` оказался лишним сегментом.
+    if (tab === 'inbox' || segments.slice(2).includes('inbox')) {
+      route.view = 'tasks-board';
+      route.tab = 'tasks';
+      route.params.tab = 'tasks';
+      route.redirect = '#/room/' + encodeURIComponent(segments[1]) + '/tasks';
+    }
     // W26-D6: вкладка комнаты называется «delos», файл вида — views/delo.js
     // (один вид на список и карточку: различие — параметры маршрута).
     if (route.view === 'delos') route.view = 'delo';
@@ -126,6 +135,13 @@ export function parseHash(hash) {
     return Object.assign(base, {
       name: 'delo', view: 'delo', id: segments[1],
       params: { id: segments[1] }, query, hash: '#/delo/' + segments[1],
+    });
+  }
+
+  // W36-P1: старый общий адрес «Входящих» без комнаты — на главную.
+  if (segments[0] === 'inbox') {
+    return Object.assign(base, {
+      name: 'home', view: 'rooms', redirect: '#/', hash: '#/inbox',
     });
   }
 

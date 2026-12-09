@@ -1,0 +1,109 @@
+/* w36-team.css — K3 волны 36 (Д90): «Команда → возможности», только чтение.
+ *
+ * Строка участника: имя и профиль, состояние субагентов, модель и лимит, причина
+ * выключения. На узком экране строка складывается в один столбец — без
+ * горизонтальной прокрутки. Только токены темы (светлая/тёмная без отдельных правил).
+ */
+
+.w36-caps .card__sub {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 0;
+  padding: 0 var(--space-3, 12px) var(--space-2, 8px);
+  line-height: 1.45;
+}
+
+.w36-caps__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+}
+
+.w36-caps__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px var(--space-3, 12px);
+  align-items: start;
+  min-width: 0;
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+  border: 1px solid var(--ui-stroke-tertiary, var(--border-subtle, var(--border)));
+  border-radius: var(--radius-md, 8px);
+  background: var(--ui-bg-quaternary, var(--surface-2, transparent));
+  overflow-wrap: anywhere;
+}
+
+.w36-caps__row.is-on {
+  border-left: 3px solid var(--ok, #2e7d32);
+}
+
+.w36-caps__row.is-off {
+  border-left: 3px solid var(--ui-stroke-secondary, var(--border));
+}
+
+.w36-caps__who {
+  min-width: 0;
+}
+
+.w36-caps__name {
+  font-size: var(--text-sm, 13px);
+  font-weight: 600;
+  color: var(--ui-text-primary, var(--text));
+  overflow-wrap: anywhere;
+}
+
+.w36-caps__profile {
+  font-size: var(--text-xs, 11px);
+  overflow-wrap: anywhere;
+}
+
+.w36-caps__state {
+  flex-shrink: 0;
+  justify-self: end;
+}
+
+.w36-caps__facts {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  min-width: 0;
+  font-size: var(--text-xs, 11px);
+  line-height: 1.5;
+}
+
+.w36-caps__fact {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.w36-caps__fact-label {
+  color: var(--ui-text-tertiary, var(--text-muted));
+}
+
+.w36-caps__reason {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  font-size: var(--text-xs, 11px);
+  line-height: 1.45;
+  color: var(--ui-text-secondary, var(--text-muted));
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 560px) {
+  .w36-caps__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .w36-caps__state {
+    justify-self: start;
+  }
+}

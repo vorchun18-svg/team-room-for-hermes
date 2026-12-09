@@ -139,7 +139,7 @@ export function highlightSegments(text, query) {
 
 /** Запасной порядок вкладок, если палитре не передали TABS. Должен совпадать
     с router.TABS (это проверяет tests/vocab.test.mjs). */
-export const TAB_ORDER = ['tasks', 'composer', 'team', 'roadmap', 'backlog', 'delos', 'reports', 'journal', 'inbox', 'duties', 'recipes', 'archive'];
+export const TAB_ORDER = ['tasks', 'composer', 'team', 'roadmap', 'backlog', 'delos', 'reports', 'journal', 'duties', 'recipes', 'archive'];
 
 /**
  * Постоянные команды палитры.

@@ -1,0 +1,214 @@
+/* w36-spec.css — K2 волны 36 (Д89): «Что изменилось в ТЗ».
+ *
+ * Блок стоит вверху блока ТЗ: только изменённые пункты, пара «было → стало»,
+ * причина, «добавлено/удалено» и строка «без изменений: N». Изменённые слова и
+ * знаки выделены цветом и подчёркиванием/зачёркиванием — видна даже правка
+ * одного символа. Только токены темы: светлая и тёмная схемы без отдельных правил.
+ */
+
+.w36-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--space-3, 12px);
+  border: 1px solid var(--ui-stroke-secondary, var(--border));
+  border-left: 3px solid var(--ui-accent, var(--accent, #4c9aff));
+  border-radius: var(--radius-md, 8px);
+  background: var(--ui-bg-tertiary, var(--surface-2, transparent));
+  overflow-wrap: anywhere;
+}
+
+.w36-changes__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+}
+
+.w36-changes__title {
+  margin: 0;
+  font-size: var(--text-sm, 13px);
+  font-weight: 600;
+  color: var(--ui-text-primary, var(--text));
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.w36-changes__count {
+  flex-shrink: 0;
+}
+
+.w36-changes__hint {
+  margin: 0;
+  font-size: var(--text-xs, 11px);
+  line-height: 1.45;
+}
+
+.w36-changes__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+}
+
+.w36-change {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: var(--space-2, 8px);
+  border: 1px solid var(--ui-stroke-tertiary, var(--border-subtle, var(--border)));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--ui-bg-quaternary, var(--surface, transparent));
+}
+
+.w36-change--changed { border-left: 2px solid var(--ui-accent, var(--accent, #4c9aff)); }
+.w36-change--added { border-left: 2px solid var(--ok, #2e7d32); }
+.w36-change--removed { border-left: 2px solid var(--danger, #c0392b); }
+
+.w36-change__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.w36-change__kind {
+  flex-shrink: 0;
+}
+
+.w36-change__title {
+  font-size: var(--text-sm, 13px);
+  font-weight: 600;
+  color: var(--ui-text-primary, var(--text));
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.w36-change__side {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.w36-change__label {
+  font-size: var(--text-xs, 11px);
+  color: var(--ui-text-tertiary, var(--text-muted));
+}
+
+.w36-change__text {
+  font-size: var(--text-sm, 13px);
+  line-height: 1.5;
+  color: var(--ui-text-primary, var(--text));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Изменённое: «было» — красное зачёркнутое, «стало» — зелёное подчёркнутое.
+ * P2-4: цвет и фон доведены до WCAG AA 4,5:1 (замер по пикселям элемента,
+ * 13 px) в обеих темах. Фон непрозрачный (смешение с --card): контраст не
+ * зависит от поверхности под блоком. Признак был/стало не только цветом —
+ * зачёркивание у «было», подчёркивание у «стало» сохранены.
+ * Тёмная тема светлее (на тёмном фоне), светлая — темнее: оба направления
+ * заданы явно, как в tokens.css. */
+:root {
+  --w36-del-ink: color-mix(in srgb, var(--danger) 60%, var(--ui-base));
+  --w36-ins-ink: color-mix(in srgb, var(--ok) 60%, var(--ui-base));
+  --w36-del-bg: color-mix(in srgb, var(--danger) 10%, var(--card));
+  --w36-ins-bg: color-mix(in srgb, var(--ok) 12%, var(--card));
+}
+
+:root[data-theme='dark'] {
+  --w36-del-ink: color-mix(in srgb, var(--danger) 48%, var(--ui-base));
+  --w36-ins-ink: color-mix(in srgb, var(--ok) 52%, var(--ui-base));
+  --w36-del-bg: color-mix(in srgb, var(--danger) 14%, var(--card));
+  --w36-ins-bg: color-mix(in srgb, var(--ok) 14%, var(--card));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] {
+    --w36-del-ink: color-mix(in srgb, var(--danger) 48%, var(--ui-base));
+    --w36-ins-ink: color-mix(in srgb, var(--ok) 52%, var(--ui-base));
+    --w36-del-bg: color-mix(in srgb, var(--danger) 14%, var(--card));
+    --w36-ins-bg: color-mix(in srgb, var(--ok) 14%, var(--card));
+  }
+}
+
+.w36-diff__del {
+  color: var(--w36-del-ink, var(--danger-ink, var(--danger, #c0392b)));
+  background: var(--w36-del-bg, var(--danger-soft, rgba(192, 57, 43, 0.12)));
+  text-decoration: line-through;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.w36-diff__ins {
+  color: var(--w36-ins-ink, var(--ok-ink, var(--ok, #2e7d32)));
+  background: var(--w36-ins-bg, var(--ok-soft, rgba(46, 125, 50, 0.12)));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.w36-change__same {
+  color: inherit;
+}
+
+.w36-change__reason {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  font-size: var(--text-xs, 11px);
+  line-height: 1.45;
+  color: var(--ui-text-secondary, var(--text-muted));
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.w36-change__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.w36-change__point {
+  flex-shrink: 0;
+}
+
+.w36-changes__same {
+  margin: 0;
+  font-size: var(--text-xs, 11px);
+}
+
+/* Подсветка самих пунктов ТЗ, к которым относится изменение. */
+.task-spec__item.w36-item--changed {
+  border-left: 3px solid var(--ui-accent, var(--accent, #4c9aff));
+  background: var(--ui-bg-tertiary, var(--surface-2, transparent));
+}
+
+.task-spec__item.w36-item--added {
+  border-left: 3px solid var(--ok, #2e7d32);
+}
+
+.task-spec__item.is-flash {
+  animation: w36-spec-flash 1.4s ease-out;
+}
+
+@keyframes w36-spec-flash {
+  0% { box-shadow: 0 0 0 2px var(--ui-accent, var(--accent, #4c9aff)); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-spec__item.is-flash { animation: none; }
+}

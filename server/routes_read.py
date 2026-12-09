@@ -760,6 +760,7 @@ class ReadRoutes:
         self._plan_view(room, rid, rec, detail)        # W32-B1: план задачи (пункты, обсуждение)
         self._spec_view(room, rid, rec, detail)
         self._delivery_view(room, rid, rec, detail)  # W34-C1: доставка ввода, «идёт работа»
+        self._reaction_view(room, rid, detail)       # W36-P2 (K1): реакция на сообщение
         self._picture_view(room, rid, rec, detail)     # W33-S2: картина свода (K2)
         self._svod_feedback_view(room, rid, detail)    # W33-S3 (K3): замечания к своду
         return 200, detail, {"ETag": http_util.etag_of(http_util.json_bytes(detail)),

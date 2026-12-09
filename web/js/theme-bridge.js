@@ -350,6 +350,26 @@ function createContext(doc) {
 }
 
 /**
+ * Отступ под кнопки окна Hermes (свернуть/развернуть/закрыть), если они лежат поверх комнаты.
+ * payload.chrome = {end, top} в px; значения проверяются как числа 0..400 / 0..120.
+ * Без сообщения (браузер, демо, тесты) ничего не меняется: переменные не заданы.
+ */
+export function applyHostChrome(payload, root) {
+  const chrome = payload && typeof payload === 'object' ? payload.chrome : null;
+  if (!chrome || typeof chrome !== 'object' || !root || !root.style) return false;
+  const end = Number(chrome.end);
+  const top = Number(chrome.top);
+  const okEnd = Number.isFinite(end) && end >= 0 && end <= 400;
+  const okTop = Number.isFinite(top) && top >= 0 && top <= 120;
+  if (!okEnd || !okTop) return false;
+  root.style.setProperty('--host-controls-end', Math.round(end) + 'px');
+  root.style.setProperty('--host-controls-top', Math.round(top) + 'px');
+  if (end > 0 || top > 0) root.dataset.hostChrome = '1';
+  else delete root.dataset.hostChrome;
+  return true;
+}
+
+/**
  * Применить сообщение хозяина к странице.
  * @returns {{applied: boolean, scheme: string|null, vars: object, rejected: Array}}
  */
@@ -359,6 +379,8 @@ export function applyMessage(payload, doc) {
 
   const ctx = createContext(target);
   const palette = buildPalette(payload, ctx.resolver);
+
+  applyHostChrome(payload, ctx.root);
 
   if (palette.scheme) {
     ctx.root.dataset.theme = palette.scheme;

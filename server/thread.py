@@ -74,6 +74,13 @@ LEAD_TOOLS = ("kanban_show", "kanban_comment", "kanban_create", "kanban_link", "
 ROLE_RU = {"orchestrator": "руководитель комнаты", "critic": "критик",
            "worker": "исполнитель", "observer": "наблюдатель"}
 
+#: W36-P2 (K4): метка «к этому пункту» в сообщении по задаче.
+ANCHOR_KINDS = ("spec", "svod", "plan")
+ANCHOR_KIND_RU = {"spec": "ТЗ", "svod": "свод", "plan": "план"}
+ANCHOR_PREFIX = "[к пункту: "
+ANCHOR_MAX_REF = 120
+ANCHOR_MAX_LABEL = 200
+
 _STATUS_RU = {"queued": "в очереди", "triage": "ждёт разбора", "scheduled": "запланирован",
               "todo": "ждёт зависимостей", "ready": "готов к работе", "running": "в работе",
               "review": "на проверке", "blocked": "ждёт решения", "done": "готов",
@@ -275,6 +282,17 @@ def _decision_status_action(text) -> str:
     return ""
 
 
+def _anchor_label_of(text) -> str:
+    """«[к пункту: Витрина] …» → «Витрина» (K4: метка видна в ленте)."""
+    raw = str(text or "")
+    if not raw.startswith(ANCHOR_PREFIX):
+        return ""
+    end = raw.find("]", len(ANCHOR_PREFIX))
+    if end < 0:
+        return ""
+    return " ".join(raw[len(ANCHOR_PREFIX):end].split())
+
+
 def _comment_item(cfg, room: dict, row, roster: dict) -> dict:
     author = str(row["author"] or "mikhail")
     mikhail = author in ("mikhail", "Михаил")
@@ -286,6 +304,9 @@ def _comment_item(cfg, room: dict, row, roster: dict) -> dict:
             "text": body, "task_id": str(row["task_id"] or "") or None,
             "kind": "message" if mikhail else "comment"}
     if mikhail:
+        anchor_label = _anchor_label_of(body)
+        if anchor_label:
+            item["anchor_label"] = anchor_label     # W36-P2 (K4)
         status_action = _decision_status_action(body)
         if status_action:
             item["svod_event"] = False          # B-47: не событие живого свода
@@ -484,6 +505,61 @@ def _validate_text(text) -> str:
                               % (len(value), MAX_TEXT),
                               detail={"field": "text", "length": len(value), "limit": MAX_TEXT})
     return value
+
+
+def normalize_anchor(raw):
+    """W36-P2 (K4): метка «к пункту» — ``{kind, ref, label}`` или ``None``.
+
+    Старые клиенты поле не шлют — это норма. Кривое значение — отказ с понятным
+    русским текстом (HTTP 400 на уровне маршрута), а не молчаливая потеря метки.
+    """
+    if raw in (None, "", {}):
+        return None
+    if not isinstance(raw, dict):
+        raise EngineWriteError("bad_request",
+                              "Метка «к пункту»: ожидается объект {kind, ref, label}.",
+                              detail={"field": "anchor"})
+    kind = str(raw.get("kind") or "").strip().lower()
+    if kind not in ANCHOR_KINDS:
+        raise EngineWriteError(
+            "bad_request",
+            "Метка «к пункту»: неизвестное место «%s». Допустимо: ТЗ (spec), "
+            "свод (svod), план (plan)." % (kind or "—"),
+            detail={"field": "anchor", "allowed": list(ANCHOR_KINDS)})
+    ref = raw.get("ref")
+    if not isinstance(ref, str) or not ref.strip():
+        raise EngineWriteError("bad_request",
+                              "Метка «к пункту»: не указан пункт — передайте ref.",
+                              detail={"field": "anchor", "part": "ref"})
+    label = raw.get("label")
+    if not isinstance(label, str) or not label.strip():
+        raise EngineWriteError("bad_request",
+                              "Метка «к пункту»: не указана подпись пункта — передайте label.",
+                              detail={"field": "anchor", "part": "label"})
+    ref = ref.strip()
+    label = label.strip()
+    if "\x00" in ref or "\x00" in label:
+        raise EngineWriteError("bad_request", "Метка «к пункту»: недопустимый символ.",
+                              detail={"field": "anchor"})
+    if len(ref) > ANCHOR_MAX_REF:
+        raise EngineWriteError("bad_request",
+                              "Метка «к пункту»: ref длиннее %d знаков." % ANCHOR_MAX_REF,
+                              detail={"field": "anchor", "part": "ref",
+                                      "length": len(ref), "limit": ANCHOR_MAX_REF})
+    if len(label) > ANCHOR_MAX_LABEL:
+        raise EngineWriteError("bad_request",
+                              "Метка «к пункту»: подпись длиннее %d знаков." % ANCHOR_MAX_LABEL,
+                              detail={"field": "anchor", "part": "label",
+                                      "length": len(label), "limit": ANCHOR_MAX_LABEL})
+    return {"kind": kind, "ref": ref, "label": label}
+
+
+def anchor_comment(anchor) -> str:
+    """Первая строка сообщения руководителю: «[к пункту: <label>]»."""
+    if not isinstance(anchor, dict):
+        return ""
+    label = " ".join(str(anchor.get("label") or "").split())
+    return (ANCHOR_PREFIX + label + "]") if label else ""
 
 
 def _attach_paths(cfg, attach) -> list:
@@ -791,13 +867,17 @@ def _last_comment_text(cfg, board: str, root: str) -> dict:
             "text": str(row["body"] or ""), "task_id": root, "kind": "message"}
 
 
-def post_message(cfg, room, rid, text, attach=None, urgent: bool = False) -> dict:
+def post_message(cfg, room, rid, text, attach=None, urgent: bool = False, anchor=None) -> dict:
     """Сообщение Михаила руководителю комнаты (Д1).
 
     Возвращает ``{message, thread, routed_to, merged}`` + диагностику ``created``:
     комментарий на корень всегда, карточка «Уточнение от Михаила» — если открытой нет
     (иначе новый текст дописывается комментарием к ней). Готовый запрос дополнительно
     уходит «На доработку», упавший — повторяется с уточнением.
+
+    W36-P2 (K4): необязательная метка ``anchor {kind, ref, label}`` дописывает в
+    начало текста для руководителя строку ``[к пункту: <label>]``; та же метка
+    видна в ленте. Кривая метка — отказ ``bad_request`` до записи.
     """
     root = assert_task_id(rid, "rid")
     room = _room(cfg, room)
@@ -806,6 +886,7 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False) -> dic
                               detail={"reason": "room_not_found"}, http_status=404)
     board = _board_of(room)
     value = _validate_text(text)
+    anchor = normalize_anchor(anchor)
     row = card_row(cfg, board, root)
     if not row:
         raise EngineWriteError("not_found", "Запрос не найден на доске комнаты.",
@@ -815,6 +896,8 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False) -> dic
     comment = NOTE_MARK + " " + value
     if attach:
         comment += "\n\nПриложенные файлы:\n" + "\n".join("- " + path for path in attach)
+    if anchor:
+        comment = anchor_comment(anchor) + "\n" + comment   # «[к пункту: …]» — первой строкой
     comment_id = _comment(cfg, board, root, comment)   # 1) сразу видно в диалоге
     note = _open_note(cfg, board, root, _tenant(room))  # 2) пакетирование
     if note:                                                 #    открытая — дописываем
@@ -825,7 +908,7 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False) -> dic
         card_id = _create_note(cfg, room, board, root, row, value, attach, lead, urgent)
         merged = False
     result = {"routed_to": lead, "merged": merged, "task_id": card_id,
-              "status": str(row.get("status") or "")}
+              "status": str(row.get("status") or ""), "anchor": anchor}
     # W34-C1 (Д77 б): журнал доставки — что и сколько знаков реально ушло.
     try:
         try:
@@ -845,6 +928,8 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False) -> dic
     message = _last_comment_text(cfg, board, root) or {
         "id": "c0", "at": int(time.time()), "author_kind": "mikhail", "author": "mikhail",
         "author_label": _owner_name(cfg), "text": comment, "task_id": root, "kind": "message"}
+    if anchor and isinstance(message, dict):
+        message["anchor"] = anchor          # K4: метка видна и в ответе, и в ленте
     result["message"], result["thread"] = message, thread
     _sync_vault(cfg, room, root)
     return result
@@ -1366,7 +1451,9 @@ def _svod_anchor_ru(anchor) -> str:
 
 __all__ = ["NOTE_MARK", "ACK_MARK", "LEAD_MARK", "NOTE_TITLE", "NOTE_TITLE_PREFIX",
            "NOTE_TITLE_ANON", "note_title", "URGENT_LINE", "LEAD_TOOLS", "ROLE_RU",
-           "get_thread", "post_message", "post_ack", "build_note_body", "build_note_instruction",
+           "ANCHOR_KINDS", "ANCHOR_KIND_RU", "ANCHOR_PREFIX", "normalize_anchor",
+           "anchor_comment", "get_thread", "post_message", "post_ack", "build_note_body",
+           "build_note_instruction",
            "note_contract_path", "ensure_note_contract_file", "author_label", "role_label",
            "card_row", "NOTE_KEY_PREFIX",
            # W14-D: ответ на вопрос — своя метка, свой бриф, своя карточка руководителю

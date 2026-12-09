@@ -87,6 +87,7 @@ COPY_TOOLS = (
     "install_desktop_plugin.py",
     "install_model_trigger.py",      # server/model_trigger.py импортирует его
     "check_dead_ends.py",            # server/stale.py и тесты «без тупиков»
+    "check_field_labels.py",         # W36-P1: у каждого видимого поля есть подпись
     "check_card_budgets.py",         # server/card_budget.py
     "check_room_memory.py",          # tests/test_decisions_registry.py
     "mock_ac1.py", "mock_batchb.py", "mock_recipes.py", "mock_storage.py",   # части мока (mock_read/mock_write/mock_server импортируют)

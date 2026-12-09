@@ -86,6 +86,27 @@
   min-width: 0;
 }
 
+/* Волна 36 (K4): блок свода и кнопка «к этому пункту» под ним. */
+.svod-pic__cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 150px;
+  max-width: 260px;
+  min-width: 0;
+}
+.svod-pic__cell > .svod-pic__block { flex: 1 1 auto; max-width: none; width: 100%; }
+.svod-pic__point.message-point {
+  align-self: flex-start;
+  padding: 0;
+  min-height: 0;
+  font-size: var(--text-sm);
+  color: var(--ui-text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.svod-pic__point.message-point:hover { color: var(--ui-text-primary); }
+
 .svod-pic__block {
   flex: 1 1 150px;
   max-width: 260px;

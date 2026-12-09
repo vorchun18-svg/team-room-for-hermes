@@ -31,6 +31,8 @@ import { agentModelLine, modelSent, openAgentModelEditor } from '../agent-model-
 import {
   guardLine, cardControls, stoppedLine, memberState, guardModeOf, guardModeLabel, MODEL_GUARD_CSS,
 } from './model-guard.js';
+// W36-P3 (K3): «Возможности участников» — только чтение, своим модулем P3.
+import { mountTeamCapabilities } from './w36-team-capabilities.js';
 
 const POLL_MS = 5000;
 // Запрос «в работе» — по этим статусам ищем живую ленту «Хода работы» (W20-FB).
@@ -91,9 +93,12 @@ export async function mount(el, ctx) {
   const errorHost = h('div', { class: 'team__error' });
   const gridHost = h('div', { class: 'team-grid' });
   const outsideHost = h('div', { class: 'team__outside' });
+  // W36-P3 (K3): «Возможности участников» — блок вкладки «Команда», без нового
+  // пункта меню и без кнопок изменения (только чтение профиля Hermes).
+  const capsHost = h('div', { class: 'team__caps' });
   const settingsHost = h('div', { class: 'team__settings' });
 
-  const root = h('div', { class: 'view__inner team' }, errorHost, headHost, gridHost, outsideHost, settingsHost);
+  const root = h('div', { class: 'view__inner team' }, errorHost, headHost, gridHost, outsideHost, capsHost, settingsHost);
   el.appendChild(root);
 
   const sumEl = h('span', { class: 'small muted team__summary' }, '');
@@ -1155,6 +1160,8 @@ export async function mount(el, ctx) {
 
   buildHead();
   await load({ silent: false });
+  // K3: возможности участников читаются один раз за визит — блок без кнопок.
+  mountTeamCapabilities(capsHost, { api, roomId }).catch(() => {});
 
   poller = pollApi(() => load({ silent: true }), POLL_MS, {
     pauseHidden: true,

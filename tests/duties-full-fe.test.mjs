@@ -92,7 +92,7 @@ test('итоговая строка черновика собирается сл
   const summary = model.draftSummary(FILLED);
   assert.match(summary, /по будням в 09:00/);
   assert.match(summary, /появилось новое/);
-  assert.match(summary, /входящие/i);
+  assert.match(summary, /в задачи комнаты/i);
   assert.match(summary, /предложить/i);
 });
 

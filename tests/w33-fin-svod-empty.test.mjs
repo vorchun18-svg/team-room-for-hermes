@@ -62,16 +62,18 @@ function makeStand(detail, posted) {
   return host;
 }
 
-test('без свода: плашка «Собрать картину» и поле «Ваши замечания»', () => {
+test('без свода: плашка «Собрать картину» и метка «к этому пункту»', () => {
   const host = makeStand(makeDetail(), []);
   const plaque = byClass(host, 'svod-pic-empty')[0];
   assert.ok(plaque, 'плашка «Собрать картину» нарисована');
   const btn = byData(plaque, 'data-action', 'picture-request')[0];
   assert.ok(btn, 'кнопка «Собрать картину»');
   assert.match(textOf(btn), /Собрать картину/);
-  const field = byClass(host, 'svod-disc__text')[0];
-  assert.ok(field, 'поле «Ваши замечания» нарисовано');
-  assert.equal(String(field.tagName).toLowerCase(), 'textarea');
+  // Волна 36: своего поля у свода больше нет — только метка в единственное поле.
+  assert.equal(byClass(host, 'svod-disc__text').length, 0, 'поля «Ваши замечания» нет');
+  const point = byData(host, 'data-action', 'point-anchor')[0];
+  assert.ok(point, 'кнопка «к этому пункту» нарисована');
+  assert.match(textOf(host), /Сообщение по задаче/);
   const empty = byClass(host, 'req-empty')[0];
   assert.ok(empty, 'прежний текст «Ответа нет» остался');
 });

@@ -21,7 +21,7 @@ import * as SDK from '@hermes/plugin-sdk'
 import * as ReactNS from 'react'
 import * as JSXNS from 'react/jsx-runtime'
 
-export const PLUGIN_VERSION = '1.12.1'
+export const PLUGIN_VERSION = '1.13.1'
 
 const ID = 'team-room'
 const NAME = 'Командные комнаты'
@@ -209,7 +209,35 @@ const HOST_TOKENS = [
 ]
 const RADIUS_TOKENS = ['--ui-radius-lg', '--ui-radius', '--radius-lg', '--radius']
 
-function hostThemePayload() {
+/**
+ * Сколько места справа сверху занимает «Свернуть / Развернуть / Закрыть» (Hermes 1.0.0).
+ * В Windows/Linux окно рисует эти кнопки внутри самой страницы хозяина (fixed, правый верхний
+ * угол, 138×34 px), поверх встроенной комнаты, и они налезали на кнопки шапки. Меряем живой
+ * блок [data-window-controls] и пересечение с областью комнаты; если блока нет — на Windows
+ * берём размеры по умолчанию. Возвращает {end, top} в px (0 — перекрытия нет).
+ */
+function hostChromeInset(view) {
+  try {
+    const box = view && typeof view.getBoundingClientRect === 'function' ? view.getBoundingClientRect() : null
+    if (!box || !box.width) return null
+    const cluster = document.querySelector('[data-window-controls]')
+    if (cluster) {
+      const c = cluster.getBoundingClientRect()
+      if (!c.width || c.left >= box.right || c.bottom <= box.top) return { end: 0, top: 0 }
+      return {
+        end: Math.max(0, Math.ceil(box.right - c.left)) + 6,
+        top: Math.max(0, Math.ceil(c.bottom - box.top))
+      }
+    }
+    const ua = String((navigator && navigator.userAgent) || '')
+    if (/Windows|Linux/i.test(ua) && box.top < 34) return { end: 144, top: 34 }
+    return { end: 0, top: 0 }
+  } catch {
+    return null
+  }
+}
+
+function hostThemePayload(view) {
   const payload = { type: 'team-room:theme', version: 1, scheme: detectTheme(), tokens: {} }
 
   try {
@@ -254,6 +282,8 @@ function hostThemePayload() {
 
     payload.tokens = tokens
     if (radius !== null) payload.radius = radius
+    const chrome = hostChromeInset(view)
+    if (chrome) payload.chrome = chrome
   } catch (error) {
     warn('чтение токенов темы: ' + String((error && error.message) || error))
   }
@@ -266,7 +296,7 @@ function sendThemeToView(view) {
   if (!view || typeof view.executeJavaScript !== 'function') return
 
   try {
-    const code = 'window.postMessage(' + JSON.stringify(hostThemePayload()) + ", '*');"
+    const code = 'window.postMessage(' + JSON.stringify(hostThemePayload(view)) + ", '*');"
     const result = view.executeJavaScript(code)
 
     if (result && typeof result.catch === 'function') {
@@ -284,7 +314,7 @@ function sendThemeToFrame(frame) {
   try {
     const target = frame && frame.contentWindow
     if (!target) return
-    target.postMessage(hostThemePayload(), '*')
+    target.postMessage(hostThemePayload(frame), '*')
   } catch (error) {
     warn('передача темы в iframe: ' + String((error && error.message) || error))
   }
@@ -696,8 +726,26 @@ function TeamRoomPage() {
       // окно хозяина закрыто
     }
 
+    // Размер окна Hermes меняется (развернуть/свернуть/потянуть край) — кнопки окна и область
+    // комнаты сдвигаются, отступ под них пересчитываем. Плюс повторы на старте: блок кнопок
+    // хозяина может появиться позже самой страницы.
+    const onResize = () => schedule()
+    const retries = [2500, 5000].map(ms => setTimeout(push, ms))
+
+    try {
+      window.addEventListener('resize', onResize)
+    } catch {
+      // окно хозяина закрыто
+    }
+
     return () => {
       clearTimeout(first)
+      retries.forEach(clearTimeout)
+      try {
+        window.removeEventListener('resize', onResize)
+      } catch {
+        // ничего
+      }
       if (pending) {
         clearTimeout(pending)
       }

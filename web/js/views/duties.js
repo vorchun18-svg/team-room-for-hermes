@@ -270,7 +270,7 @@ export function confirmText(action, item, schedule) {
         + 'Расписание в Hermes не изменится: это только предложение, применить его — вручную.';
     case 'dryrun':
       return 'Проверить «' + name + '» сейчас, ничего не записывая? '
-        + 'Это сухой прогон: покажет, что бы нашло, но во «Входящие» ничего не попадёт.';
+        + 'Это сухой прогон: покажет, что бы нашло, но в задачи комнаты ничего не попадёт.';
     case 'delete':
       return 'Убрать «' + name + '» в корзину? Задание в Hermes будет удалено по вашей команде, '
         + 'но вернуть его можно 30 дней — из корзины на этой же странице.';
@@ -460,17 +460,22 @@ export function renderDuty(item, opts = {}) {
       ? [h('span', { class: 'duty__missed' }, '· пропущено за неделю: ' + Number(item.missed_recent))]
       : [])));
 
-  // W29-P5: «Куда придёт результат» — ссылка в «Входящие» комнаты, а не догадка.
+  // W29-P5 → W36-P1: экрана «Входящие» больше нет. Результат дежурства
+  // по-прежнему пишется сервером в inbox-данные (совместимость), но человеку
+  // показываем место словами «в задачи комнаты» и ведём на доску задач.
   const deliver = item && item.deliver && typeof item.deliver === 'object' ? item.deliver : null;
   if (deliver) {
+    const isInbox = String(deliver.where || '') === 'inbox';
+    const where = isInbox ? 'в задачи комнаты' : (deliver.label || 'не в комнату');
+    const href = isInbox ? String(deliver.href || '').replace(/\/inbox\/?$/, '/tasks') : deliver.href;
     const line = h('p', { class: 'duty__deliver small', 'data-role': 'duty-deliver' },
-      icon(deliver.where === 'inbox' ? 'inbox' : 'info', { size: 12 }),
-      ' Результат: ' + (deliver.label || 'не в комнату'));
-    if (deliver.href) {
+      icon(isInbox ? 'project' : 'info', { size: 12 }),
+      ' Результат: ' + where);
+    if (href) {
       line.appendChild(h('a', {
-        class: 'duty__deliver-link', href: deliver.href,
-        title: deliver.text || 'Открыть «Входящие» комнаты',
-      }, ' — открыть входящие'));
+        class: 'duty__deliver-link', href,
+        title: (isInbox ? 'Открыть задачи комнаты' : (deliver.text || 'Открыть результат')),
+      }, isInbox ? ' — открыть задачи' : ' — открыть'));
     } else if (deliver.text) {
       line.appendChild(h('span', { class: 'muted' }, ' — ' + deliver.text));
     }
@@ -1114,7 +1119,7 @@ export async function mount(el, ctx) {
         h('p', { class: 'empty__text' },
           'Дежурство — это регулярная проверка: «каждое утро проверять, что нового в ящике», '
             + '«следить за папкой выгрузок», «проверять, не изменилась ли страница с ценами». '
-            + 'Результат придёт во «Входящие» комнаты — только если что-то изменилось. '
+            + 'Результат появится в задачах комнаты — только если что-то изменилось. '
             + 'Начните с готового шаблона: поля уже заполнены, останется поправить.'),
         h('div', { class: 'empty__actions' },
           h('button', {

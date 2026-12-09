@@ -59,6 +59,9 @@ import { isTypingTarget } from '../hotkeys.js';
 import { focusStepWhenReady, stepFromRoute } from './step-focus.js';
 // W30-E: «Результаты агентов» — кто что сделал, вывод, файл, что осталось.
 import { renderAgentResults } from './agent-results.js';
+// W36-P1: метка «к этому пункту» живёт в памяти страницы — при входе в задачу
+// её нет, при уходе она тоже не должна переехать в следующую задачу.
+import { clearAnchor } from './message-point.js';
 
 const FINAL = new Set(['done', 'failed']);
 // WAVE17-P4: опрос реже, чем раньше (было 2 с): 304 по ETag дешёвый, но и он
@@ -89,6 +92,7 @@ export async function mount(el, ctx) {
 
   const rid = String(ctx.route?.id || ctx.params?.id || '');
   let roomId = String(ctx.route?.roomId || ctx.room?.id || '');
+  clearAnchor();
 
   const root = h('div', { class: 'req' });
   el.replaceChildren(root);
@@ -526,7 +530,8 @@ export async function mount(el, ctx) {
     get detail() { return detail; },
     get backlog() { return backlog; },
     refresh, render, runAction, cloneRequest, decompose, moveTask,
-    // «Добавить сообщение руководителю» из меню «Действия» — фокус в поле диалога.
+    // «Добавить сообщение руководителю» из меню «Действия» — фокус в поле
+    // «Сообщение по задаче» внизу страницы (волна 36: поле одно).
     focusThread() {
       try {
         if (threadCtl && typeof threadCtl.focus === 'function') threadCtl.focus();
@@ -920,7 +925,7 @@ export async function mount(el, ctx) {
     // критика, картина и замечания (пакеты C2/S2). Пока они те же, узел свода
     // не пересобирается: поле замечаний и выбранная версия остаются на месте.
     const answerCard = block('svod', [synthesisOf(detail || {}), detail.status, detail.critic,
-      state.version, detail.picture, detail.svod_feedback, detail.spec, treeSig(),
+      state.version, detail.picture, detail.spec, treeSig(),
       layoutMode()], buildAnswer);
     const svodBlock = foldBlock(answerCard, {
       key: 'svod',
@@ -1028,6 +1033,8 @@ export async function mount(el, ctx) {
     // данные (вопросы, решения, ответы, шаги), а не на каждое событие ленты.
     const aside = block('aside', sliceSig(['answers', 'decisions', 'future_questions', 'id',
       'needs_you_blocked', 'next_steps', 'open_questions', 'questions_summary', 'reaction',
+      // Волна 36 (K1): новый ответ руководителя меняет блок «Нужно ваше решение».
+      'last_reaction_at',
       'stage', 'synthesis', 'status', 'archived', 'usage', 'wrong_model']), buildAside);
     page.append(h('div', { class: 'req__grid' }, main, aside));
     // W29-P2 п.4: место постоянного поля внизу страницы. Узел живёт между
@@ -1057,6 +1064,9 @@ export async function mount(el, ctx) {
         roomId,
         rid,
         detail,
+        // Волна 36 (Д89): одно поле «Сообщение по задаче» — внизу страницы;
+        // у диалога своего второго поля нет (только лента и строка-указатель).
+        composer: false,
         onSent: () => refresh({ force: true, quiet: true }),
       });
       return;
@@ -1287,6 +1297,7 @@ export async function mount(el, ctx) {
   return {
     unmount() {
       disposed = true;
+      try { clearAnchor(); } catch { /* страница уже без метки */ }
       try { store.destroy(); } catch { /* стор уже забыт */ }
       if (poller) poller.stop();
       if (deferTimer) { clearTimeout(deferTimer); deferTimer = null; }

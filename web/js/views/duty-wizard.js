@@ -494,10 +494,10 @@ export function createWizard(opts = {}) {
       toggles(NOTIFY, doc.notify, (list) => set({ notify: list }), 'notify')));
     // W29-P5: «куда придёт результат» — одной строкой, без догадок.
     box.appendChild(h('p', { class: 'dw__deliver small dw__field--wide', 'data-role': 'duty-deliver' },
-      icon('inbox', { size: 13 }),
-      ' Куда придёт результат: «Входящие» комнаты ' + (doc.room ? '«' + doc.room + '»' : '')
+      icon('project', { size: 13 }),
+      ' Куда придёт результат: задачи комнаты ' + (doc.room ? '«' + doc.room + '»' : '')
         + ' — при изменении. Без изменений останется тихая строка в истории. '
-        + 'Открыть: раздел «Входящие» комнаты.'));
+        + 'Открыть: вкладка «Задачи» комнаты.'));
     box.appendChild(h('p', { class: 'dw__summary small dw__field--wide', 'data-role': 'duty-summary' },
       'Получится: ' + (doc.title || 'без названия') + ' — ' + summaryText(doc)));
     return box;

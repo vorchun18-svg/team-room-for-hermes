@@ -521,6 +521,27 @@ def _push_reasoning(cfg, board: str, card_id: str, reasoning: str) -> list:
         return [{"id": card_id, "reason": str(exc)[:160]}]
 
 
+def _caps():
+    """Модуль возможностей участников (W36-P2 K3) — ленивый импорт."""
+    try:
+        from . import team_capabilities as mod
+    except ImportError:                      # pragma: no cover - плоский импорт
+        import team_capabilities as mod      # type: ignore
+    return mod
+
+
+def _with_subagents_line(cfg, profile: str, body: str) -> str:
+    """Строка про субагентов — ТОЛЬКО профилям с включённым delegation (K3).
+
+    Источник — ``config.yaml`` профиля (``team_capabilities``). У выключенных
+    тело остаётся байт-в-байт прежним: ни строки, ни упоминания.
+    """
+    try:
+        return _caps().add_line(cfg, profile, body)
+    except Exception:                        # noqa: BLE001 - строка вторична
+        return body
+
+
 def create_request(cfg, room: dict, slug: str, title: str, body: str, *,
                    brief: bool = False, idem_key: str | None = None,
                    model_profile: str | None = None,
@@ -560,6 +581,8 @@ def create_request(cfg, room: dict, slug: str, title: str, body: str, *,
     lead = str((room.get("orchestrator") or "")).strip() if leader_ready else ""
     if lead:
         body = body.rstrip() + "\n\n" + ROOT_LEADER_RULES
+        # W36-P2 (K3): строка про субагентов — только если профиль её разрешает.
+        body = _with_subagents_line(cfg, lead, body)
     # W13-A: руководитель создаёт карточки детей сам — в теле должно быть прямо сказано,
     # какая модель/провайдер выбраны для каждого исполнителя (иначе движок берёт модель
     # профиля: именно так работа уходила на `glm-5.3-flash` вместо выбранной в комнате).
@@ -713,6 +736,7 @@ def create_subtask_request(cfg, room: dict, slug: str, title: str, body: str,
     if assignee:
         assignee = assert_profile(cfg, assignee, allow_unassign=False, field="assignee")
     body = with_context_pack(cfg, room, body)
+    body = _with_subagents_line(cfg, assignee, body)          # W36-P2 (K3)
     body = _with_models_block(cfg, room, body)
     model_args, settings = _model_args(cfg, room, assignee) if assignee else ([], {})
     key = str(idem_key or ("r-sub-%s" % hashlib.sha1(body.encode("utf-8")).hexdigest()[:10]))
@@ -799,6 +823,7 @@ def create_child_card(cfg, room: dict, board: str, parent_id: str, assignee: str
     body = body if isinstance(body, str) else str(body or "")
     if proposal:
         body = mark_proposal(body, "ветка предложена, а не создана человеком")
+    body = _with_subagents_line(cfg, assignee, body)          # W36-P2 (K3)
     key = idem_key or f"tr-{kind}-{parent_id}-{hashlib.sha1(body.encode('utf-8')).hexdigest()[:10]}"
     model_args, settings = (_routine_args(cfg, room, assignee) if routine
                             else _model_args(cfg, room, assignee))

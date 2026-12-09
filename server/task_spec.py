@@ -818,12 +818,23 @@ def view(cfg, room, rid: str, thread=None, meta=None) -> dict:
     version = int(store.get("version") or 0)
     out_of_sync = bool(declared and declared > version)
     result = _result_view(store)
+    # W36-P2 (K2): что изменилось в ТЗ между сохранёнными версиями v(N-1) → vN.
+    # Считается по файлам, без моделей; причины — только из блока `changes`.
+    changes = None
+    try:
+        from . import spec_changes as changes_mod       # noqa: PLC0415 - цикл импортов
+        reasons = changes_mod.leader_reasons(cfg, room, rid, thread, meta)
+        changes = changes_mod.changes_for(cfg, rid, version, reasons)
+    except Exception:                        # noqa: BLE001 - сравнение вторично
+        changes = None
     return {"state": state,
             "version": int(store.get("version") or 0),
             "title": store.get("title") or "",
             "goal": store.get("goal") or "",
             "results": list(store.get("results") or []),
             "items": _items_view(store),
+            # W36-P2 (K2): «было → стало» по пунктам между версиями; v1 → null.
+            "changes": changes,
             # W35-B (Д85): строка «Что будет результатом» и честный признак,
             # что руководитель её не дал — клиент показывает подсказку, а отчёт
             # по результату без неё не построится (спросит человека).
@@ -854,6 +865,8 @@ def summary(cfg, room, rid: str, thread=None, meta=None) -> dict:
             "passed": full["final_check"]["passed"], "total": full["final_check"]["total"],
             "open_items": full["open_items"], "can_approve": full["can_approve"],
             "block_reason": full["block_reason"],
+            # W36-P2 (K2): «что изменилось в ТЗ» — необязательное поле.
+            "changes": full.get("changes"),
             # W35-B (Д85): строка «Что будет результатом» видна уже в детали задачи.
             "result": full.get("result"),
             "result_missing": bool(full.get("result_missing")),

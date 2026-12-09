@@ -21,6 +21,7 @@ try:  # пакетный и «плоский» импорт
     from . import passports as passports_mod
     from . import tasks_board as board_mod
     from . import engine_write as engine_write_mod
+    from . import thread as thread_mod
     from .app_common import (ACTION_ALLOWED, ACTION_REQUIRED, ACTION_TEXT, AUTHOR_MAXIM, BACKLOG_STATUSES,
                              MAX_ATTACH, MAX_NOTE, MAX_TEXT, PATCH_FIELDS, REPORT_KEY_RE, TASK_ID_RE,
                              UNASSIGN_VALUES, derive_title, err, has_nul, make_slug, profile_ok,
@@ -41,6 +42,7 @@ except ImportError:  # pragma: no cover
     import passports as passports_mod  # type: ignore
     import tasks_board as board_mod  # type: ignore
     import engine_write as engine_write_mod  # type: ignore
+    import thread as thread_mod  # type: ignore
     from app_common import (ACTION_ALLOWED, ACTION_REQUIRED, ACTION_TEXT, AUTHOR_MAXIM,  # type: ignore
                             BACKLOG_STATUSES, MAX_ATTACH, MAX_NOTE, MAX_TEXT, PATCH_FIELDS,
                             REPORT_KEY_RE, TASK_ID_RE, UNASSIGN_VALUES, derive_title, err, has_nul,
@@ -77,17 +79,21 @@ def remember_decision(cfg, room: dict, root_id: str, decision_id: str, status: s
         return {"error": str(exc)[:200]}
 
 
-def message_fingerprint(text: str, attach, urgent: bool) -> str:
+def message_fingerprint(text: str, attach, urgent: bool, anchor=None) -> str:
     """Отпечаток сообщения для дедупликации (W20-C1 §1.3, B-39).
 
-    Один автор (Михаил), текст без лишних пробелов, вложения и «срочность».
+    Один автор (Михаил), текст без лишних пробелов, вложения, «срочность» и
+    метка «к пункту» (W36-P2 K4): тот же текст с другой меткой — другое сообщение.
     Тот же отпечаток в окне 120 с ⇒ это повтор, а не второе сообщение.
     """
+    anchor = anchor if isinstance(anchor, dict) else {}
     body = "\u0001".join([
         str(AUTHOR_MAXIM),
         " ".join(str(text or "").split()),
         "\u0000".join(str(path) for path in (attach or [])),
         "1" if urgent else "0",
+        "%s\u0000%s\u0000%s" % (anchor.get("kind") or "", anchor.get("ref") or "",
+                               anchor.get("label") or ""),
     ])
     return hashlib.sha1(body.encode("utf-8")).hexdigest()[:20]
 
@@ -1019,6 +1025,12 @@ class WriteRoutes:
         urgent = body.get("urgent")
         if urgent is not None and not isinstance(urgent, bool):
             raise err(400, "urgent: true или false", field="urgent")
+        # W36-P2 (K4): необязательная метка «к этому пункту». Кривая — 400 с
+        # понятным русским текстом ДО записи (ни комментария, ни карточки).
+        try:
+            anchor = thread_mod.normalize_anchor(body.get("anchor"))
+        except thread_mod.EngineWriteError as exc:
+            raise err(400, exc.message_ru, exc.code, **dict(exc.detail or {})) from None
         # W20-C1 §1.3 (B-39): повтор нажатия не создаёт второе сообщение.
         # Ключ — `client_id` нажатия, и дополнительно «тот же текст от того же
         # автора» в окне 120 с: диктовка уходила дважды из двух окон вкладки.
@@ -1032,7 +1044,7 @@ class WriteRoutes:
         slots = []
         if client_id:
             slots.append("%s:cid:%s" % (rid, client_id))
-        slots.append("%s:txt:%s" % (rid, message_fingerprint(text, attach, bool(urgent))))
+        slots.append("%s:txt:%s" % (rid, message_fingerprint(text, attach, bool(urgent), anchor)))
         for slot in slots:
             replay = idem_mod.GUARD.replay(slot, scope="messages")
             if replay is not None:
@@ -1042,13 +1054,21 @@ class WriteRoutes:
                 return 200, replay, {"Cache-Control": "no-store"}
         with self.engine():
             res = self.call("thread", "post_message",
-                            ((self.cfg, room, rid, text), {"attach": attach, "urgent": bool(urgent)}),
-                            ((self.cfg, room.get("id"), rid, text), {"attach": attach}))
+                            ((self.cfg, room, rid, text), {"attach": attach, "urgent": bool(urgent),
+                                                           "anchor": anchor}),
+                            ((self.cfg, room.get("id"), rid, text), {"attach": attach,
+                                                                    "anchor": anchor}))
         if not isinstance(res, dict) or not res.get("message"):
             raise ApiError(502, "Сообщение записано, но ответ пуст — обновите страницу",
                            detail={"rid": rid})
         payload = {"message": res["message"], "thread": res.get("thread") or [],
-                   "routed_to": res.get("routed_to"), "merged": bool(res.get("merged"))}
+                   "routed_to": res.get("routed_to"), "merged": bool(res.get("merged")),
+                   "anchor": res.get("anchor")}
+        # W36-P2 (K1): та же лента, что в детали, — с реакциями у сообщений человека.
+        try:
+            self._reaction_view(room, rid, payload)
+        except Exception as exc:  # noqa: BLE001 - ответ важнее поля
+            self.log.warning("реакция в ответе на сообщение %s: %s" % (rid, exc))
         for key in ("task_id", "status", "revision", "retry"):
             if res.get(key) is not None:
                 payload[key] = res[key]

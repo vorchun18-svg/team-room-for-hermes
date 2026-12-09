@@ -30,6 +30,10 @@ import { createAttachPicker } from '../attach-picker.js';
 import { branchMeta, taskHref } from './proposal-card.js';
 import { planModel, planSummaryChips, specModel, specSummaryChips } from './task-plan-model.js';
 import { buildSpecPanel, SPEC_HINTS, approveState } from './task-spec.js';   // W33-C1: единый блок «ТЗ и план» (K1)
+import { pointButton } from './message-point.js';                            // W36-P1: метка K4
+// W36-P3 (K2): при изменениях ТЗ существующая кнопка `spec_approve` подписывается
+// «Подтвердить изменения» — это та же кнопка, новых действий нет.
+import { approveLabel } from './w36-spec-changes.js';
 
 /** Стили блока — отдельным файлом (ensureCss дедуплицирует по href). */
 export const PLAN_CSS = 'css/task-plan.css';
@@ -141,7 +145,7 @@ export function buildTaskPlan(opts = {}) {
 
     if (model.items.length) {
       body.appendChild(h('ol', { class: 'task-plan__items', 'data-plan-items': String(model.items.length) },
-        model.items.map((item) => itemRow(item))));
+        model.items.map((item, i) => itemRow(item, i))));
     } else {
       body.appendChild(h('div', { class: 'task-plan__empty small muted' },
         'В плане пока нет пунктов — руководитель пришлёт их после изучения задачи.'));
@@ -214,7 +218,7 @@ export function buildTaskPlan(opts = {}) {
 
   /* ── пункт плана ────────────────────────────────────────────────────── */
 
-  function itemRow(item) {
+  function itemRow(item, i) {
     const row = h('li', {
       class: 'task-plan__item task-plan__item--' + item.status,
       'data-plan-item': item.id,
@@ -229,6 +233,16 @@ export function buildTaskPlan(opts = {}) {
         'data-plan-status': item.status,
         title: 'Состояние пункта: ' + item.statusLabel,
       }, item.statusLabel)));
+    // Волна 36 (K4): необязательная метка «к этому пункту» — без отдельного окна.
+    // Неизвестное состояние сервера — без действий (правило волны 32): кнопок нет.
+    if (model.known) {
+      const point = pointButton({
+        kind: 'plan', ref: item.id,
+        label: 'План, пункт ' + (Number(i) + 1 || '') + ': ' + txt(item.text, 60),
+        className: 'task-plan__point',
+      });
+      if (point) row.appendChild(h('div', { class: 'task-plan__point-row' }, point));
+    }
     if (item.needsMaterial) {
       row.appendChild(h('div', { class: 'task-plan__material small' },
         icon('attach', { size: 11 }),
@@ -476,13 +490,22 @@ export function buildTaskPlan(opts = {}) {
    */
   function specApproveButton(gate) {
     const blocked = Boolean(gate && gate.canApprove === false && gate.blockReason);
+    // K2 волны 36: есть изменения — та же кнопка `spec_approve` называется
+    // «Подтвердить изменения». Блокировка по открытым пунктам главнее подписи.
+    const confirming = approveLabel(detail.spec);
+    const label = blocked
+      ? (confirming ? 'Подтвердить изменения — пока нельзя' : 'Согласовать — пока нельзя')
+      : (confirming || 'Согласовать ТЗ и план');
+    const title = blocked ? gate.blockReason
+      : (confirming ? 'Подтвердить изменения в ТЗ — это прежнее согласование: работа пойдёт по новой версии.'
+        : SPEC_HINTS.approve);
     const approve = h('button', {
       type: 'button', class: 'btn btn--primary btn--sm task-plan__approve',
       'data-action': 'spec-approve',
       disabled: blocked ? true : null,
       'aria-disabled': blocked ? 'true' : 'false',
-      title: blocked ? gate.blockReason : SPEC_HINTS.approve,
-    }, icon('check-all', { size: 12 }), blocked ? 'Согласовать — пока нельзя' : 'Согласовать ТЗ и план');
+      title,
+    }, icon('check-all', { size: 12 }), label);
     if (!blocked) approve.addEventListener('click', () => approveSpec(approve));
     return approve;
   }

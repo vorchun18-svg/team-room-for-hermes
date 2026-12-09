@@ -1,4 +1,4 @@
-# Комната команды (Team Room) 1.12.1
+# Комната команды (Team Room) 1.13.1
 
 [![CI](https://github.com/vorchun18-svg/team-room-for-hermes/actions/workflows/ci.yml/badge.svg)](https://github.com/vorchun18-svg/team-room-for-hermes/actions/workflows/ci.yml)
 

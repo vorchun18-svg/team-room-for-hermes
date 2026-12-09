@@ -10,9 +10,12 @@
  *        text_md, history[{version,at,reason,added[]}], approved_at,
  *        final_check{state,at,passed,total,items[{id,verdict,where,note}]}}}
  *   POST /api/requests/<id>/actions:
- *        spec_comment {text, attachments?} — одно сообщение руководителю;
  *        spec_approve — то же, что plan_approve (ТЗ и план — одна сущность);
  *        spec_reopen.
+ *
+ * Волна 36 (P1): у блока ТЗ больше нет своего поля замечаний. Слова человеку —
+ * ОДНО поле «Сообщение по задаче» внизу страницы; внутри пункта стоит кнопка
+ * «к этому пункту» — необязательная метка K4, без отдельного окна.
  *
  * Что видит человек:
  *   * цель (для простой задачи — одна строка цели, без пунктов);
@@ -21,8 +24,7 @@
  *     частично) и «где лежит»;
  *   * итоговую сверку критика по пунктам;
  *   * историю версий: «добавлено по вашему замечанию…»;
- *   * «Обсудить» — поле + диктовка (общий `dictation-auto`) + вложения (общий
- *     `attach-picker.js`), отправка одним сообщением `spec_comment`.
+ *   * «Согласовать» и «Вернуть в обсуждение».
  *
  * Все возможности плана волны 32 остаются в `task-plan.js`; этот модуль только
  * дополняет блок сверху и снизу. Нет данных (`state: none`) — панели нет:
@@ -33,9 +35,11 @@
 
 import { h, timeAgo } from '../util.js';
 import { icon } from '../icons.js';
-import { ensureCss, field } from '../ui.js';
-import { createAttachPicker } from '../attach-picker.js';
+import { ensureCss } from '../ui.js';
+import { pointButton } from './message-point.js';
 import { specModel } from './task-plan-model.js';
+// Волна 36 (K2): «Что изменилось в ТЗ» — своим модулем P3.
+import { fillSpecChanges } from './w36-spec-changes.js';
 
 /** Стили панели — отдельным файлом (ensureCss дедуплицирует по href). */
 export const SPEC_CSS = 'css/task-spec.css';
@@ -44,19 +48,9 @@ export const SPEC_CSS = 'css/task-spec.css';
 export const SPEC_HINTS = {
   approve: 'Согласовать ТЗ и план: работа начнётся по пунктам-критериям, руководитель раздаст её исполнителям.',
   reopen: 'Вернуть ТЗ и план в обсуждение: пункты снова можно править, работа по ним приостанавливается.',
-  comment: 'Замечание уходит руководителю одним сообщением. Если оно шире ТЗ, он допишет ТЗ новой версией и скажет об этом.',
-  // Волна 34 (Д79): у поля своя роль. Идеи и доработки по результату — в Своде,
-  // здесь только правка пунктов и согласование. Подпись «куда уйдёт» — эта строка.
-  field: 'Здесь только правка пунктов ТЗ и плана. Идеи и доработки по результату — в Своде.',
-  fieldPlaceholder: 'Что поправить в пунктах ТЗ и плана — текстом или диктовкой…',
+  comment: 'Слова по пункту уходят руководителю одним сообщением по всей задаче: нажмите «к этому пункту» в строке пункта — метка встанет в поле сообщения внизу страницы.',
+  point: 'Поставить метку «к этому пункту» и перейти к единственному полю «Сообщение по задаче»',
 };
-
-/**
- * Черновики замечаний по задачам. Переживают пересборку блока при обновлении
- * страницы (опрос раз в 5 с): набранный текст не исчезает, пока его не
- * отправили. Ключ — id задачи, чтобы два блока не путались.
- */
-const DRAFTS = new Map();
 
 /* ───────────────────────────────────────────────────────────── помощники */
 
@@ -162,8 +156,6 @@ export function buildSpecPanel(opts = {}) {
   if (!initial.present) return null;
 
   const api = o.api || null;
-  const toast = typeof o.toast === 'function' ? o.toast : () => {};
-  const refresh = typeof o.refresh === 'function' ? o.refresh : null;
   const requestId = txt(o.requestId, 40);
   if (!requestId) return null;
 
@@ -173,11 +165,18 @@ export function buildSpecPanel(opts = {}) {
   let model = initial;
   // Волна 34 (K3): что мешает согласованию — открытые пункты и причина.
   let approve = approveState(detail.spec);
+  // Волна 36 (K2): что изменилось в ТЗ — из сводки детали, затем из полного ТЗ.
+  let changes = detail.spec && typeof detail.spec === 'object' ? detail.spec.changes : null;
   let loading = !initial.detailed;
   let failText = '';
 
   const top = h('div', { class: 'task-spec', 'data-spec-state': model.state });
-  const bottom = h('div', { class: 'task-spec task-spec--discuss' });
+  // Волна 36: своего поля у ТЗ больше нет. Внизу — только подпись, где слова
+  // человеку: единственное поле «Сообщение по задаче» внизу страницы.
+  const bottom = h('div', { class: 'task-spec task-spec--point' },
+    h('p', { class: 'task-spec__point-hint small muted' },
+      'Слова по пункту уходят руководителю одним сообщением по всей задаче. ',
+      'Нажмите «к этому пункту» в строке пункта — метка встанет в поле «Сообщение по задаче» внизу страницы.'));
   // W34-F (P3-2): свои кнопки блока ТЗ — «Согласовать» живёт ЗДЕСЬ, а не
   // отдельной строкой над блоком. Узел постоянный: paint() его не теряет.
   const actions = h('div', { class: 'task-spec__actions' });
@@ -205,6 +204,15 @@ export function buildSpecPanel(opts = {}) {
       if (model.items.length || model.result.present || model.resultMissing) {
         top.appendChild(itemsBlock(model));
       }
+      // W36-P3 (K2): точка подключения — сюда P3 вставляет блок «что изменилось в
+      // ТЗ» (подсветка изменённых пунктов, «было → стало», «без изменений: N»).
+      // Модуль сам поднимает непустой блок вверх блока ТЗ: человек видит правки
+      // раньше полного списка пунктов.
+      const changesSlot = h('div', {
+        class: 'task-spec__changes-slot', 'data-w36-spec-changes': '1',
+      });
+      top.appendChild(changesSlot);
+      fillSpecChanges(changesSlot, changes, { root: top });
       // Простая задача — одна строка цели: сверку и историю не показываем,
       // пока их нет по смыслу (нет пунктов и версий).
       if (!model.simple && model.finalCheck.present
@@ -242,8 +250,8 @@ export function buildSpecPanel(opts = {}) {
       icon('warning', { size: 13 }),
       h('span', { class: 'task-spec__notice-text' }, ' ' + text + '. '),
       h('span', { class: 'task-spec__notice-why small' },
-        'Правка не попала в ТЗ. Напишите руководителю в ленте задачи — новую версию он '
-        + 'пришлёт блоком ТЗ.'));
+        'Правка не попала в ТЗ. Напишите в «Сообщение по задаче» внизу страницы — новую версию '
+        + 'руководитель пришлёт блоком ТЗ.'));
   }
 
   /**
@@ -429,6 +437,14 @@ export function buildSpecPanel(opts = {}) {
         'Не указано, что будет результатом — отчёт спросит вас'));
     }
     if (meta.childNodes.length) row.appendChild(meta);
+    // Волна 36 (K4): метка «к этому пункту» — без отдельного окна.
+    const point = pointButton({
+      kind: 'spec', ref: r.id || 'result',
+      label: 'ТЗ, что будет результатом',
+      title: SPEC_HINTS.point,
+      className: 'task-spec__point',
+    });
+    if (point) row.appendChild(h('div', { class: 'task-spec__item-actions' }, point));
     return row;
   }
 
@@ -462,6 +478,14 @@ export function buildSpecPanel(opts = {}) {
     }
     if (it.updatedAt) meta.appendChild(h('span', { class: 'task-spec__when' }, '· ' + timeAgo(it.updatedAt)));
     if (meta.childNodes.length) row.appendChild(meta);
+    // Волна 36 (K4): кнопка внутри пункта ставит необязательную метку.
+    const point = pointButton({
+      kind: 'spec', ref: it.id,
+      label: 'ТЗ, пункт ' + (i + 1) + ': ' + txt(it.text, 60),
+      title: SPEC_HINTS.point,
+      className: 'task-spec__point',
+    });
+    if (point) row.appendChild(h('div', { class: 'task-spec__item-actions' }, point));
     return row;
   }
 
@@ -523,100 +547,6 @@ export function buildSpecPanel(opts = {}) {
     return box;
   }
 
-  /* ── «Обсудить ТЗ и план»: поле + диктовка + вложения ───────────────── */
-
-  function discussion() {
-    // Неизвестное состояние — без кнопок: отправлять некуда, сервер такого не знает.
-    if (!model.known) return;
-    // Волна 34 (Д79): у поля своя роль — только правка пунктов и согласование.
-    // Идеи и доработки по результату живут в Своде, и подпись говорит это прямо.
-    bottom.appendChild(h('div', { class: 'task-spec__cap' }, 'Правка пунктов ТЗ и плана'));
-    bottom.appendChild(h('p', { class: 'task-spec__discuss-hint small muted' }, SPEC_HINTS.comment));
-
-    const ta = h('textarea', {
-      class: 'textarea task-spec__input', rows: 3,
-      placeholder: SPEC_HINTS.fieldPlaceholder,
-      'aria-label': 'Замечание к пунктам ТЗ и плана',
-      // Общий helper поля (D1) читает `data-field-hint`; подпись видна и без него.
-      'data-field-hint': SPEC_HINTS.field,
-    });
-    // Набранное не теряется при пересборке блока (опрос страницы раз в 5 с).
-    ta.value = DRAFTS.get(requestId) || '';
-    ta.addEventListener('input', () => {
-      const value = String(ta.value || '');
-      if (value) DRAFTS.set(requestId, value);
-      else DRAFTS.delete(requestId);
-    });
-    const picker = createAttachPicker({
-      api, toast, prefix: 'spec-attach', title: 'Файл к замечанию по ТЗ',
-      label: 'Прикрепить', buttonClass: 'btn btn--ghost btn--sm', rowOnAdd: false,
-    });
-    const sendBtn = h('button', {
-      type: 'button', class: 'btn btn--primary btn--sm task-spec__send',
-      'data-action': 'spec-comment-send', title: SPEC_HINTS.comment,
-    }, icon('send', { size: 11 }), 'Отправить');
-    const errLine = h('div', { class: 'task-spec__send-err small hidden', role: 'alert' });
-
-    const setErr = (text) => {
-      errLine.textContent = text || '';
-      if (text) errLine.classList.remove('hidden');
-      else errLine.classList.add('hidden');
-    };
-
-    async function submit() {
-      const text = String(ta.value || '').trim();
-      const files = picker.goodPaths();
-      if (!text && !files.length) {
-        setErr('Напишите замечание или приложите файл — пустое сообщение отправить нельзя.');
-        try { ta.focus({ preventScroll: true }); } catch { /* старый браузер */ }
-        toast('Напишите замечание — пустое сообщение отправить нельзя', 'warn');
-        return;
-      }
-      const blocked = picker.blocked();
-      if (blocked) {
-        setErr('Файл «' + txt(blocked.name || blocked.path, 120) + '» прикрепить нельзя: причина видна на его чипе.');
-        return;
-      }
-      if (!api || typeof api.post !== 'function') {
-        setErr('Нет связи с приложением — замечание не отправлено.');
-        return;
-      }
-      if (sendBtn.disabled) return;
-      sendBtn.disabled = true;
-      setErr('');
-      try {
-        const body = { action: 'spec_comment' };
-        if (text) body.text = text;
-        if (files.length) body.attachments = files;
-        await api.post(base + '/actions', body);
-        ta.value = '';
-        DRAFTS.delete(requestId);
-        picker.clear();
-        toast('Замечание отправлено руководителю — ответ придёт новой версией ТЗ и плана', 'ok');
-        if (refresh) await refresh({ force: true });
-      } catch (err) {
-        setErr((err && err.message) || 'Не удалось отправить — попробуйте ещё раз');
-        toast((err && err.message) || 'Не удалось отправить — попробуйте ещё раз', 'danger');
-        sendBtn.disabled = false;
-      }
-    }
-
-    sendBtn.addEventListener('click', submit);
-    ta.addEventListener('keydown', (ev) => {
-      if (ev && ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); submit(); }
-    });
-
-    // Общий helper поля (D1): подпись «куда уйдёт» приходит параметром `hint`,
-    // своих копий обёртки здесь нет.
-    const fieldBox = field({ control: ta, hint: SPEC_HINTS.field });
-    fieldBox.classList.add('task-spec__field');
-    bottom.appendChild(fieldBox);
-    bottom.appendChild(h('div', { class: 'task-spec__attach-row' },
-      picker.button, picker.chipsHost, picker.row));
-    bottom.appendChild(h('div', { class: 'task-spec__send-row' }, sendBtn));
-    bottom.appendChild(errLine);
-  }
-
   /* ── загрузка полного ТЗ (в детали — только сводка K1) ──────────────── */
 
   async function load() {
@@ -629,6 +559,13 @@ export function buildSpecPanel(opts = {}) {
       const res = await api.get(base + '/spec');
       const full = specModel(res);
       if (full.present) model = full;
+      // K2 (волна 36): полное ТЗ тоже несёт `changes`; берём только если поле
+      // действительно пришло, иначе остаётся сводка детали.
+      const rawSpec = res && res.spec && typeof res.spec === 'object' ? res.spec : res;
+      if (rawSpec && typeof rawSpec === 'object'
+        && Object.prototype.hasOwnProperty.call(rawSpec, 'changes')) {
+        changes = rawSpec.changes;
+      }
       // Волна 34 (K3): полное ТЗ несёт open_items/can_approve/block_reason;
       // если в нём их ещё нет — берём сводку детали (мок C1 кладёт их туда).
       const nextApprove = approveState(res, detail.spec);
@@ -643,7 +580,6 @@ export function buildSpecPanel(opts = {}) {
   }
 
   paint();
-  discussion();
   load();
 
   return { top, bottom, actions, model: () => model, approve: () => approve, reload: load };
@@ -659,7 +595,8 @@ function leadText(m) {
     return 'ТЗ и план согласованы. Работа идёт по пунктам-критериям ниже; итоговую сверку делает критик.';
   }
   if (m.state === 'discussing') {
-    return 'ТЗ и план обсуждаются: замечание ниже уходит руководителю одним сообщением, ответ — новой версией.';
+    return 'ТЗ и план обсуждаются: поставьте метку «к этому пункту» у нужной строки и напишите '
+      + 'в «Сообщение по задаче» — ответ придёт новой версией.';
   }
   if (m.simple) {
     return 'Руководитель составил короткое ТЗ: цель одной строкой. Для несложной задачи этого достаточно — '

@@ -22,6 +22,7 @@
  */
 
 import { h } from '../util.js';
+import { pointButton } from './message-point.js';
 import { icon } from '../icons.js';
 import { mdBlock, ensureCss } from '../ui.js';
 import { openArtifactPath } from './request-parts.js';
@@ -175,7 +176,7 @@ export function buildPicture(opts = {}) {
       const tile = h('button', {
         type: 'button', class: 'svod-pic__block', 'data-block': b.id,
         'data-status': b.status, role: 'listitem',
-        title: (b.text ? b.text + '\n' : '') + 'Выбрать ' + pic.labels.block + ' для замечания',
+        title: (b.text ? b.text + '\n' : '') + 'Выбрать ' + pic.labels.block + ' для сообщения по задаче',
       },
       h('span', { class: 'svod-pic__block-top' },
         h('span', { class: 'svod-pic__num', 'aria-hidden': 'true' }, String(i + 1)),
@@ -184,8 +185,15 @@ export function buildPicture(opts = {}) {
         STATUS_RU[b.status] || 'не решено'),
       b.text ? h('span', { class: 'svod-pic__fn' }, b.text) : null);
       tile.addEventListener('click', () => onAnchor({ kind: 'block', id: b.id, title: b.title }));
+      // Волна 36 (K4): кнопка «к этому пункту» внутри блока свода — без окна.
+      const point = pointButton({
+        kind: 'svod', ref: b.id,
+        label: 'Свод, ' + pic.labels.block + ' «' + txt(b.title, 60) + '»',
+        className: 'svod-pic__point',
+      });
+      const cell = h('div', { class: 'svod-pic__cell' }, tile, point);
       tiles.push(tile);
-      row.appendChild(tile);
+      row.appendChild(cell);
       if (next && pic.edges.some((e) => e.from === b.id && e.to === next.id)) {
         row.appendChild(h('span', { class: 'svod-pic__arrow', 'aria-hidden': 'true' },
           icon('arrow-right', { size: 12 })));

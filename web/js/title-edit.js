@@ -16,6 +16,7 @@
 import { h } from './util.js';
 import { icon } from './icons.js';
 import { ensureCss } from './ui.js';
+import { attachMic } from './dictation-auto.js';
 import {
   titleShortOf, titleHint, titleLockedOf, lockHint, lockNote,
   renameBody, validateTitle, applyTitlePayload,
@@ -43,11 +44,17 @@ export function buildTitleBlock(opts = {}) {
   const input = h('input', {
     class: 'input req__title-input',
     type: 'text',
+    id: 'req-title-input',
     maxlength: '120',
     spellcheck: 'false',
     'data-keep': 'request-title',
-    'aria-label': 'Название задачи',
+    'aria-label': 'Новое название задачи',
   });
+  // Д87: видимая подпись у поля правки названия — «зачем это поле». Пока
+  // название не правят, подписи нет: обычная шапка остаётся шапкой.
+  const inputLabel = h('label', {
+    class: 'req__titlelabel', for: 'req-title-input', hidden: true,
+  }, 'Новое название задачи');
 
   const editBtn = h('button', {
     class: 'btn btn--ghost btn--icon btn--sm req__titlebtn',
@@ -81,7 +88,7 @@ export function buildTitleBlock(opts = {}) {
 
   const block = h('div', { class: 'req__titleblock', 'data-key': 'request-title' },
     titleEl,
-    h('div', { class: 'req__titleedit' }, input, okBtn, cancelBtn),
+    h('div', { class: 'req__titleedit' }, inputLabel, input, okBtn, cancelBtn),
     editBtn,
     lockBtn);
 
@@ -107,6 +114,7 @@ export function buildTitleBlock(opts = {}) {
     editBtn.hidden = state.editing;
     okBtn.hidden = !state.editing;
     cancelBtn.hidden = !state.editing;
+    inputLabel.hidden = !state.editing;
     input.hidden = !state.editing;
     input.disabled = state.busy;
     if (state.editing && input.value === '' && !state.busy) input.value = titleShortOf(d);
@@ -121,6 +129,9 @@ export function buildTitleBlock(opts = {}) {
     state.editing = true;
     input.value = titleShortOf(detail()) || '';
     paint();
+    // Д87: поле стало видимым — теперь у него уместен микрофон (на скрытом его
+    // не было). Вставляем ДО фокуса: обёртка не должна отбирать курсор.
+    try { attachMic(input, { micLabel: false, counter: false, attach: false }); } catch { /* без микрофона поле работает */ }
     if (typeof input.focus === 'function') input.focus();
     if (typeof input.select === 'function') input.select();
   }

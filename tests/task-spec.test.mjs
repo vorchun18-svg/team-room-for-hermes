@@ -192,24 +192,17 @@ test('«Согласовать ТЗ и план» шлёт spec_approve (одн�
   assert.equal(posts[0].body.action, 'spec_approve');
 });
 
-test('«Обсудить»: пустое не уходит, с текстом уходит spec_comment', async () => {
-  const { el, posts, toasts } = build({ detail: { plan: planFixture() } });
+test('вместо «Обсудить» — кнопка «к этому пункту», своего поля нет', async () => {
+  const { el, posts } = build({ detail: { plan: planFixture() } });
   await tick();
-  const ta = byClass(el, 'task-spec__input')[0];
-  const send = byData(el, 'data-action', 'spec-comment-send')[0];
-  assert.ok(ta && send, 'поле и кнопка на месте');
-  send.dispatch('click');
+  assert.equal(byClass(el, 'task-spec__input').length, 0, 'поля замечаний больше нет');
+  const points = byData(el, 'data-action', 'point-anchor');
+  assert.ok(points.length >= 1, 'метка «к этому пункту» есть');
+  const specPoints = points.filter((b) => b.getAttribute('data-anchor-kind') === 'spec');
+  assert.ok(specPoints.length >= 1, 'у пункта ТЗ — метка spec');
+  specPoints[0].dispatch('click');
   await tick();
-  assert.equal(posts.length, 0, 'пустое сообщение не отправлено');
-  assert.ok(toasts.some((t) => /Напишите замечание/.test(t.msg)));
-
-  ta.value = 'Добавьте срок поставки для третьего поставщика';
-  send.dispatch('click');
-  await tick();
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0].body.action, 'spec_comment');
-  assert.equal(posts[0].body.text, 'Добавьте срок поставки для третьего поставщика');
-  assert.equal(ta.value, '', 'поле очищено после отправки');
+  assert.equal(posts.length, 0, 'метка не отправляет — поле сообщения одно, внизу страницы');
 });
 
 test('ТЗ нет, план есть — прежний «План» без панели ТЗ', async () => {

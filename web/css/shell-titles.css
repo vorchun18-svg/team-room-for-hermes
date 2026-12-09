@@ -23,6 +23,16 @@
 .req__titleblock [hidden] { display: none !important; }
 .req__titleedit { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; }
 .req__titleedit[hidden] { display: none; }
+/* Д87: видимая подпись у поля правки названия — зачем это поле. */
+.req__titlelabel {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--ui-text-tertiary);
+  white-space: nowrap;
+}
+.req__titlelabel[hidden] { display: none !important; }
+/* Поле правки названия в общей рамке микрофона: рамка не должна ломать строку. */
+.req__titleedit .mic-field { flex: 1 1 auto; min-width: 8ch; }
 .req__title-input {
   flex: 1 1 auto;
   min-width: 8ch;
@@ -34,6 +44,13 @@
   height: auto;
 }
 .req__titlesave, .req__titlecancel { flex: none; }
+/* Д87 на узком экране: подпись — своей строкой, поле — во всю ширину, кнопки
+   ниже. Иначе поле названия сжимается до 20 px (проверено на 360 px). */
+@media (max-width: 640px) {
+  .req__titleedit { flex-wrap: wrap; }
+  .req__titlelabel { flex: 1 1 100%; white-space: normal; }
+  .req__titleedit .mic-field { flex: 1 1 100%; min-width: 0; }
+}
 
 .req__lock {
   flex: none;

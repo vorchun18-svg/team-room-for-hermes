@@ -43,6 +43,8 @@ import { countNoun, errorText } from '../text-ru.js';
 import { profileName } from './request-util.js';
 import { getOwnerName, displayOwnerMarks } from '../participant-label.js';
 import { createSection } from './section-collapse.js';
+// W36-P3 (K1): цепочка реакции руководителя под сообщением — своим модулем P3.
+import { fillReactionSlot, noteReactionDetail, markReactionSeenIfOpen } from './w36-reaction.js';
 // W34-G2: поле диалога — ОБЩИЙ компонент поля (K5): рамка, микрофон, счётчик,
 // панель записи под полем, вставка из буфера. Своего textarea-хелпера нет.
 import { equipField } from '../dictation.js';
@@ -364,6 +366,10 @@ function stateFor(ctx, rid) {
 export function mountThread(container, ctx, opts = {}) {
   const o = opts || {};
   const detail = o.detail || null;
+  // Волна 36 (Д89): на странице задачи есть ОДНО поле «Сообщение по задаче»
+  // внизу страницы. Диалог — это лента; своё второе поле ему не нужно.
+  // В отдельных монтажах (тесты, другие экраны) поле остаётся: composer !== false.
+  const withComposer = o.composer !== false;
   const roomId = String(o.roomId || (detail && detail.room) || '');
   const rid = String(o.rid || (detail && (detail.root_id || detail.id)) || '');
   // Статус меняется по ходу работы (working → done): от него зависят переключатели
@@ -385,6 +391,10 @@ export function mountThread(container, ctx, opts = {}) {
     st.thread = mergeThreads(st.thread, detail.thread);
   }
   if (!Array.isArray(st.thread)) st.thread = [];
+  // Волна 36 (K1): запомнить время последнего ответа — от него зависит точка
+  // «есть новый ответ» на вкладке задачи (см. w36-reaction.js).
+  let lastDetail = detail || null;
+  noteReactionDetail(roomId, rid, lastDetail);
 
   /* ── лента ─────────────────────────────────────────────── */
 
@@ -443,6 +453,14 @@ export function mountThread(container, ctx, opts = {}) {
       if (n) body.appendChild(h('div', { class: 'thr-msg__dline thr-msg__dline--plain small muted' },
         h('span', { class: 'thr-msg__chars', 'data-chars': String(n) }, charsLabel(n))));
     }
+    // W36-P3 (K1): точка подключения под сообщением — сюда P3 вставляет цепочку
+    // «получено → читает → учтено в версии N» с итогом руководителя. Нет реакции
+    // (или state:"none") — слот остаётся пустым, работает обычная доставка.
+    const reactionSlot = h('div', {
+      class: 'thr-msg__reaction-slot', 'data-w36-reaction': String(item.id || ''),
+    });
+    fillReactionSlot(reactionSlot, item, { roomId, rid });
+    body.appendChild(reactionSlot);
     // W20 §1.2 (B-38): у сообщения руководителя с вопросами — «ждёт ваших ответов».
     const asks = asksNode(item);
     if (asks) body.appendChild(h('div', { class: 'thr-msg__asks' }, asks));
@@ -1018,6 +1036,12 @@ export function mountThread(container, ctx, opts = {}) {
     h('div', { class: 'thr__hint' }, SEND_HINT),
     errLine);
 
+  // Волна 36 (Д89): одно поле на странице. В диалоге — только лента и эта
+  // строка-указатель на нижнее поле; кнопок и второго ввода не заводим.
+  const singleFieldHint = h('div', { class: 'thr__single-hint small muted' },
+    'Сообщение — в поле «Сообщение по задаче» внизу страницы: оно уйдёт '
+    + 'руководителю комнаты по всей задаче.');
+
   // W34-G2 (P1-2): поле «Диалог по задаче» собирает ОБЩИЙ компонент D1 —
   // .mic-field с рамкой, микрофон, счётчик знаков, панель записи ПОД полем,
   // вставка Ctrl+V через скрепку этого поля. Кнопка отправки остаётся ОДНА
@@ -1046,12 +1070,15 @@ export function mountThread(container, ctx, opts = {}) {
     defaultOpen: false,
     className: 'thr',
     attrs: { 'data-thread': '', 'data-keep-tree': '', 'aria-labelledby': 'thr-title' },
-    content: () => h('div', { class: 'thr__inner' }, feed, form),
+    content: () => h('div', { class: 'thr__inner' }, feed, withComposer ? form : singleFieldHint),
     onToggle: (open) => {
       if (!open) return;
       markRead();
       // Пока блок был свёрнут, лента не собиралась — собираем сейчас.
       if (st.dirtyFeed) { paintFeed(); st.dirtyFeed = false; }
+      // K1: цепочка реакции теперь на экране — ответ считается увиденным,
+      // точка на вкладке задачи гаснет.
+      markReactionSeenIfOpen(roomId, rid, lastDetail, true);
       // Пока блок был свёрнут, у ленты не было высоты: после раскрытия
       // ставим прокрутку на место и пересчитываем высоту поля.
       autosize();
@@ -1067,6 +1094,8 @@ export function mountThread(container, ctx, opts = {}) {
   // раскрытия (и один раз: дальше обновляются на месте).
   if (sec.isOpen()) paintFeed();
   else st.dirtyFeed = true;
+  // K1: диалог уже раскрыт — цепочки на экране, ответ увиден.
+  markReactionSeenIfOpen(roomId, rid, lastDetail, sec.isOpen());
   paintFiles();
   paintCount();
   syncButtons();
@@ -1106,6 +1135,13 @@ export function mountThread(container, ctx, opts = {}) {
     return (Array.isArray(list) ? list : [])
       .map((m) => [m.id, m.at, String(m.text || '').length, m.pending ? 'p' : '',
         m.answer_state || m.delivery && m.delivery.state || '',
+        // Волна 36 (K1): пришла/сменилась реакция — лента перерисовывается.
+        // Вид пункта (ask/note) — часть подписи: заметка не должна остаться
+        // в «Вопрос к вам», если сервер уточнил её вид.
+        m.reaction ? [m.reaction.state, m.reaction.version, m.reaction.at,
+          Array.isArray(m.reaction.questions) ? m.reaction.questions.length : 0,
+          Array.isArray(m.reaction.questions)
+            ? m.reaction.questions.map((q) => (q && q.kind) || 'ask').join(',') : ''].join('~') : '',
         Array.isArray(m.asks) ? m.asks.length : ''].join('~'))
       .join('|');
   }
@@ -1118,6 +1154,7 @@ export function mountThread(container, ctx, opts = {}) {
    */
   function update(next) {
     if (!next || typeof next !== 'object') return;
+    lastDetail = next;
     const nextStatus = String(next.status || '');
     if (nextStatus !== status) {
       status = nextStatus;
@@ -1127,6 +1164,9 @@ export function mountThread(container, ctx, opts = {}) {
     if (Array.isArray(next.thread)) {
       const before = feedSignature(st.thread);
       const prevAgents = seenAgent;
+      // K1: новый ответ руководителя появляется и без перезагрузки страницы —
+      // обновляем время последней реакции до перерисовки ленты.
+      noteReactionDetail(roomId, rid, next);
       st.thread = mergeThreads(st.thread, next.thread);
       const nowAgents = agentIds(st.thread);
       seenAgent = nowAgents;
@@ -1142,6 +1182,8 @@ export function mountThread(container, ctx, opts = {}) {
         paintCount();
         if (sec && sec.isOpen()) stick();
       }
+      // K1: новый ответ пришёл, пока диалог открыт — он уже на экране.
+      markReactionSeenIfOpen(roomId, rid, next, Boolean(sec && sec.isOpen()));
     }
     syncButtons();
   }
@@ -1160,6 +1202,18 @@ export function mountThread(container, ctx, opts = {}) {
     /** Свёрнут ли блок сейчас (проверки). */
     isOpen() { return sec ? sec.isOpen() : true; },
     focus() {
+      // Волна 36 (Д89): у диалога своего поля нет — «Добавить сообщение
+      // руководителю» ведёт курсор в единственное поле «Сообщение по задаче»
+      // внизу страницы, а не в отсоединённый композер.
+      if (!withComposer) {
+        let field = null;
+        try { field = document.querySelector('[data-reply-bar] textarea'); } catch { field = null; }
+        if (field) {
+          try { field.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch { /* нет прокрутки */ }
+          try { field.focus({ preventScroll: true }); } catch { try { field.focus(); } catch { /* нет DOM */ } }
+          return;
+        }
+      }
       // У-1: «Добавить сообщение руководителю» из меню должно показать поле,
       // даже если диалог был свёрнут.
       if (sec && !sec.isOpen()) sec.expand();

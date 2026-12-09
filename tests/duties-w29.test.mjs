@@ -152,11 +152,12 @@ test('тело создания: выбранная модель уходит в
 test('карточка: куда придёт результат и на какой модели', () => {
   const card = view.renderDuty(DUTY, { roomId: 'cafe', catalog: CATALOG });
   const text = textOf(card);
-  assert.match(text, /Результат: Входящие комнаты/);
+  // W36-P1: экрана «Входящие» больше нет — результат показываем задачами комнаты.
+  assert.match(text, /Результат: в задачи комнаты/);
   assert.match(text, /модель: Вымышленный · Малая/);
   const link = walk(card).find((n) => String(n.tagName).toLowerCase() === 'a');
   assert.ok(link);
-  assert.equal(link.getAttribute('href'), '#/room/cafe/inbox');
+  assert.equal(link.getAttribute('href'), '#/room/cafe/tasks');
 });
 
 test('карточка без привязки к комнате честно говорит, что результат не в комнату', () => {

@@ -62,17 +62,22 @@ test('тело действия — по контракту действий з�
     { action: 'comment', task_id: 't_1', text: 'делай так' });
 });
 
-test('нижнее поле: комментарий, а при блокировке — ещё и снятие паузы', () => {
+test('единственное поле: сообщение по задаче, а при блокировке — ещё и снятие паузы', () => {
   assert.deepEqual(replyBody('t_9', { text: 'проверь цифры' }),
-    { request_id: 't_9', action: 'comment', text: 'проверь цифры' });
+    { text: 'проверь цифры' });
   const plan = replyPlan('t_9', { text: 'делай по варианту 2', taskIds: ['t_a', 't_b'] });
   assert.equal(plan.length, 3);
-  assert.equal(plan[0].body.action, 'comment');
+  assert.equal(plan[0].path, '/api/requests/t_9/messages');
+  assert.deepEqual(plan[0].body, { text: 'делай по варианту 2' });
   assert.deepEqual(plan.slice(1).map((p) => p.body),
     [{ action: 'unblock', task_id: 't_a', text: 'делай по варианту 2' },
       { action: 'unblock', task_id: 't_b', text: 'делай по варианту 2' }]);
-  assert.ok(plan.every((p) => p.path === '/api/requests/t_9/actions'), 'путь действий один');
-  // без блокировок — только комментарий
+  assert.ok(plan.slice(1).every((p) => p.path === '/api/requests/t_9/actions'),
+    'снятие паузы — прежний маршрут действий');
+  // метка K4 необязательна и уходит только валидной
+  const marked = replyPlan('t_9', { text: 'к пункту', anchor: { kind: 'spec', ref: 'i1', label: 'пункт 1' } });
+  assert.deepEqual(marked[0].body.anchor, { kind: 'spec', ref: 'i1', label: 'пункт 1' });
+  // без блокировок — только сообщение
   assert.equal(replyPlan('t_9', { text: 'спасибо' }).length, 1);
 });
 

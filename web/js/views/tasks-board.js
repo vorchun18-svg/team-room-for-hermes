@@ -287,7 +287,7 @@ function columnNode(col, opts, nowMs) {
     h('button', {
       class: 'btn btn--ghost btn--sm tasks-bcol__add', type: 'button',
       'data-act': col.create ? 'task-new' : 'task-add-' + col.id,
-      title: 'Поставить новую задачу — откроется поле «Задача команде»',
+      title: 'Поставить новую задачу — откроется поле «Новая задача»',
       'aria-label': 'Новая задача в колонке «' + col.title + '»',
       onclick: () => opts.onCreate(),
     }, icon('plus', { size: 12 })));
@@ -328,7 +328,7 @@ export function renderBoard(tasks, opts) {
       icon: 'project',
       title: 'Задач пока нет',
       text: 'Задача комнаты проходит четыре колонки: новая → в работе → на проверке → готово. '
-        + 'Напишите её в поле «Задача команде» выше: руководитель раздаст работу команде, '
+        + 'Напишите её в поле «Новая задача» выше: руководитель раздаст работу команде, '
         + 'а вы примете итог на проверке.',
       action: { label: 'Написать задачу', variant: 'primary', onclick: () => o.onCreate && o.onCreate() },
     });
@@ -435,7 +435,7 @@ export async function mount(el, ctx) {
       }),
       h('button', {
         class: 'btn btn--primary btn--sm', type: 'button', 'data-act': 'task-new',
-        title: 'Написать новую задачу — фокус на поле «Задача команде»',
+        title: 'Написать новую задачу — фокус на поле «Новая задача»',
         onclick: () => focusComposer(),
       }, icon('plus', { size: 13 }), 'Новая задача'),
       h('button', {
@@ -444,7 +444,7 @@ export async function mount(el, ctx) {
         onclick: () => { load(); },
       }, icon('refresh', { size: 13 }), 'Обновить')));
 
-  /* ── «Задача команде»: тот же композер, что был вкладкой, но над доской ── */
+  /* ── «Новая задача»: тот же композер, что был вкладкой, но над доской ── */
 
   const composerBody = h('div', { class: 'tasks-compose__body' });
   const composeToggle = h('button', {
@@ -462,9 +462,9 @@ export async function mount(el, ctx) {
     h('div', { class: 'tasks-compose__heading' },
       h('div', {
         class: 'tasks-compose__title', id: 'tasks-compose-title', role: 'heading', 'aria-level': '2',
-      }, 'Задача команде'),
+      }, 'Новая задача'),
       h('p', { class: 'tasks-compose__hint tiny muted' },
-        'Одна задача — один сводный ответ. Ctrl+Enter — отправить.')),
+        'Создастся новая задача в этой комнате. Ctrl+Enter — отправить.')),
     composeToggle), composerBody);
 
   const noteHost = h('p', { class: 'tasks__note small muted' });

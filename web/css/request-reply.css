@@ -78,6 +78,38 @@
 .req-reply__send { flex: none; white-space: nowrap; }
 .req-reply__hint { margin: 0; }
 
+/* K4: метка «к этому пункту» — прямо над полем, со снятием. */
+.req-reply__anchor {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--ui-bg-tertiary, var(--surface-muted, var(--background)));
+  font-size: var(--font-sm);
+  color: var(--foreground);
+}
+.req-reply__anchor[hidden] { display: none !important; }
+.req-reply__anchor-t { min-width: 0; overflow-wrap: anywhere; }
+.req-reply__anchor-x {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--ui-text-secondary, var(--muted-foreground));
+  cursor: pointer;
+}
+.req-reply__anchor-x:hover { background: var(--ui-bg-quaternary, var(--surface)); color: var(--foreground); }
+
 /* ── кнопки заблокированной карточки ───────────────────────────────────── */
 
 .req-reply__blocked {

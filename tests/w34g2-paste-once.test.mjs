@@ -247,10 +247,9 @@ test('все textarea в web/js: общий helper или явное исклю�
   const AUTO = new Set([
     'agent-notes-ui.js', 'ui.js',
     'views/backlog.js', 'views/decision-dialog.js', 'views/delo.js', 'views/duty-wizard.js',
-    'views/inbox.js', 'views/plan-streams.js', 'views/proposal-card.js', 'views/question-form.js',
+    'views/plan-streams.js', 'views/proposal-card.js', 'views/question-form.js',
     'views/recipes.js', 'views/request-answer.js', 'views/request-aside.js', 'views/rooms.js',
-    'views/step-dialog.js', 'views/svod-discuss.js', 'views/task-map.js', 'views/task-plan.js',
-    'views/task-spec.js',
+    'views/step-dialog.js', 'views/task-plan.js',
   ]);
   // Явные исключения — с причиной (одно правило: причина в списке, а не в коде).
   const EXCEPTIONS = new Map([

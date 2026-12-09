@@ -24,9 +24,10 @@ import { failureInfo } from './request-parts-model.js';
 import { openArtifactPath } from './request-parts.js';
 import { createRetryButton } from './retry-button.js';
 import { createMarks } from './notice-state.js';
-// W33-C2 (Д65/Д68): свод-картина и обсуждение ВНУТРИ свода.
+// W33-C2 (Д65/Д68): свод-картина.
 import { buildPicture, buildPictureEmpty, pictureOf } from './svod-picture.js';
-import { createDiscuss } from './svod-discuss.js';
+// W36-P1 (K4): единственное поле «Сообщение по задаче» и метка «к этому пункту».
+import { focusMessage, setAnchor, pointButton } from './message-point.js';
 import { countNoun, SVOD_RU } from '../text-ru.js';
 import { termHelp } from '../term-help.js';
 import {
@@ -664,11 +665,11 @@ export function createAnswer(R) {
       h('span', { class: 'req-answer__stale-text' },
         `После версии ${digest.version} есть ${what} — в своде это ещё не учтено.`),
       h('button', {
-        type: 'button', class: 'btn btn--secondary btn--sm', 'data-action': 'svod-discuss-jump',
+        type: 'button', class: 'btn btn--secondary btn--sm', 'data-action': 'svod-message-jump',
         disabled: Boolean(d && d.archived),
-        title: 'Перейти к полю замечания: отправленное замечание = доработка свода',
+        title: 'Перейти к единственному полю «Сообщение по задаче»: слова уйдут руководителю по всей задаче',
         onclick: () => { if (typeof focusDiscuss === 'function') focusDiscuss(); },
-      }, icon('comment-draft', { size: 12 }), 'Написать замечание'));
+      }, icon('comment-draft', { size: 12 }), 'Сообщение по задаче'));
   }
 
   /* ── живой свод: строка состояния и «Обновить сейчас» (W20 §1.1) ─────── */
@@ -905,23 +906,38 @@ export function createAnswer(R) {
         h('div', { class: 'spacer' }),
         metaBits.length ? h('span', { class: 'req-answer__ver-meta' }, metaBits.join(' · ')) : null);
       card.append(verRow);
+      // Волна 36 (K4): у свода тоже есть кнопка «к этому пункту» — сообщение
+      // уйдёт с меткой «Свод целиком». Отдельного окна нет.
+      if (!d.archived) {
+        const wholePoint = pointButton({
+          kind: 'svod', ref: 'svod', label: 'Свод целиком',
+          className: 'req-answer__point',
+        });
+        if (wholePoint) {
+          card.append(h('div', { class: 'req-answer__point-row' },
+            h('span', { class: 'small muted' }, 'Слова по своду — в поле «Сообщение по задаче»: '),
+            wholePoint));
+        }
+      }
 
       // W33-C2 (Д65, Д68): сверху свода — КАРТИНА (если сервер её прислал, K2),
       // внизу — поле обсуждения, «Отправить» = доработка (K3). Отдельной кнопки
       // «Доработать» больше нет: старая версия свода её тоже не показывает —
       // вместо неё подсказка «поле замечания ниже».
       const answerRoom = String(d.room || (ctx.room && ctx.room.id) || '');
-      // Поле обсуждения живёт до конца страницы: перерисовка по опросу не стирает
-      // набранное (черновик — в памяти страницы и в общем `drafts.js`).
+      // Волна 36: своего поля у свода больше нет. Единственное поле «Сообщение по
+      // задаче» живёт внизу страницы; здесь только кнопки-метки K4.
       let picView = null;
-      const discuss = (!isOld && !d.archived) ? createDiscuss({
-        ctx, rid, detail: d, refresh: (opts) => R.refresh(opts),
-        onChange: (a) => { if (picView) picView.mark(a); },
-      }) : null;
       if (!isOld && pictureOf(d)) {
         picView = buildPicture({
           ctx, rid, detail: d, room: answerRoom,
-          onAnchor: (a) => { if (discuss) { discuss.setAnchor(a); discuss.focus(); } },
+          onAnchor: (a) => {
+            const anchor = setAnchor({
+              kind: 'svod', ref: a && a.id ? a.id : 'svod',
+              label: 'Свод, блок «' + String((a && a.title) || '') + '»',
+            });
+            if (anchor) focusMessage();
+          },
         });
         if (picView) card.append(picView.element);
       } else if (!isOld && !d.archived) {
@@ -930,7 +946,7 @@ export function createAnswer(R) {
         const empty = buildPictureEmpty({ ctx, rid, detail: d, onRequest: (btn) => pictureRequest(btn) });
         if (empty) card.append(empty);
       }
-      const focusDiscuss = () => { if (discuss) discuss.focus(); };
+      const focusDiscuss = () => { focusMessage(); };
 
       // W24-N1 (§2.4): строку «Показана версия N (последняя) · время» убрали —
       // номер версии уже в подписи выше, а время и состояние — в строке живого
@@ -1019,9 +1035,8 @@ export function createAnswer(R) {
         if (!secondOpinion.data()) secondOpinion.start();
       }
 
-      // W33-C2 (Д68): поле обсуждения — внизу свода, перед кнопками копирования.
-      // «Отправить» и есть доработка; отдельной кнопки «Доработать» нет.
-      if (discuss) card.append(discuss.element);
+      // W33-C2 (Д68) → W36-P1: своего поля у свода больше нет — слова человеку
+      // идут в единственное поле «Сообщение по задаче» внизу страницы.
 
       if (!isOld && (c.state === 'reviewing' || d.status === 'reviewing')) {
         card.insertBefore(
@@ -1122,10 +1137,12 @@ export function createAnswer(R) {
         ctx, rid, detail: d, onRequest: (btn) => pictureRequest(btn),
       });
       if (emptyPicture) card.append(emptyPicture);
-      const discuss = createDiscuss({
-        ctx, rid, detail: d, refresh: (opts) => R.refresh(opts),
-      });
-      if (discuss) card.append(discuss.element);
+      // Волна 36: поля у свода нет; к единственному сообщению ведёт кнопка.
+      const wholePoint = pointButton({ kind: 'svod', ref: 'svod', label: 'Свод', className: 'req-answer__point' });
+      if (wholePoint) {
+        card.append(h('div', { class: 'req-answer__point-row' },
+          h('span', { class: 'small muted' }, 'Слова по своду — в поле «Сообщение по задаче»: '), wholePoint));
+      }
     }
     return card;
   }

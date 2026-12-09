@@ -82,10 +82,12 @@ test('W35-C: строка результата в списке пунктов Т
   assert.equal(row.parentNode.localName, 'ol', 'строка живёт в списке пунктов');
   assert.ok(row.parentNode.classList.contains('task-spec__item-list'));
 
-  // Тот же механизм правки и согласования: поле и кнопка отправки на месте.
-  assert.ok(panel.bottom.querySelector('.task-spec__input'), 'поле правки пунктов есть');
-  assert.ok(elements(panel.bottom).some((n) => n.localName === 'button'
-    && textOf(n).includes('Отправить')), 'кнопка правки на месте');
+  // Волна 36: своего поля у ТЗ больше нет; правка идёт меткой «к этому пункту»
+  // и единственным полем «Сообщение по задаче» внизу страницы.
+  assert.equal(panel.bottom.querySelector('.task-spec__input'), null, 'поля правки пунктов нет');
+  assert.match(textOf(panel.bottom), /Сообщение по задаче/);
+  assert.ok(elements(panel.top).some((n) => n.getAttribute && n.getAttribute('data-action') === 'point-anchor'),
+    'у пункта есть метка «к этому пункту»');
 });
 
 test('W35-C: result_missing — подсказка и строка в «Перед согласованием»', async () => {

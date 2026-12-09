@@ -189,10 +189,14 @@ export async function mountNotifySettings(container, ctx = {}) {
 
     const quietFrom = h('input', {
       type: 'time', class: 'notify__time', value: timeValue(quiet.from), disabled: !enabled,
+      'aria-label': 'Тихие часы: начало, с',
+      title: 'Начало тихих часов: с этого времени уведомления не приходят',
       onchange: (ev) => save({ quiet_hours: { from: ev.target.value } }),
     });
     const quietTo = h('input', {
       type: 'time', class: 'notify__time', value: timeValue(quiet.to), disabled: !enabled,
+      'aria-label': 'Тихие часы: конец, до',
+      title: 'Конец тихих часов: с этого времени уведомления снова приходят',
       onchange: (ev) => save({ quiet_hours: { to: ev.target.value } }),
     });
     const quietRow = h('div', { class: 'notify__row' },

@@ -119,10 +119,37 @@ export function noMicPlace(el) {
   return shortHints.some((h) => NO_MIC_TEXT.test(h) || PATH_LIKE.test(h));
 }
 
+/**
+ * Поле скрыто от человека — микрофон ему не положен (Д87 волны 36).
+ *
+ * Раньше автомикрофон оборачивал поле переименования задачи, которое лежит в
+ * разметке с `hidden`: рамка `.mic-field` оставалась видимой, а внутри было
+ * 0×0 — «окно без подписи» справа от названия. Скрытое поле — не место для
+ * микрофона: рамка не создаётся вовсе. CSS дополнительно прячет уже созданную
+ * рамку, пока её поле скрыто (поле могли спрятать ПОСЛЕ установки микрофона).
+ * @param {Element} el
+ * @returns {boolean}
+ */
+function isHiddenField(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (el.hidden === true) return true;
+  if (el.getAttribute && el.getAttribute('hidden') !== null) return true;
+  if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return true;
+  if (el.closest) {
+    try {
+      if (el.closest('[hidden], .hidden, [aria-hidden="true"]')) return true;
+    } catch { /* нет DOM-API */ }
+  }
+  return false;
+}
+
 /** Поле, где микрофон уместен и ещё не стоит. */
 export function eligible(el) {
   if (!el || el.nodeType !== 1) return false;
   if (!isTextField(el)) return false;
+  // Д87: скрытое поле не оборачиваем — иначе получается пустая рамка с
+  // микрофоном, куда нельзя поставить курсор.
+  if (isHiddenField(el)) return false;
   if (el.hasAttribute && (el.hasAttribute('readonly') || el.hasAttribute('disabled'))) return false;
   if (el.disabled === true || el.readOnly === true) return false;
   if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') return false;
@@ -345,7 +372,12 @@ export function startAutoEnhance() {
       if (rec && rec.addedNodes && rec.addedNodes.length) { scheduleEnhance(); return; }
     }
   });
-  observer.observe(d.body, { childList: true, subtree: true });
+  // Д87: у поля переименования `hidden` снимается при входе в правку — без
+  // наблюдения за атрибутами микрофон не появился бы до перезагрузки.
+  observer.observe(d.body, {
+    childList: true, subtree: true,
+    attributes: true, attributeFilter: ['hidden', 'class', 'aria-hidden', 'disabled', 'readonly'],
+  });
   return observer;
 }
 

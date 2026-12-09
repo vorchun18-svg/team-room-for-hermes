@@ -176,7 +176,7 @@ const DETAIL = {
   },
 };
 
-test('Д56/Д68: «Замечания» находит поле живой карточки в момент нажатия', async () => {
+test('Д56/Д68 → W36: «Сообщение» ведёт в единственное поле живой страницы', async () => {
   const { buildSvodBar } = await import('../web/js/shell-svod-bar.js');
   const { h } = await import('../web/js/util.js');
   const toast = [];
@@ -189,11 +189,13 @@ test('Д56/Д68: «Замечания» находит поле живой ка�
   staleField.focus = () => { staleFocus += 1; };
   stalePage.appendChild(h('div', { class: 'svod-disc' }, staleField));
 
-  // Живая страница: та, что сейчас на экране.
+  // Живая страница: единственное поле «Сообщение по задаче» внизу.
   const page = attach(h('div', { class: 'req' }));
-  const liveField = h('textarea', { class: 'svod-disc__text' });
+  const liveField = h('textarea', { id: 'req-reply-text' });
   liveField.focus = () => { liveFocus += 1; };
-  page.appendChild(h('div', { class: 'svod-disc', 'data-svod-discuss': 't_root1' }, liveField));
+  page.appendChild(h('div', { class: 'req-reply', 'data-reply-bar': '1' }, liveField));
+  // В этом мини-DOM селектор по id не поддержан — отдаём поле явно.
+  globalThis.document.querySelector = (sel) => (String(sel).includes('req-reply-text') ? liveField : null);
 
   const bar = buildSvodBar({
     ctx: { toast: (text, kind) => toast.push([text, kind]) },
@@ -203,13 +205,14 @@ test('Д56/Д68: «Замечания» находит поле живой ка�
   });
   page.appendChild(bar);
 
-  // W33-C2: отдельной кнопки «Доработать» больше нет — только «Замечания».
+  // W33-C2 → W36-P1: кнопка «Замечания» стала «Сообщение», своего поля у свода нет.
   assert.equal(bar.querySelectorAll('[data-bar="revise"]').length, 0, 'кнопки «Доработать» нет');
   const discuss = bar.querySelectorAll('[data-bar="discuss"]')[0];
-  assert.ok(discuss, 'в панели есть «Замечания»');
+  assert.ok(discuss, 'в панели есть «Сообщение»');
+  assert.match(discuss.textContent, /Сообщение/);
   discuss.dispatch('click');
   assert.equal(staleFocus, 0, 'поле прежней страницы не тронуто');
-  assert.equal(liveFocus, 1, 'фокус ушёл в поле живой карточки');
+  assert.equal(liveFocus, 1, 'фокус ушёл в единственное поле сообщения');
   assert.equal(toast.length, 0);
 });
 

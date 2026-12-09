@@ -61,6 +61,8 @@ import {
   Q_BLOCKING_HINT, Q_FACTS_RU, questionFacts, buildQuestionWhy, buildQuestionContext,
   buildQuestionExplanation, buildQuestionOptions, buildPlainMark,
 } from './question-form.js';
+// W36-P3 (K1): вопросы руководителя из реакции на сообщения — блок «Нужно ваше решение».
+import { reactionQuestionsCard } from './w36-reaction.js';
 
 /**
  * Заменить содержимое узла (без `replaceChildren`: он есть не во всех местах,
@@ -1942,6 +1944,11 @@ export function createAside(R) {
     // Закреплённый блок: то, что ждёт Михаила, — первым и всегда раскрытым.
    
     wrap.append(answersCard(view));
+    // W36-P3 (K1): «Нужно ваше решение» — вопросы, которые руководитель задал в
+    // ответе на сообщения человека. Только чтение: ответить можно «Сообщением по
+    // задаче» внизу страницы. Своих полей и действий блок не заводит.
+    const w36Questions = reactionQuestionsCard(R.detail || {});
+    if (w36Questions) wrap.append(w36Questions);
 
     // Ниже — свёрнутые блоки со счётчиками (P3), состояние запоминается.
     if (view.answeredQs.length) wrap.append(answeredCard(view.answeredQs));

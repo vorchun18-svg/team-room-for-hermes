@@ -10,8 +10,6 @@ import { h } from './util.js';
 import { icon } from './icons.js';
 import { api, poll } from './api.js';
 import { createRouter, TABS, TAB_IDS, buildHash, parseHash, tabTitle } from './router.js';
-// W26-D9: полоса «Надиктовать» и бейдж вкладки «Входящие» (один счётчик на все места).
-import { installQuickCapture, captureBadge } from './quick-capture.js';
 import {
   createRouteMemory, parseRouteHash, isBareHash, planStart,
   normalizeStartPref, START_KEY, buildRoomHash,
@@ -709,9 +707,6 @@ function renderTopbar(route) {
       // бейдж на вкладке «От вас нужно» (дела и реакции — разные вещи: одно про
       // вопросы, другое про «ваш ответ учли»).
       const reactionCount = t.id === 'backlog' ? reactionTabBadge(room.id) : null;
-      // W26-D9: сколько записей ждёт разбора во «Входящих». Узел возвращается
-      // всегда (0 — скрыт), чтобы счётчик обновлялся без перерисовки шапки.
-      const inboxCount = t.id === 'inbox' ? captureBadge(room.id) : null;
       const reactionTitle = reactionCount ? reactionCount.getAttribute('title') : '';
       const tabLabel = [
         count ? `${t.title}, ${waits.text} ждут вашего решения` : '',
@@ -730,7 +725,6 @@ function renderTopbar(route) {
       t.title,
       count,
       reactionCount,
-      inboxCount,
       ));
     }
     bar.appendChild(tabs);
@@ -913,8 +907,6 @@ function onRoute(route) {
   setNavOpen(false);
   // W25-L1: смена экрана закрывает нижний лист — он принадлежит прежней странице.
   if (asideSheet) asideSheet.close();
-  // W26-D9: полоса записи видна только в комнате (и на странице запроса).
-  if (quickCapture) quickCapture.sync(route);
   // Волна 32 (E): на новом месте могли остаться недописанные поля — предлагаем.
   if (drafts) setTimeout(() => { try { drafts.check(); } catch { /* черновики не критичны */ } }, 80);
 }
@@ -932,9 +924,8 @@ const ROUTE_CHECK_MS = 2500;
 
 /** Ручка режима меню (полоса значков) — для повторного применения без перезагрузки. */
 let shellRail = null;
-let quickCapture = null;
-// W29-Q7: полоса вкладок открытых запросов живёт на уровне каркаса (как и
-// «Надиктовать»): переживает перерисовку вида и меняется только по маршруту.
+// W29-Q7: полоса вкладок открытых задач живёт на уровне каркаса:
+// переживает перерисовку вида и меняется только по маршруту.
 let requestTabs = null;
 let viewObserver = null;
 let layoutMode = null;
@@ -1026,18 +1017,7 @@ function mountShell() {
   if (mainCol) el.app.insertBefore(scrim, mainCol);
   else el.app.appendChild(scrim);
 
-  // W26-D9: полоса «Надиктовать» живёт на уровне каркаса (как и лист «От вас
-  // нужно»): она перекрывает низ вида и переживает перерисовку страницы.
-  quickCapture = installQuickCapture({
-    app: el.app,
-    host: (el.app && el.app.querySelector ? el.app.querySelector('.app__main') : null) || el.app,
-    api,
-    toast,
-    getRoute: () => (router ? router.route : parseHash()),
-    navigate: (hash) => { window.location.hash = hash; },
-  });
-
-  // W29-Q7: полоса вкладок открытых запросов — над страницей и вне #view:
+  // W29-Q7: полоса вкладок открытых задач — над страницей и вне #view:
   // перерисовка вида её не трогает, вкладки не мигают при обновлении свода.
   const tabsHost = h('div', {
     class: 'req-tabs', id: 'req-tabs', 'aria-label': 'Открытые задачи', hidden: true,

@@ -162,41 +162,38 @@ export async function mount(el, ctx) {
 
   root.appendChild(head);
 
-  /* ── W27-E4: быстрый запрос с домашней страницы ─────────────────────────
+  /* ── W27-E4: быстрая задача с домашней страницы ─────────────────────────
      «Комнаты» — не витрина: отсюда можно сразу написать задачу в выбранную
-     комнату, уйти в «Надиктовать» и открыть «Входящие» комнаты. Раньше на
-     этой странице жила только кнопка «Комната» (создать), и любое действие
-     требовало зайти в комнату. */
+     комнату. Раньше на этой странице жила только кнопка «Комната» (создать),
+     и любое действие требовало зайти в комнату. W36-P1: ссылки «Входящие» и
+     полосы быстрой записи больше нет — ввод здесь создаёт новую задачу. */
   const quickRoom = h('select', {
     class: 'rooms-quick__select', id: 'quick-room', 'aria-label': 'Комната для задачи',
   });
   const quickText = h('textarea', {
     class: 'rooms-quick__text', id: 'quick-text', rows: '2', maxlength: '4000',
     placeholder: 'Что нужно сделать? Один текст — как диктуете.',
-    'aria-label': 'Текст задачи',
+    'aria-label': 'Новая задача',
+    'data-field-hint': 'Создастся новая задача в выбранной комнате — руководитель раздаст работу команде.',
   });
   const quickSend = h('button', {
     class: 'btn btn--primary', type: 'button', 'data-action': 'quick-request',
   }, icon('send', { size: 13 }), 'Отправить');
   const quickDictate = h('button', {
     class: 'btn btn--secondary', type: 'button', 'data-action': 'quick-dictate',
-    title: 'Откроет комнату: микрофон — в полосе «Надиктовать» внизу экрана',
+    title: 'Откроет комнату: поле «Новая задача» с микрофоном',
   }, icon('lightbulb', { size: 13 }), 'Надиктовать');
-  const quickInbox = h('a', {
-    class: 'btn btn--ghost', href: '#/', 'data-action': 'quick-inbox',
-    title: 'Записи комнаты, которые ждут разбора',
-  }, icon('inbox', { size: 13 }), 'Входящие');
   const quickNote = h('p', { class: 'rooms-quick__note small muted' },
-    'Задача уйдёт в выбранную комнату — руководитель комнаты раздаст работу.');
+    'Создастся новая задача в выбранной комнате — руководитель комнаты раздаст работу.');
   const quickForm = h('div', { class: 'rooms-quick__body' },
     h('div', { class: 'rooms-quick__row' }, quickRoom, quickText),
     h('div', { class: 'rooms-quick__actions' },
-      quickSend, quickDictate, quickInbox, h('span', { class: 'spacer' }), quickNote),
+      quickSend, quickDictate, h('span', { class: 'spacer' }), quickNote),
   );
-  const quickCard = h('section', { class: 'rooms-quick', 'aria-label': 'Быстрая задача' },
+  const quickCard = h('section', { class: 'rooms-quick', 'aria-label': 'Новая задача' },
     h('div', { class: 'rooms-quick__head' },
       icon('zap', { size: 15 }),
-      h('span', { class: 'rooms-quick__title' }, 'Быстрая задача'),
+      h('span', { class: 'rooms-quick__title' }, 'Новая задача'),
     ),
     quickForm,
   );
@@ -223,17 +220,10 @@ export async function mount(el, ctx) {
     quickText.disabled = empty;
     quickSend.disabled = empty;
     quickDictate.disabled = empty;
-    quickInbox.href = empty ? '#/' : '#/room/' + enc(keep) + '/inbox';
-    quickInbox.classList.toggle('is-disabled', empty);
     quickNote.textContent = empty
       ? 'Комнат пока нет — создайте первую, и задача уйдёт в неё.'
-      : 'Задача уйдёт в выбранную комнату — руководитель комнаты раздаст работу.';
+      : 'Создастся новая задача в выбранной комнате — руководитель комнаты раздаст работу.';
   }
-
-  quickRoom.addEventListener('change', () => {
-    const id = quickRoomId();
-    if (id) quickInbox.href = '#/room/' + enc(id) + '/inbox';
-  });
 
   let quickBusy = false;
   async function sendQuick() {
@@ -270,7 +260,7 @@ export async function mount(el, ctx) {
     const roomId = quickRoomId();
     if (!roomId) { toast('Сначала создайте комнату', 'info'); return; }
     navigate('#/room/' + enc(roomId) + '/composer');
-    toast('Микрофон — в полосе «Надиктовать» внизу экрана', 'info');
+    toast('Поле «Новая задача» с микрофоном — в комнате', 'info');
   });
 
   root.appendChild(quickCard);

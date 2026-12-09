@@ -62,8 +62,10 @@ test('имена вкладок берутся из словаря — шапк�
   // W30-D2: «Задачи» — ПЕРВАЯ вкладка комнаты (комната = проект, единица работы —
   // задача). Прежние вкладки и их относительный порядок сохранены: «Запрос» не
   // удалён, только сдвинут на второе место.
+  // W36-P1: вкладки «Входящие» больше нет — экран убран из интерфейса,
+  // старый адрес ведёт на доску задач комнаты (router.parseHash).
   assert.deepEqual(TAB_IDS,
-    ['tasks', 'team', 'roadmap', 'backlog', 'delos', 'reports', 'journal', 'inbox',
+    ['tasks', 'team', 'roadmap', 'backlog', 'delos', 'reports', 'journal',
       'duties', 'recipes', 'archive'],
     'id вкладок и их порядок: «Задачи» первыми, Дела рядом с «От вас нужно»');
   assert.equal(TAB_IDS.indexOf('delos'), TAB_IDS.indexOf('backlog') + 1,

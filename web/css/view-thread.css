@@ -219,6 +219,7 @@
 /* ── Поле ввода ──────────────────────────────────────────────────────────── */
 
 .thr__form { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.thr__single-hint { margin: var(--space-2) 0 0; }
 .thr__field { position: relative; display: block; min-width: 0; }
 /* Справа оставлено место под кнопку микрофона (её ставит dictation-auto). */
 .thr__input {

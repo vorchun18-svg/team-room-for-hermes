@@ -1,21 +1,20 @@
 /**
- * request-reply.js — «Написать руководителю / дать указание» и кнопки заблокированной
- * карточки (W29-P2).
+ * request-reply.js — ОДНО поле «Сообщение по задаче» и кнопки заблокированной
+ * карточки (W29-P2; волна 36, пакет P1).
  *
  * Что здесь и почему отдельным файлом
  * ------------------------------------
- * 1. **Постоянное поле внизу страницы запроса** — «Написать руководителю / дать
- *    указание» с микрофоном («Надиктовать», та же диктовка, что в остальном
- *    интерфейсе) и кнопкой отправки. Поле доступно в ЛЮБОМ статусе запроса:
- *    человеку нужно уметь двинуть работу, не разыскивая кнопку по экрану.
+ * 1. **Единственное поле внизу страницы задачи** — «Сообщение по задаче».
+ *    Замечание к ТЗ и плану, замечание к своду и «написать руководителю» больше
+ *    не отдельные поля: всё уходит ОДНИМ сообщением руководителю по всей задаче
+ *    (`POST /api/requests/<rid>/messages`). Необязательная метка «к этому пункту»
+ *    приходит из блоков ТЗ/свода/плана (`message-point.js`, контракт K4).
  * 2. **Кнопки заблокированной карточки** — один список на все места экрана:
  *    правая колонка «Нужен ваш ответ», вкладка «От вас нужно», нижняя панель.
- *    Раньше в колонке была только ссылка на вкладку, а на вкладке — одно поле
- *    ответа: заблокированная карточка считалась в числе «ждёт вашего решения»,
- *    но двинуть её было нечем (тупик).
  *
- * Новых маршрутов нет: все кнопки шлют действия, которые сервер уже принимает
- * (`ACTION_ALLOWED` в `server/app_common.py`):
+ * Новых маршрутов нет: кнопки шлют действия, которые сервер уже принимает
+ * (`ACTION_ALLOWED` в `server/app_common.py`), а поле — существующее
+ * `POST /api/requests/<rid>/messages`.
  *
  * | кнопка                    | действие                            |
  * |--------------------------|-------------------------------------|
@@ -23,12 +22,12 @@
  * | «Дать указание»          | `comment` (к карточке) + `unblock`   |
  * | «Сменить модель…»        | `{action:'card_model', task_id, model}` |
  * | «Переназначить»          | `{action:'reassign', task_id, profile}` |
- * | «Не актуально»          | `{action:'archive', task_id}`        |
- * | поле внизу страницы       | `comment` (+ `unblock`, если карточка заблокирована) |
+ * | «Не актуально»           | `{action:'archive', task_id}`        |
+ * | поле внизу страницы       | `/messages` (+ `unblock`, если карточка заблокирована) |
  *
  * Модуль ничего не знает о состоянии страницы: ему дают `api`, `requestId`,
- * `taskId` и `onDone`. Поэтому его одинаково используют страница запроса,
- * правая колонка и вкладка «От вас нужно» (комната без стора запроса).
+ * `taskId` и `onDone`. Поэтому его одинаково используют страница задачи,
+ * правая колонка и вкладка «От вас нужно» (комната без стора задачи).
  */
 
 import { h } from '../util.js';
@@ -36,12 +35,15 @@ import { icon } from '../icons.js';
 import { ensureCss } from '../ui.js';
 import { equipField } from '../dictation.js';
 import { createAttachPicker } from '../attach-picker.js';
+import {
+  MESSAGE_LABEL, MESSAGE_HINT, getAnchor, clearAnchor, subscribeAnchor, anchorText,
+  normalizeAnchor,
+} from './message-point.js';
 
-/** Подпись поля внизу страницы — одна на все места. */
-export const REPLY_LABEL = 'Написать руководителю / дать указание';
+/** Подпись поля внизу страницы — одна на все места (волна 36). */
+export const REPLY_LABEL = MESSAGE_LABEL;
 /** Что произойдёт после отправки — подсказка рядом с полем (правило «без тупиков»). */
-export const REPLY_HINT = 'Слова уйдут руководителю комнаты комментарием к задаче. '
-  + 'Если карточка ждёт вашего решения, она продолжится сразу после отправки.';
+export const REPLY_HINT = MESSAGE_HINT;
 /** Подсказка к заблокированной карточке: почему она стоит и что будет после ответа. */
 export const BLOCKED_HINT = 'Работа стоит, пока вы не скажете, что делать дальше. '
   + 'Ответ уйдёт комментарием в карточку, и она продолжится.';
@@ -70,45 +72,48 @@ export function blockedActionList() {
 }
 
 /**
- * Тело «дать указание» для сервера: комментарий к карточке или к корню запроса.
+ * Тело сообщения для сервера: единственное поле по всей задаче.
  * @param {string} requestId
- * @param {{taskId?:string, text?:string}} o
+ * @param {{text?:string, attach?:string[], anchor?:object|null}} o
  */
-export function replyBody(requestId, o = {}) {
-  const rid = String(requestId || '').trim();
+export function messageBody(requestId, o = {}) {
   const plain = String((o && o.text) || '');
-  // Вложения нижнего поля: действие `comment` не принимает `attach`, поэтому
-  // пути явно называются в тексте — ничего не теряется молча (правило «ничего молча»).
   const attach = (Array.isArray(o && o.attach) ? o.attach : [])
     .map((p) => String(p == null ? '' : p).trim()).filter(Boolean);
   const text = attach.length
-    ? (plain ? plain + '\n\n' : '') + 'Приложено: ' + attach.join('; ')
+    ? (plain.trim() ? plain + '\n\n' : '') + 'Приложено: ' + attach.join('; ')
     : plain;
-  const body = { action: 'comment', text };
-  const taskId = String((o && o.taskId) || '').trim();
-  if (taskId) body.task_id = taskId;
-  return Object.assign({ request_id: rid }, body);
+  const body = { text };
+  if (attach.length) body.attach = attach;
+  const anchor = normalizeAnchor(o && o.anchor !== undefined ? o.anchor : getAnchor());
+  if (anchor) body.anchor = anchor;
+  return body;
 }
 
+/** Прежнее имя тела сообщения — оставлено для совместимости вызовов. */
+export const replyBody = messageBody;
+
 /**
- * План отправки из нижнего поля: комментарий и (если карточка стоит) снятие паузы.
- * Отдельной функцией, чтобы контракт «клиент ↔ сервер» проверялся тестом без DOM.
+ * План отправки из единственного поля: сообщение по задаче и (если карточка
+ * стоит) снятие паузы. Отдельной функцией, чтобы контракт «клиент ↔ сервер»
+ * проверялся тестом без DOM.
  *
  * @param {string} requestId
- * @param {{text?:string, taskIds?:string[]}} o
+ * @param {{text?:string, taskIds?:string[], attach?:string[], anchor?:object|null}} o
  * @returns {Array<{path:string, body:object, what:string}>}
  */
 export function replyPlan(requestId, o = {}) {
   const rid = String(requestId || '').trim();
   const text = String((o && o.text) || '');
-  const attach = (Array.isArray(o && o.attach) ? o.attach : [])
-    .map((p) => String(p == null ? '' : p).trim()).filter(Boolean);
   const tasks = (Array.isArray(o && o.taskIds) ? o.taskIds : [])
     .map((id) => String(id || '').trim()).filter(Boolean);
-  const path = '/api/requests/' + encodeURIComponent(rid) + '/actions';
-  const plan = [{ path, body: replyBody(rid, { text, attach }), what: 'комментарий' }];
+  const path = '/api/requests/' + encodeURIComponent(rid) + '/messages';
+  const plan = [{ path, body: messageBody(rid, {
+    text, attach: o && o.attach, anchor: o && o.anchor,
+  }), what: 'сообщение по задаче' }];
+  const actions = '/api/requests/' + encodeURIComponent(rid) + '/actions';
   for (const taskId of tasks) {
-    plan.push({ path, body: { action: 'unblock', task_id: taskId, text }, what: 'снятие паузы' });
+    plan.push({ path: actions, body: { action: 'unblock', task_id: taskId, text }, what: 'снятие паузы' });
   }
   return plan;
 }
@@ -366,13 +371,34 @@ export function mountReplyBar(host, deps = {}) {
     class: 'req-reply__input req-reply__input--main',
     rows: '2', maxlength: '4000', 'data-mic': 'manual',
     'aria-label': REPLY_LABEL,
-    placeholder: 'Что сказать руководителю или что делать дальше — надиктуйте или наберите. Ctrl+Enter — отправить.',
+    'data-field-hint': REPLY_HINT,
+    placeholder: 'Что сказать руководителю по всей задаче — надиктуйте или наберите. Ctrl+Enter — отправить.',
   });
   const send = h('button', {
     type: 'button', class: 'btn btn--primary req-reply__send', 'data-reply-send': 'true',
-    title: 'Отправить указание (Ctrl+Enter)',
-  }, icon('send', { size: 13 }), 'Отправить указание');
+    title: 'Отправить сообщение по задаче (Ctrl+Enter)',
+  }, icon('send', { size: 13 }), 'Отправить сообщение');
   const state = h('span', { class: 'req-reply__state small muted', 'aria-live': 'polite' }, '');
+
+  // K4: метка «к этому пункту» из блоков ТЗ/свода/плана. Показываем её прямо
+  // над полем и даём снять — человек всегда видит, к чему относится сообщение.
+  const anchorTextEl = h('span', { class: 'req-reply__anchor-t' });
+  const anchorOff = h('button', {
+    type: 'button', class: 'req-reply__anchor-x', 'aria-label': 'Убрать метку «к этому пункту»',
+    title: 'Убрать метку — сообщение уйдёт по всей задаче',
+  }, icon('close', { size: 11 }));
+  anchorOff.addEventListener('click', () => { clearAnchor(); try { area.focus(); } catch { /* ignore */ } });
+  const anchorChip = h('div', { class: 'req-reply__anchor', 'data-reply-anchor': '1', hidden: true },
+    icon('target', { size: 12 }), anchorTextEl, anchorOff);
+
+  function paintAnchor(anchor) {
+    const text = anchorText(anchor);
+    anchorTextEl.textContent = text;
+    if (text) anchorChip.removeAttribute('hidden');
+    else anchorChip.setAttribute('hidden', '');
+  }
+  paintAnchor(getAnchor());
+  const offAnchor = subscribeAnchor((anchor) => paintAnchor(anchor));
 
   // W34-G2 (P1-2): у главного поля задачи — своя скрепка и вставка Ctrl+V,
   // общий компонент вложений (тот же, что в композере и диалоге).
@@ -392,6 +418,7 @@ export function mountReplyBar(host, deps = {}) {
   h('div', { class: 'req-reply__head' },
     h('span', { class: 'req-reply__label' }, icon('comment-draft', { size: 13 }), REPLY_LABEL),
     state),
+  anchorChip,
   row,
   picker.chipsHost,
   h('div', { class: 'req-reply__hint small muted' }, REPLY_HINT));
@@ -412,25 +439,26 @@ export function mountReplyBar(host, deps = {}) {
     state.setAttribute('data-tone', String(tone || ''));
   }
 
-  /** Сколько карточек стоит: их ответ снимает паузу, остальные — просто комментарий. */
+  /** Сколько карточек стоит: их ответ снимает паузу, остальные — просто сообщение. */
   function setBlocked(ids) {
     blockedIds = (Array.isArray(ids) ? ids : []).map((id) => String(id || '')).filter(Boolean);
     send.textContent = '';
     send.appendChild(icon('send', { size: 13 }));
-    send.appendChild(h('span', null, blockedIds.length ? 'Отправить и продолжить' : 'Отправить указание'));
+    send.appendChild(h('span', null, blockedIds.length ? 'Отправить и продолжить' : 'Отправить сообщение'));
     send.setAttribute('title', blockedIds.length
-      ? 'Слова уйдут в карточку, задача продолжится (' + blockedIds.length + ')'
-      : 'Отправить указание (Ctrl+Enter)');
+      ? 'Сообщение уйдёт руководителю, задача продолжится (' + blockedIds.length + ')'
+      : 'Отправить сообщение по задаче (Ctrl+Enter)');
   }
 
   async function submit() {
     const text = String(area.value || '').trim();
     const attach = picker.goodPaths();
-    if (!text && !attach.length) { say('Напишите или надиктуйте указание — пустое отправлять нечего', 'warn'); return false; }
+    const anchor = getAnchor();
+    if (!text && !attach.length) { say('Напишите или надиктуйте сообщение — пустое отправлять нечего', 'warn'); return false; }
     if (!api || typeof api.post !== 'function') { say('Нет связи с сервером', 'danger'); return false; }
     send.disabled = true;
     say('Отправляю…');
-    const plan = replyPlan(requestId, { text, taskIds: blockedIds, attach });
+    const plan = replyPlan(requestId, { text, taskIds: blockedIds, attach, anchor });
     let failed = '';
     for (const step of plan) {
       try {
@@ -448,10 +476,11 @@ export function mountReplyBar(host, deps = {}) {
     }
     area.value = '';
     try { picker.clear(); } catch { /* нет компонента — нечего чистить */ }
+    clearAnchor();
     say(blockedIds.length
       ? 'Отправлено — задача продолжится'
       : 'Отправлено руководителю', 'ok');
-    toast(blockedIds.length ? 'Отправлено: задача разблокирована' : 'Указание отправлено', 'ok');
+    toast(blockedIds.length ? 'Отправлено: задача разблокирована' : 'Сообщение отправлено', 'ok');
     onDone();
     return true;
   }
@@ -471,6 +500,7 @@ export function mountReplyBar(host, deps = {}) {
     setBlocked,
     submit,
     destroy() {
+      try { offAnchor(); } catch { /* подписка уже снята */ }
       if (mic && typeof mic.destroy === 'function') { try { mic.destroy(); } catch { /* уже снят */ } }
       if (bar.parentNode && typeof bar.parentNode.removeChild === 'function') bar.parentNode.removeChild(bar);
     },

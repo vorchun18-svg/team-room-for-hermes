@@ -335,16 +335,19 @@ test('шапка: у #/ своё название, а не «заготовка�
 
 /* ────────────────────────────────────────────── 6. страница «Комнаты» */
 
-test('«Комнаты»: создание комнаты и быстрый запрос живут на одной странице', () => {
+test('«Комнаты»: создание комнаты и новая задача живут на одной странице', () => {
   const src = read('web/js/views/rooms.js');
   assert.match(src, /'Комната'/, 'кнопка создания комнаты на месте');
   assert.match(src, /data-action': 'quick-request'/);
   assert.match(src, /data-action': 'quick-dictate'/);
-  assert.match(src, /data-action': 'quick-inbox'/);
-  assert.match(src, /api\.post\('\/api\/rooms\/' \+ enc\(roomId\) \+ '\/requests'/, 'запрос уходит в комнату');
-  assert.match(src, /ctx\.navigate|navigate\('#\/room\//, 'после отправки открывается запрос');
+  assert.match(src, /api\.post\('\/api\/rooms\/' \+ enc\(roomId\) \+ '\/requests'/, 'задача уходит в комнату');
+  assert.match(src, /ctx\.navigate|navigate\('#\/room\//, 'после отправки открывается задача');
   assert.match(src, /'Надиктовать'/);
-  assert.match(src, /'Входящие'/);
+  // W36-P1: «Входящие» и полосы быстрой записи на домашней странице нет.
+  assert.doesNotMatch(src, /quick-inbox/);
+  assert.doesNotMatch(src, /'Входящие'/);
+  assert.match(src, /'Новая задача'/);
+  assert.match(src, /Создастся новая задача/);
   const css = read('web/css/view-rooms.css');
   assert.match(css, /\.rooms-quick__text[\s\S]{0,200}min-width: 0/, 'без горизонтальной прокрутки');
 });

@@ -174,34 +174,15 @@ test('обновление с теми же данными не пересозд
   assert.match(root.textContent, /Приём заявок и звонков/, 'новые данные показаны');
 });
 
-test('обсуждение: «Отправить» уходит с якорем, пустое — нет, после отправки поле пустое', async () => {
-  const posts = [];
-  const api = { post: async (url, body) => { posts.push({ url, body }); return { message: 'ok' }; } };
+test('обсуждение свода: поля больше нет, есть метка «к этому пункту»', async () => {
   const view = createDiscuss({
-    ctx: { api, toast: () => {} }, rid: 't_w33c201', detail: DETAIL,
+    ctx: { api: { post: async () => ({}) }, toast: () => {} }, rid: 't_w33c201', detail: DETAIL,
     refresh: async () => {},
   });
-  const ta = findAll(view.element, 'textarea')[0];
-  const send = findAll(view.element, '[data-action="svod-feedback"]')[0];
-  assert.ok(ta && send, 'поле и «Отправить» на месте');
-
-  send.dispatch('click');
-  await new Promise((r) => setTimeout(r, 0));
-  assert.equal(posts.length, 0, 'пустое замечание не отправляется');
-
-  view.setAnchor({ kind: 'block', id: 'b3', title: 'Ночная смена' });
-  assert.match(view.element.textContent, /к направлению «Ночная смена»/, 'чип якоря виден');
-
-  ta.value = 'Покажите ночную смену отдельным направлением';
-  ta.dispatch('input');
-  send.dispatch('click');
-  await new Promise((r) => setTimeout(r, 0));
-
-  assert.equal(posts.length, 1, 'одно действие');
-  assert.equal(posts[0].body.action, 'svod_feedback');
-  assert.equal(posts[0].body.text, 'Покажите ночную смену отдельным направлением');
-  assert.deepEqual(posts[0].body.anchor, { kind: 'block', id: 'b3', title: 'Ночная смена' });
-  assert.equal(posts[0].body.intent, 'feedback');
-  assert.equal(ta.value, '', 'поле очищено после отправки');
-  assert.equal(view.getAnchor(), null, 'якорь снят');
+  assert.equal(findAll(view.element, 'textarea').length, 0, 'своего поля у свода нет');
+  assert.equal(findAll(view.element, '[data-action="svod-feedback"]').length, 0,
+    'действие svod_feedback не вызывается');
+  const point = findAll(view.element, '[data-action="point-anchor"]')[0];
+  assert.ok(point, 'кнопка «к этому пункту» на месте');
+  assert.match(view.element.textContent, /Сообщение по задаче/);
 });

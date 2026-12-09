@@ -24,6 +24,7 @@ import { icon } from './icons.js';
 import { segmented } from './ui.js';
 import { exportGroup } from './views/request-export.js';
 import { synthesisOf, latestVersion, versionsOf } from './views/request-util.js';
+import { focusMessage } from './views/message-point.js';
 import { SVOD_RU } from './text-ru.js';
 
 /** Высота панели, px: то же число в `--req-bar-h` (tokens.css) и в CSS. */
@@ -183,66 +184,15 @@ export function buildSvodBar(opts = {}) {
   };
 
   /**
-   * Поле замечания ищем В МОМЕНТ НАЖАТИЯ (Д56, W33-C2): страница перерисовывается,
-   * ссылка на прежний узел умирает. Сначала живая страница, потом документ —
-   * и только живое, не отключённое поле.
-   * @returns {HTMLTextAreaElement|null}
+   * «Сообщение по задаче» ищем В МОМЕНТ НАЖАТИЯ (волна 36): поле одно и живёт
+   * внизу страницы; страница перерисовывается, ссылка на прежний узел умирает.
+   * @returns {boolean} нашли ли поле
    */
-  const findDiscussField = () => {
-    const selectors = ['.svod-disc textarea', '[data-svod-discuss] textarea', '[data-draft-key="svod-discuss"]'];
-    const doc = (typeof document !== 'undefined') ? document : null;
-    const scopes = [];
-    // Живая страница панели — первая: у неё точный контекст комнаты.
-    if (barEl && barEl.isConnected && typeof barEl.closest === 'function') {
-      const live = barEl.closest('.req') || null;
-      if (live) scopes.push(live);
-    }
-    // `root` — страница, для которой панель построена. Если она ещё в документе,
-    // ищем в ней; если уже нет — сначала документ (там новая страница), и только
-    // потом отсоединённый корень: фокус в мёртвый узел бесполезен (Д56).
-    const rootLive = root && root.isConnected === true;
-    if (rootLive) scopes.push(root);
-    if (doc) scopes.push(doc);
-    if (root && !rootLive) scopes.push(root);
-    for (const scope of scopes) {
-      if (!scope || typeof scope.querySelectorAll !== 'function') continue;
-      for (const selector of selectors) {
-        let list = [];
-        try { list = scope.querySelectorAll(selector) || []; } catch (err) { list = []; }
-        for (const node of Array.from(list)) {
-          if (!node || node.disabled) continue;
-          if (node.isConnected === false) continue;
-          return node;
-        }
-      }
-    }
-    return null;
-  };
+  const findDiscussField = () => focusMessage((typeof document !== 'undefined') ? document : null);
 
-  /** Раскрыть свёрнутый блок «Свод»: иначе фокус уйдёт в скрытое поле. */
-  const openSvodSection = () => {
-    const doc = (typeof document !== 'undefined') ? document : null;
-    if (!doc || typeof doc.querySelectorAll !== 'function') return;
-    let sec = null;
-    try { sec = (doc.querySelectorAll('[data-section="svod"][data-open="0"]') || [])[0] || null; } catch (err) { sec = null; }
-    if (!sec || typeof sec.querySelectorAll !== 'function') return;
-    const toggle = (sec.querySelectorAll('.sec__toggle') || [])[0];
-    if (toggle && typeof toggle.click === 'function') toggle.click();
-  };
-
-  /** Кнопка «Замечания»: поле внизу свода — «Отправить» и есть доработка (Д68). */
+  /** Кнопка «Сообщение»: единственное поле внизу страницы — туда и ведём. */
   const pressDiscuss = () => {
-    openSvodSection();
-    const field = findDiscussField();
-    if (!field) { sayMissing('Замечания'); return; }
-    try {
-      if (typeof field.scrollIntoView === 'function') {
-        field.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      }
-      field.focus({ preventScroll: true });
-    } catch (err) {
-      try { field.focus(); } catch (err2) { /* поле без фокуса — но оно на экране */ }
-    }
+    if (!findDiscussField()) sayMissing('Сообщение по задаче');
   };
 
   /** Нажать кнопку карточки свода: одна реализация действия, два места нажатия. */
@@ -324,9 +274,9 @@ export function buildSvodBar(opts = {}) {
     h('span', { class: 'req-bar__spacer' }),
     h('button', {
       type: 'button', class: 'btn btn--secondary btn--sm req-bar__revise', 'data-bar': 'discuss',
-      title: 'Поле замечания внизу свода: отправленное замечание и есть доработка',
+      title: 'Перейти к полю «Сообщение по задаче» внизу страницы: оно уходит руководителю по всей задаче',
       onclick: pressDiscuss,
-    }, icon('comment-draft', { size: 13 }), h('span', { class: 'req-bar__btn-text' }, 'Замечания')),
+    }, icon('comment-draft', { size: 13 }), h('span', { class: 'req-bar__btn-text' }, 'Сообщение')),
     h('button', {
       type: 'button', class: 'btn btn--secondary btn--sm req-bar__copy', 'data-bar': 'copy',
       title: 'Скопировать текст свода', onclick: press('copy', 'Копировать'),

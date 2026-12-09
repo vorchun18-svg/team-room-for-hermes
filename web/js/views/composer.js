@@ -170,15 +170,15 @@ export async function mount(el, ctx) {
   const root = h('div', { class: embedded ? 'cmp cmp--embed' : 'view__inner cmp' });
 
   const heading = h('div', { class: 'cmp-head' },
-    h('h2', { class: 'cmp-head__title' }, 'Задача команде'),
+    h('h2', { class: 'cmp-head__title' }, 'Новая задача'),
     h('p', { class: 'cmp-head__sub' }, 'Одна задача — один сводный ответ.'));
 
   const textarea = h('textarea', {
     class: 'textarea cmp-input',
     rows: 3,
     id: 'cmp-input',
-    placeholder: 'Напишите или надиктуйте задачу. Можно длинно — текст встанет туда, где курсор.',
-    'aria-label': 'Текст задачи',
+    placeholder: 'Что нужно сделать — надиктуйте или напишите. Создастся новая задача.',
+    'aria-label': 'Новая задача',
     spellcheck: 'false',
     'data-mic': 'manual',
   });
@@ -254,7 +254,8 @@ export async function mount(el, ctx) {
   const field = h('div', { class: 'cmp-field' }, textarea, bar);
 
   const fieldCtl = equipField(textarea, {
-    footer: barRight, sendBtn, counter: false, hint: null,
+    footer: barRight, sendBtn, counter: false,
+    hint: 'Создастся новая задача в этой комнате: руководитель раздаст работу команде.',
     panelHost: field, autosize: false, attach: true,
     api, picker, room: roomId, toast,
     onChange: () => { state.attach = picker.paths(); saveDraftNow(); },

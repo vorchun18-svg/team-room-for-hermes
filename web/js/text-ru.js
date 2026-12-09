@@ -205,8 +205,6 @@ export const TAB_TITLES = {
   composer: 'Новая задача',
   // W30-D2: «Задачи» — канбан задач комнаты (views/tasks-board.js).
   tasks: 'Задачи',
-  // W26-D9: «Входящие» — быстрая запись и её разбор (см. views/inbox.js).
-  inbox: 'Входящие',
   delos: 'Дела',
   team: 'Команда',
   roadmap: 'Карта проекта',

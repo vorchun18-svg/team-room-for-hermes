@@ -20,6 +20,8 @@
 
 import { h } from '../util.js';
 import { icon } from '../icons.js';
+// Волна 36 (K1): точка «есть новый ответ» на вкладке задачи — своим модулем P3.
+import { reactionTabDot, REACTION_SEEN_EVENT, REACTION_CHANGED_EVENT } from './w36-reaction.js';
 
 export const TABS_KEY = 'teamroom.requestTabs';
 /** Больше восьми вкладок не помещаются над страницей — старые закрываются. */
@@ -202,6 +204,13 @@ export function createRequestTabs(opts) {
   const getRoute = typeof (opts && opts.getRoute) === 'function' ? opts.getRoute : null;
   let list = readTabs(storage);
   let active = '';
+  // Волна 36 (K1): когда цепочка реакции показана, точка на вкладке гаснет;
+  // когда пришло новое время реакции — появляется (и без перезагрузки страницы).
+  const onReactionSeen = () => { try { render(); } catch { /* вкладки не критичны */ } };
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener(REACTION_SEEN_EVENT, onReactionSeen);
+    document.addEventListener(REACTION_CHANGED_EVENT, onReactionSeen);
+  }
 
   function readTabs(store) {
     if (!store || typeof store.getItem !== 'function') return [];
@@ -288,6 +297,10 @@ export function createRequestTabs(opts) {
           go(tab);
         },
       }, h('span', { class: 'req-tabs__title' }, title));
+      // Волна 36 (K1): точка «есть новый ответ руководителя», пока человек не
+      // открыл цепочку реакции в задаче (отметка «видено» — в localStorage).
+      const dot = reactionTabDot(tab.roomId, tab.id);
+      if (dot) link.appendChild(dot);
       nav.appendChild(h('div', {
         class: 'req-tabs__item' + (on ? ' is-active' : '') + (tab.pinned ? ' is-pinned' : ''),
         role: 'listitem',
@@ -374,7 +387,13 @@ export function createRequestTabs(opts) {
     sync, render, close, closeActive, step, togglePin,
     list: () => list.slice(),
     activeId: () => active,
-    destroy() { if (host) { host.replaceChildren(); host.hidden = true; } },
+    destroy() {
+      if (typeof document !== 'undefined' && document.removeEventListener) {
+        document.removeEventListener(REACTION_SEEN_EVENT, onReactionSeen);
+        document.removeEventListener(REACTION_CHANGED_EVENT, onReactionSeen);
+      }
+      if (host) { host.replaceChildren(); host.hidden = true; }
+    },
   };
 }
 

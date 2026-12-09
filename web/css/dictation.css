@@ -80,6 +80,18 @@
 .mic-bar__send { flex: none; }
 .mic-field__hint { padding: 0 var(--space-2) var(--space-1); font-size: var(--text-sm); color: var(--muted-foreground); overflow-wrap: anywhere; }
 
+/* Д87 (волна 36): рамка микрофона скрыта, пока её ПОЛЕ скрыто. Иначе получается
+   «окно без подписи»: обёртка с кнопкой микрофона видна, а поле внутри 0×0.
+   Селектор сужен до самого поля (`input`/`textarea`): в обёртке живут ещё
+   служебные скрытые узлы вставки из буфера — по `[hidden]` целиком они прятали
+   бы и видимое поле (поймано приёмкой на копии данных). */
+.mic-field:has(> .mic-field__box > input[hidden]),
+.mic-field:has(> .mic-field__box > textarea[hidden]),
+.mic-field:has(> input[hidden]),
+.mic-field:has(> textarea[hidden]) {
+  display: none !important;
+}
+
 /* Прокрутка длинного текста: своя, колесом и полосой; страница не уезжает. */
 .mic-field textarea { overscroll-behavior: contain; scrollbar-gutter: stable; resize: none; }
 .mic-field textarea:focus-visible { outline: none; }
