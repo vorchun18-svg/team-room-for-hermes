@@ -21,7 +21,7 @@ import * as SDK from '@hermes/plugin-sdk'
 import * as ReactNS from 'react'
 import * as JSXNS from 'react/jsx-runtime'
 
-export const PLUGIN_VERSION = '1.13.2'
+export const PLUGIN_VERSION = '1.14.0'
 
 const ID = 'team-room'
 const NAME = 'Командные комнаты'
@@ -207,7 +207,23 @@ const HOST_TOKENS = [
   '--ui-text-primary', '--ui-text-secondary', '--ui-text-tertiary', '--ui-text-quaternary',
   '--ui-stroke-primary', '--ui-stroke-secondary', '--ui-stroke-tertiary', '--ui-stroke-quaternary'
 ]
-const RADIUS_TOKENS = ['--ui-radius-lg', '--ui-radius', '--radius-lg', '--radius']
+/* Радиус хозяина. Порядок важен: в Hermes 1.0.0 --radius-lg — это МАЛЫЙ
+   радиус управления (calc(--radius-scalar 0.2 × 0.75rem) ≈ 2.4 px), а радиус
+   карточек — --radius (0.75rem = 12 px). Комнате нужен второй: с --radius-lg
+   она получала 2 px и выглядела острее приложения-хозяина. */
+const RADIUS_TOKENS = ['--ui-radius-lg', '--ui-radius', '--radius', '--radius-lg']
+
+/* Шрифты хозяина (Д96): основное и моноширинное семейства + базовый кегль.
+   Читаем вычисленные значения: --dt-font-sans уже начинается с выбранного
+   человеком шрифта (themes/context.tsx), --dt-font-mono — фирменная моно-
+   гарнитура Hermes, --dt-base-size — «размер текста» из настроек.
+   portal-* стоят запасными: в 1.0.0 витрина называет лица иначе, но в гостя
+   Mona Sans/Oswald не завезены, поэтому первым идёт dt-стек. */
+const FONT_TOKENS = {
+  sans: ['--dt-font-sans', '--portal-font-body'],
+  mono: ['--dt-font-mono', '--portal-font-mono'],
+  base: ['--dt-base-size']
+}
 
 /**
  * Сколько места справа сверху занимает «Свернуть / Развернуть / Закрыть» (Hermes 1.0.0).
@@ -237,8 +253,228 @@ function hostChromeInset(view) {
   }
 }
 
+// ── Перетаскивание окна (Д93) ───────────────────────────────────────────────
+/* Страница комнаты живёт в <webview> (запасной путь — <iframe>), а `-webkit-app-region`
+   внутри встроенной страницы окно хозяина не двигает: <webview> — отдельный процесс
+   со своим окном, а область перетаскивания главного фрейма встроенную страницу не
+   включает. Поэтому полосу рисует сам плагин в DOM хозяина — ПОВЕРХ пустых мест
+   шапки комнаты. Гость присылает прямоугольник шапки и прямоугольники кнопок
+   (сообщение `team-room:topbar`, web/js/topbar-drag.js), хозяин вычитает кнопки из
+   полосы. Полоса не ловит мышь (pointer-events: none): она только область
+   перетаскивания для системы, поэтому кнопки гостя под ней остаются живыми.
+   Пока сообщения нет (страница старой версии), остаётся кромка 4 px: это верхний
+   отступ строки шапки, кнопок там нет ни на одной ширине (замер 360/768/1024/1440). */
+const TOPBAR_MESSAGE = 'team-room:topbar'
+const DRAG_SAFE_TOP = 4
+const DRAG_MAX_BAND = 72
+const DRAG_MAX_HOLES = 40
+const DRAG_HOLE_PAD = 2
+const DRAG_MIN_WIDTH = 24
+const DRAG_MAX_SEGMENTS = 8
+
+/** Прямоугольник с числами и разумными пределами. */
+function isBox(value) {
+  if (!value || typeof value !== 'object') return false
+  const x = Number(value.x)
+  const y = Number(value.y)
+  const w = Number(value.w)
+  const h = Number(value.h)
+  if (![x, y, w, h].every(Number.isFinite)) return false
+  return Math.abs(x) <= 50000 && Math.abs(y) <= 50000 && w >= 0 && h >= 0 && w <= 20000 && h <= 20000
+}
+
+/**
+ * Полоса минус занятые места: прямоугольники, по которым можно тянуть окно.
+ * Режем полосу по горизонталям занятых мест и в каждой полоске вычитаем их по X.
+ * @param {{x:number,y:number,w:number,h:number}} band
+ * @param {Array<{x:number,y:number,w:number,h:number}>} holes
+ * @returns {Array<{left:number,top:number,width:number,height:number}>} слева/сверху от области плагина
+ */
+export function dragSegments(band, holes) {
+  if (!isBox(band) || band.w < 1 || band.h < 1) return []
+
+  const base = { x: Number(band.x), y: Number(band.y), w: Number(band.w), h: Number(band.h) }
+  const blockers = []
+  const cuts = [base.y, base.y + base.h]
+
+  for (const hole of (Array.isArray(holes) ? holes : []).slice(0, DRAG_MAX_HOLES)) {
+    if (!isBox(hole) || hole.w <= 0 || hole.h <= 0) continue
+    const x0 = Math.max(base.x, Number(hole.x) - DRAG_HOLE_PAD)
+    const x1 = Math.min(base.x + base.w, Number(hole.x) + Number(hole.w) + DRAG_HOLE_PAD)
+    const y0 = Math.max(base.y, Number(hole.y) - DRAG_HOLE_PAD)
+    const y1 = Math.min(base.y + base.h, Number(hole.y) + Number(hole.h) + DRAG_HOLE_PAD)
+    if (x1 - x0 <= 0 || y1 - y0 <= 0) continue
+    blockers.push({ x0, x1, y0, y1 })
+    cuts.push(y0, y1)
+  }
+
+  const rows = [...new Set(cuts.map(value => Math.round(value * 100) / 100))].sort((a, b) => a - b)
+  const pieces = []
+
+  for (let i = 0; i < rows.length - 1; i += 1) {
+    const top = rows[i]
+    const bottom = rows[i + 1]
+    if (bottom - top < 1) continue
+
+    const spans = blockers
+      .filter(block => block.y0 < bottom && block.y1 > top)
+      .map(block => [block.x0, block.x1])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+
+    let cursor = base.x
+    const end = base.x + base.w
+
+    for (const [start, stop] of spans) {
+      if (start > cursor) pieces.push({ x: cursor, y: top, w: start - cursor, h: bottom - top })
+      cursor = Math.max(cursor, stop)
+    }
+
+    if (cursor < end) pieces.push({ x: cursor, y: top, w: end - cursor, h: bottom - top })
+  }
+
+  // Склеить по вертикали куски с одинаковыми X и шириной (полоски идут сверху вниз).
+  const merged = []
+  const byKey = new Map()
+
+  for (const piece of pieces) {
+    const key = Math.round(piece.x) + ':' + Math.round(piece.w)
+    const prev = byKey.get(key)
+
+    if (prev && Math.abs(prev.y + prev.h - piece.y) < 1) {
+      prev.h += piece.h
+      continue
+    }
+
+    const copy = { ...piece }
+    byKey.set(key, copy)
+    merged.push(copy)
+  }
+
+  return merged
+    .map(piece => ({
+      left: Math.round(piece.x),
+      top: Math.round(piece.y),
+      width: Math.round(piece.w),
+      height: Math.round(piece.h)
+    }))
+    .filter(piece => piece.width >= DRAG_MIN_WIDTH && piece.height >= 1)
+    .sort((a, b) => b.width * b.height - a.width * a.height)
+    .slice(0, DRAG_MAX_SEGMENTS)
+    .sort((a, b) => a.top - b.top || a.left - b.left)
+}
+
+/** Проверить модель шапки от гостя: только числа в разумных пределах. */
+export function normalizeTopbarModel(data) {
+  if (!data || typeof data !== 'object' || data.type !== TOPBAR_MESSAGE) return null
+  if (!isBox(data.rect)) return null
+  const w = Number(data.rect.w)
+  const h = Number(data.rect.h)
+  if (w < 40 || h < 8) return null
+  const holes = []
+
+  for (const hole of (Array.isArray(data.holes) ? data.holes : []).slice(0, DRAG_MAX_HOLES)) {
+    if (!isBox(hole) || Number(hole.w) <= 0 || Number(hole.h) <= 0) continue
+    holes.push({ x: Number(hole.x), y: Number(hole.y), w: Number(hole.w), h: Number(hole.h) })
+  }
+
+  return {
+    rect: { x: Number(data.rect.x), y: Number(data.rect.y), w, h },
+    holes
+  }
+}
+
+/**
+ * Пересчёт модели гостя в координаты области плагина.
+ * @returns {Array<{left:number,top:number,width:number,height:number}>}
+ */
+export function topbarSegments(model, holderBox, guestBox, insetEnd) {
+  if (!model || !holderBox || !guestBox) return []
+  if (!holderBox.width || !guestBox.width) return []
+
+  const dx = guestBox.left - holderBox.left
+  const dy = guestBox.top - holderBox.top
+  const right = Math.min(
+    holderBox.left + holderBox.width,
+    guestBox.left + guestBox.width - Math.max(0, Number(insetEnd) || 0)
+  ) - holderBox.left
+  const band = {
+    x: dx + model.rect.x,
+    y: dy + model.rect.y,
+    w: model.rect.w,
+    h: Math.min(model.rect.h, DRAG_MAX_BAND)
+  }
+
+  if (band.x < 0) {
+    band.w += band.x
+    band.x = 0
+  }
+
+  if (band.x + band.w > right) band.w = right - band.x
+  if (band.w < DRAG_MIN_WIDTH) return []
+
+  const holes = model.holes.map(hole => ({ x: dx + hole.x, y: dy + hole.y, w: hole.w, h: hole.h }))
+
+  return dragSegments(band, holes)
+}
+
+/**
+ * Ответ `<webview>` (`{has, model}`) → сообщение того же вида, что присылает
+ * <iframe>. `null` — гость старой версии, модели нет вовсе: память не трогаем.
+ * `{type, rect: null}` — функция есть, шапки сейчас нет: это сигнал забыть модель.
+ */
+export function guestTopbarMessage(value) {
+  if (!value || !value.has) return null
+  const model = value.model
+  return { type: TOPBAR_MESSAGE, ...(model && typeof model === 'object' ? model : { rect: null }) }
+}
+
+/** Спросить у <webview> модель шапки (в <iframe> гость присылает её сам). */
+function readGuestTopbar(view) {
+  if (!view || typeof view.executeJavaScript !== 'function') return
+  try {
+    // `has` отличает «страница старой версии, функции нет» от «функция есть, но
+    // шапки сейчас нет»: во втором случае модель надо забыть, иначе полоса
+    // остаётся висеть над пустым местом.
+    const result = view.executeJavaScript(
+      '(() => (typeof window.__teamRoomTopbar === "function"'
+      + ' ? { has: 1, model: window.__teamRoomTopbar() } : { has: 0 }))()'
+    )
+    if (result && typeof result.then === 'function') {
+      result.then(value => {
+        const message = guestTopbarMessage(value)
+        if (message && typeof onGuestTopbar === 'function') onGuestTopbar(message)
+      }).catch(() => {
+        // страница ещё грузится или уже уехала
+      })
+    }
+  } catch {
+    // webview не готов
+  }
+}
+
+/** Обработчик модели шапки: его подменяет страница (см. TeamRoomPage). */
+let onGuestTopbar = null
+
+/**
+ * Радиус хозяина в px. Hermes пишет его в rem (--radius: 0.75rem), а
+ * parseFloat('0.75rem') дал бы 0.75 → 1 px. calc()/var() не разбираем:
+ * для них в списке RADIUS_TOKENS есть следующий токен.
+ */
+function radiusPx(rawValue) {
+  const text = String(rawValue || '').trim().toLowerCase()
+  if (!text || text.length > 40) return null
+  const match = /^(\d{1,3}(?:\.\d+)?)\s*(px|rem|em)?$/.exec(text)
+  if (!match) return null
+  const num = parseFloat(match[1])
+  if (!Number.isFinite(num)) return null
+  const unit = match[2] || 'px'
+  const px = unit === 'rem' || unit === 'em' ? num * 16 : num
+  if (px <= 0 || px > 32) return null
+  return Math.round(px)
+}
+
 function hostThemePayload(view) {
-  const payload = { type: 'team-room:theme', version: 1, scheme: detectTheme(), tokens: {} }
+  const payload = { type: 'team-room:theme', version: 2, scheme: detectTheme(), tokens: {} }
 
   try {
     const root = document.documentElement
@@ -254,6 +490,7 @@ function hostThemePayload(view) {
     }
 
     const tokens = {}
+    const fonts = {}
     let radius = null
 
     for (const node of nodes) {
@@ -267,21 +504,32 @@ function hostThemePayload(view) {
         if (value) tokens[name] = value
       }
 
+      // Шрифты хозяина: первое непустое значение из списка имён токена.
+      for (const [key, names] of Object.entries(FONT_TOKENS)) {
+        if (fonts[key]) continue
+        for (const name of names) {
+          const value = String(style.getPropertyValue(name) || '').trim()
+          if (value) { fonts[key] = value; break }
+        }
+      }
+
       if (radius === null) {
         for (const name of RADIUS_TOKENS) {
-          const value = parseFloat(String(style.getPropertyValue(name) || '').trim())
-          if (Number.isFinite(value) && value > 0 && value <= 32) {
-            radius = Math.round(value)
+          const value = radiusPx(style.getPropertyValue(name))
+          if (value !== null) {
+            radius = value
             break
           }
         }
       }
 
-      if (Object.keys(tokens).length >= HOST_TOKENS.length && radius !== null) break
+      if (Object.keys(tokens).length >= HOST_TOKENS.length && radius !== null
+        && fonts.sans && fonts.mono) break
     }
 
     payload.tokens = tokens
     if (radius !== null) payload.radius = radius
+    if (Object.keys(fonts).length) payload.fonts = fonts
     const chrome = hostChromeInset(view)
     if (chrome) payload.chrome = chrome
   } catch (error) {
@@ -406,6 +654,120 @@ const offlineStyle = {
   top: 0
 }
 
+// ── Полоса перетаскивания (Д93) ─────────────────────────────────────────────
+/* Слой лежит поверх встроенной страницы, но мышь не ловит: pointer-events: none
+   оставляет кнопки гостя живыми, а система всё равно видит области перетаскивания
+   (так же сделана полоса окна в самом Hermes, overlay-view.tsx). */
+function dragLayerStyle() {
+  return {
+    bottom: 0,
+    left: 0,
+    overflow: 'hidden',
+    pointerEvents: 'none',
+    position: 'absolute',
+    right: 0,
+    top: 0
+  }
+}
+
+function dragRectStyle(rect) {
+  const style = {
+    height: (rect && rect.height ? rect.height : DRAG_SAFE_TOP) + 'px',
+    left: ((rect && rect.left) || 0) + 'px',
+    pointerEvents: 'none',
+    position: 'absolute',
+    top: ((rect && rect.top) || 0) + 'px',
+    WebkitAppRegion: 'drag'
+  }
+
+  if (rect && rect.width != null) style.width = rect.width + 'px'
+  else style.right = ((rect && rect.right) || 0) + 'px'
+
+  return style
+}
+
+/**
+ * Модель шапки из сообщения гостя, с памятью о прошлом.
+ *
+ * Годная модель — берём. Сообщение ТОГО ЖЕ типа, но без годной шапки (строка
+ * уже, чем 80 px, экран без шапки) — модель забываем: иначе полоса оставалась
+ * висеть над пустым местом, пока страница не пришлёт новую. Мусор чужого типа
+ * (или `null` от <webview>, который ещё грузится) память не портит.
+ *
+ * @param {object|null} previous
+ * @param {unknown} value
+ * @returns {object|null}
+ */
+export function applyTopbarMessage(previous, value) {
+  const model = normalizeTopbarModel(value)
+  if (model) return model
+  if (value && typeof value === 'object' && value.type === TOPBAR_MESSAGE) return null
+  return previous
+}
+
+/**
+ * Сообщение пришло от встроенной страницы, а не от чужого окна?
+ *
+ * Слоем перетаскивания управляет сообщение, поэтому слушать «кто угодно» нельзя:
+ * постороннее окно могло бы растянуть полосу на всю шапку. У <webview> своего
+ * contentWindow нет (свой процесс) — там путь другой (executeJavaScript), и
+ * сообщения мы не ждём вовсе.
+ */
+export function isGuestMessage(event, node) {
+  if (!event) return false
+  const owner = node && node.contentWindow
+  if (!owner) return true
+  if (!event.source) return true
+  return event.source === owner
+}
+
+/**
+ * Прямоугольники слоя: что рисовать. Пока модели шапки нет (страница старой
+ * версии), остаётся кромка DRAG_SAFE_TOP по верхнему краю. Когда модель есть,
+ * но свободных мест не осталось (шапка целиком из кнопок), кромку НЕ рисуем:
+ * она легла бы поверх кнопок шапки — ровно то, чего слой не должен делать.
+ *
+ * @param {{end?:number, rects?:Array, model?:boolean}} drag
+ * @returns {Array<{left:number, top:number, width?:number, right?:number, height:number}>}
+ */
+export function dragRects(drag) {
+  const rects = drag && Array.isArray(drag.rects) ? drag.rects.filter(Boolean) : []
+  if (rects.length) return rects
+  if (drag && drag.model) return []
+  const end = Math.max(0, Number(drag && drag.end) || 0)
+  return [{ left: 0, top: 0, right: end, height: DRAG_SAFE_TOP }]
+}
+
+/** Слой с прямоугольниками-перетаскивателями внутри страницы плагина. */
+function dragLayer(drag) {
+  const rects = dragRects(drag)
+
+  return jsx('div', {
+    'aria-hidden': 'true',
+    'data-team-room-drag': '',
+    style: dragLayerStyle(),
+    children: rects.map((rect, index) =>
+      jsx('div', {
+        'aria-hidden': 'true',
+        'data-team-room-drag-rect': '',
+        // Дубль инлайнового стиля: React ставит WebkitAppRegion через свойство
+        // стиля, а здесь — тем же setProperty, что и у хозяина.
+        ref: node => {
+          try {
+            if (node && node.style && typeof node.style.setProperty === 'function') {
+              node.style.setProperty('-webkit-app-region', 'drag')
+            }
+          } catch {
+            // узел уже уехал
+          }
+        },
+        key: 'drag-' + index,
+        style: dragRectStyle(rect)
+      })
+    )
+  })
+}
+
 // ── Страница ────────────────────────────────────────────────────────────────
 function TeamRoomPage() {
   const { useState, useRef, useEffect, useCallback } = React
@@ -416,6 +778,9 @@ function TeamRoomPage() {
   const [tick, setTick] = useState(0)
   const holder = useRef(null)
   const guest = useRef(null)
+  // Модель шапки от гостя и посчитанная полоса перетаскивания (Д93).
+  const topbarModel = useRef(null)
+  const [drag, setDrag] = useState({ end: 0, rects: [] })
 
   const retry = useCallback(() => {
     setDetail('')
@@ -466,6 +831,13 @@ function TeamRoomPage() {
           pushGuest()
         } catch {
           // страница уже могла уехать — не беда
+        }
+
+        // Д93: у <webview> модель шапки спрашиваем сами — postMessage между процессами не ходит.
+        try {
+          if (guest.current && guest.current.kind === 'webview') readGuestTopbar(guest.current.node)
+        } catch {
+          // страница уже уехала
         }
       }, 250)
     }
@@ -774,6 +1146,142 @@ function TeamRoomPage() {
     }
   }, [mode, tick])
 
+  // ── Д93: полоса перетаскивания окна ───────────────────────────────────────
+  /* Внутри <webview>/<iframe> app-region окно хозяина не двигает, поэтому полосу
+     рисуем здесь, в DOM хозяина. Гость присылает шапку и кнопки, мы оставляем
+     только пустые места. Пока модели нет — узкая кромка в 4 px по верху области:
+     это верхний отступ строки шапки комнаты (кнопок там нет). */
+  useEffect(() => {
+    const box = holder.current
+
+    if (!box) {
+      return undefined
+    }
+
+    let disposed = false
+    let pending = null
+    let key = ''
+    // Гость пересоздан (перезагрузка страницы, смена режима): старая модель
+    // шапки не годится — координаты и кнопки у новой страницы другие.
+    topbarModel.current = null
+
+    const measure = () => {
+      if (disposed) {
+        return
+      }
+
+      const node = guest.current && guest.current.node
+
+      if (!node) {
+        return
+      }
+
+      if (typeof box.getBoundingClientRect !== 'function' || typeof node.getBoundingClientRect !== 'function') {
+        return
+      }
+
+      const holderBox = box.getBoundingClientRect()
+      const guestBox = node.getBoundingClientRect()
+
+      if (!holderBox || !holderBox.width || !guestBox || !guestBox.width) {
+        return
+      }
+
+      const chrome = hostChromeInset(node) || { end: 0, top: 0 }
+      const end = Math.max(0, Number(chrome.end) || 0)
+      const model = topbarModel.current
+      const rects = model ? topbarSegments(model, holderBox, guestBox, end) : []
+      const next = end + '|' + (model ? '1' : '0') + '|'
+        + rects.map(rect => rect.left + ',' + rect.top + ',' + rect.width + ',' + rect.height).join(';')
+
+      if (next === key) {
+        return
+      }
+
+      key = next
+      setDrag({ end, rects, model: Boolean(model) })
+    }
+
+    const schedule = () => {
+      if (pending) {
+        clearTimeout(pending)
+      }
+
+      pending = setTimeout(() => {
+        pending = null
+        measure()
+      }, 120)
+    }
+
+    const adopt = value => {
+      const next = applyTopbarMessage(topbarModel.current, value)
+
+      if (next === topbarModel.current) {
+        return false
+      }
+
+      topbarModel.current = next
+      schedule()
+      return true
+    }
+
+    // <iframe>: гость присылает шапку сам — но только СВОЙ гость, не любое окно.
+    const onMessage = event => {
+      const node = guest.current && guest.current.node
+      if (!isGuestMessage(event, node)) {
+        return
+      }
+      adopt(event && event.data)
+    }
+
+    // <webview>: спрашиваем сами — postMessage между процессами не ходит.
+    const pull = () => {
+      const current = guest.current
+
+      if (current && current.kind === 'webview') {
+        readGuestTopbar(current.node)
+      }
+    }
+
+    onGuestTopbar = adopt
+    schedule()
+
+    try {
+      window.addEventListener('message', onMessage)
+      window.addEventListener('resize', schedule)
+    } catch {
+      // окно хозяина закрыто
+    }
+
+    // Шапка собирается после первых данных: спрашиваем ещё несколько раз.
+    const timers = [120, 700, 1800, 3600].map(ms =>
+      setTimeout(() => {
+        pull()
+        schedule()
+      }, ms)
+    )
+
+    return () => {
+      disposed = true
+      timers.forEach(clearTimeout)
+
+      if (pending) {
+        clearTimeout(pending)
+      }
+
+      if (onGuestTopbar === adopt) {
+        onGuestTopbar = null
+      }
+
+      try {
+        window.removeEventListener('message', onMessage)
+        window.removeEventListener('resize', schedule)
+      } catch {
+        // ничего
+      }
+    }
+  }, [mode, tick])
+
   // Автоповтор, пока сервер ещё не поднялся: раз в 5 секунд.
   useEffect(() => {
     if (status !== 'failed') {
@@ -801,6 +1309,7 @@ function TeamRoomPage() {
         ref: holder,
         style: { display: 'flex', flex: '1 1 auto', minHeight: 0, width: '100%' }
       }),
+      dragLayer(drag),
       status === 'offline'
         ? jsx('div', {
             style: offlineStyle,

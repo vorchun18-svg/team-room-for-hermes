@@ -188,7 +188,7 @@
   border: 0;
   padding: 0;
   background: transparent;
-  color: var(--ui-accent);
+  color: var(--accent-strong);
   font-size: 12px;
   text-align: left;
   cursor: pointer;

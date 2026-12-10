@@ -14,7 +14,7 @@
   max-width: 100%;
   padding: var(--space-3, 12px);
   border: 1px solid var(--ui-stroke-secondary, var(--border));
-  border-left: 3px solid var(--ui-accent, var(--accent, #4c9aff));
+  border-left: 3px solid var(--ui-accent);
   border-radius: var(--radius-md, 8px);
   background: var(--ui-bg-tertiary, var(--surface-2, transparent));
   overflow-wrap: anywhere;
@@ -68,9 +68,9 @@
   background: var(--ui-bg-quaternary, var(--surface, transparent));
 }
 
-.w36-change--changed { border-left: 2px solid var(--ui-accent, var(--accent, #4c9aff)); }
-.w36-change--added { border-left: 2px solid var(--ok, #2e7d32); }
-.w36-change--removed { border-left: 2px solid var(--danger, #c0392b); }
+.w36-change--changed { border-left: 2px solid var(--ui-accent); }
+.w36-change--added { border-left: 2px solid var(--ok); }
+.w36-change--removed { border-left: 2px solid var(--danger); }
 
 .w36-change__head {
   display: flex;
@@ -143,19 +143,19 @@
 }
 
 .w36-diff__del {
-  color: var(--w36-del-ink, var(--danger-ink, var(--danger, #c0392b)));
-  background: var(--w36-del-bg, var(--danger-soft, rgba(192, 57, 43, 0.12)));
+  color: var(--w36-del-ink);
+  background: var(--w36-del-bg);
   text-decoration: line-through;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
   padding: 0 1px;
 }
 
 .w36-diff__ins {
-  color: var(--w36-ins-ink, var(--ok-ink, var(--ok, #2e7d32)));
-  background: var(--w36-ins-bg, var(--ok-soft, rgba(46, 125, 50, 0.12)));
+  color: var(--w36-ins-ink);
+  background: var(--w36-ins-bg);
   text-decoration: underline;
   text-underline-offset: 2px;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
   padding: 0 1px;
 }
 
@@ -192,12 +192,12 @@
 
 /* Подсветка самих пунктов ТЗ, к которым относится изменение. */
 .task-spec__item.w36-item--changed {
-  border-left: 3px solid var(--ui-accent, var(--accent, #4c9aff));
+  border-left: 3px solid var(--ui-accent);
   background: var(--ui-bg-tertiary, var(--surface-2, transparent));
 }
 
 .task-spec__item.w36-item--added {
-  border-left: 3px solid var(--ok, #2e7d32);
+  border-left: 3px solid var(--ok);
 }
 
 .task-spec__item.is-flash {
@@ -205,7 +205,7 @@
 }
 
 @keyframes w36-spec-flash {
-  0% { box-shadow: 0 0 0 2px var(--ui-accent, var(--accent, #4c9aff)); }
+  0% { box-shadow: 0 0 0 2px var(--ui-accent); }
   100% { box-shadow: 0 0 0 0 transparent; }
 }
 

@@ -243,7 +243,7 @@
   font-size: var(--text-2xs);
 }
 .today-row__dot { opacity: .6; }
-.today-row__owner { white-space: nowrap; }
+.today-row__owner { white-space: nowrap; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .today-row__date { white-space: nowrap; }
 .today-row__room { color: var(--ui-text-secondary); text-decoration: none; }
 .today-row__room:hover { text-decoration: underline; }

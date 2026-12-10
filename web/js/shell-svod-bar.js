@@ -8,10 +8,12 @@
  * Внутри карточки свода переключателя версий и строки «Актуально на …» больше
  * нет — иначе человек видел два места с одними и теми же данными.
  *
- * При виде < 900 (режимы m/s/xs) переключатель версий и «Обновить свод сейчас»
- * уходят в меню «Ещё ▾»: три чипа версий рядом с названием в 800 px спорят за
- * место. Скрытие — чистым CSS (`@container view`), поэтому разметка одна, а
- * показ зависит от ширины вида, а не от JS.
+ * При виде < 900 (режимы m/s/xs) «Обновить свод сейчас» уходит в меню «Ещё ▾»,
+ * а счётчики «раньше / позже» — в подсказку. Сама строка версий остаётся на
+ * любом виде: волна 37 (Д94) показывает три последние версии с листанием
+ * («в начало», «назад», «вперёд», «к последней», стрелки ← →), подписью
+ * «версия N из M» и счётчиками «раньше: K / позже: L». Выбранная версия всегда
+ * видна; на задаче с 30 версиями строка не переносится и не вылезает за край.
  *
  * Дублирования логики нет: кнопки панели нажимают кнопки карточки свода
  * (`[data-action=revise|copy]`), обновление — та же функция `refreshSvod()`
@@ -50,10 +52,20 @@ export function barNote(detail) {
   return '';
 }
 
-/** Номера версий свода по возрастанию: `[1, 2, 3]`. */
+/** Номера версий свода по возрастанию: `[1, 2, 3]`. Дубли в истории сервера
+ *  схлопываются: иначе в строке было бы два чипа v2 и счётчики «раньше/позже»
+ *  считали бы одну и ту же версию дважды. */
 export function barVersions(detail) {
   const list = versionsOf(synthesisOf(detail));
-  return list.map((v) => Number(v && v.version)).filter((n) => n > 0);
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const n = Number(item && item.version);
+    if (!(n > 0) || seen.has(n)) continue;
+    seen.add(n);
+    out.push(n);
+  }
+  return out.sort((a, b) => a - b);
 }
 
 /**
@@ -84,6 +96,12 @@ export function barLiveTitle(detail) {
 
 /**
  * Текущая версия: выбранная человеком, иначе последняя.
+ *
+ * Выбор принимается только если такая версия ЕСТЬ в истории: страница помнит
+ * номер, а история за это время могла пересобраться (версию убрали). Иначе
+ * строка версий показывала «версия 3 из 4», ставила окно на последнюю версию и
+ * оставляла все три чипа неактивными — выбранной версии на экране не было.
+ *
  * @param {object} detail
  * @param {number} picked `state.version` страницы (0 — не выбирали)
  * @returns {number}
@@ -92,7 +110,54 @@ export function barCurrent(detail, picked) {
   const list = barVersions(detail);
   const latest = list.length ? list[list.length - 1] : 0;
   const n = Number(picked) || 0;
-  return n > 0 && n < latest ? n : latest;
+  return n > 0 && list.includes(n) ? n : latest;
+}
+
+/** Сколько версий показывать в строке одновременно (Д94). */
+export const VERS_WINDOW = 3;
+
+/**
+ * Окно версий для строки свода (Д94): последние `VERS_WINDOW`, остальные —
+ * листанием. Выбранная версия ВСЕГДА внутри окна: окно кончается на ней, а у
+ * начала списка прижимается вправо, поэтому «последние три» видны по умолчанию.
+ *
+ * @param {number[]} versions номера по возрастанию
+ * @param {number} current выбранный номер (0/чужой — последняя)
+ * @returns {{total:number,index:number,current:number,visible:number[],start:number,
+ *   before:number,after:number,posText:string,sideText:string,
+ *   canFirst:boolean,canPrev:boolean,canNext:boolean,canLast:boolean}}
+ */
+export function versionWindow(versions, current) {
+  const list = (Array.isArray(versions) ? versions : [])
+    .map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
+    .sort((a, b) => a - b);
+  const total = list.length;
+  if (!total) {
+    return {
+      total: 0, index: -1, current: 0, visible: [], start: 0, before: 0, after: 0,
+      posText: '', sideText: '', canFirst: false, canPrev: false, canNext: false, canLast: false,
+    };
+  }
+  let index = list.indexOf(Number(current));
+  if (index < 0) index = total - 1;
+  const count = Math.min(VERS_WINDOW, total);
+  let start = Math.max(0, index - (count - 1));
+  start = Math.min(start, total - count);
+  const visible = list.slice(start, start + count);
+  const before = start;
+  const after = total - start - count;
+  return {
+    total, index, current: list[index], visible, start, before, after,
+    // N — ПОРЯДКОВЫЙ номер версии среди всех (у обычной истории 1…M он совпадает
+    // с номером версии). Номер самой версии в подписи давал «версия 5 из 4»,
+    // когда в истории есть пропуски.
+    posText: 'версия ' + (index + 1) + ' из ' + total,
+    sideText: 'раньше: ' + before + ' / позже: ' + after,
+    canFirst: index > 0,
+    canPrev: index > 0,
+    canNext: index < total - 1,
+    canLast: index < total - 1,
+  };
 }
 
 /**
@@ -109,7 +174,6 @@ export function buildSvodBar(opts = {}) {
   const note = barNote(detail);
   const root = opts.root || null;
   const versions = barVersions(detail);
-  const latest = versions.length ? versions[versions.length - 1] : 0;
   const current = barCurrent(detail, opts.getVersion ? opts.getVersion() : 0);
   const liveWord = barLiveWord(detail);
   const liveTitle = barLiveTitle(detail);
@@ -212,22 +276,77 @@ export function buildSvodBar(opts = {}) {
     opts.onVersion(n);
   };
 
+  /* Строка версий (Д94): окно из трёх последних + листание. */
+  const win = versionWindow(versions, current);
+
+  /** Кнопка листания версий: одна реализация действия для мыши и клавиш. */
+  const versNav = (kind, iconName, label, disabled) => h('button', {
+    type: 'button', class: 'req-bar__vnav', 'data-vers': kind,
+    title: label, 'aria-label': label,
+    disabled: disabled ? true : null,
+    onclick: () => {
+      const at = win.index;
+      if (kind === 'first') pickVersion(versions[0]);
+      else if (kind === 'last') pickVersion(versions[versions.length - 1]);
+      else if (kind === 'prev' && at > 0) pickVersion(versions[at - 1]);
+      else if (kind === 'next' && at < versions.length - 1) pickVersion(versions[at + 1]);
+    },
+  }, icon(iconName, { size: 11 }));
+
   /* Переключатель версий в панели — только когда версий больше одной. */
   const versSwitch = versions.length < 2 ? null : (() => {
     try {
-      return h('span', { class: 'req-bar__vers', 'data-bar-versions': '' },
-        segmented({
-          options: versions.map((v) => ({ value: String(v), label: 'v' + v })),
-          value: String(current),
-          onchange: pickVersion,
-        }));
+      const el = h('span', {
+        class: 'req-bar__vers', 'data-bar-versions': '',
+        // `data-key`/`data-keep` — чтобы после перерисовки страницы фокус
+        // вернулся на строку версий и стрелки работали подряд (live-patch.js).
+        'data-key': 'svod-vers', 'data-keep': 'svod-vers',
+        role: 'group', tabindex: '0',
+        'aria-label': 'Версии свода: ' + win.posText + '. ' + win.sideText
+          + '. Стрелки влево и вправо листают версии',
+      },
+      versNav('first', 'chevron-left', 'В начало: версия ' + versions[0], !win.canFirst),
+      versNav('prev', 'arrow-left', win.canPrev
+        ? 'Назад: версия ' + versions[win.index - 1] : 'Назад: это первая версия', !win.canPrev),
+      segmented({
+        options: win.visible.map((v) => ({ value: String(v), label: 'v' + v })),
+        // Активен именно показанный номер: `current` страницы мог устареть
+        // (версии убрали из истории) — тогда ни один чип не был бы выбран.
+        value: String(win.current),
+        onchange: pickVersion,
+      }),
+      versNav('next', 'arrow-right', win.canNext
+        ? 'Вперёд: версия ' + versions[win.index + 1] : 'Вперёд: это последняя версия', !win.canNext),
+      versNav('last', 'chevron-right', 'К последней: версия ' + versions[versions.length - 1], !win.canLast),
+      h('span', {
+        class: 'req-bar__vers-pos', 'data-vers-pos': '',
+        title: win.posText + ' · ' + win.sideText + ' · стрелки ← → листают версии',
+      }, win.posText),
+      h('span', { class: 'req-bar__vers-side', 'data-vers-side': '' }, win.sideText));
+      // Стрелки листают ВСЕ версии, а не только три видимые: перехватываем
+      // событие в фазе захвата, пока его не разобрал segmented (иначе он
+      // ходил бы по кругу внутри окна).
+      el.addEventListener('keydown', (ev) => {
+        const key = String((ev && ev.key) || '');
+        const kind = key === 'ArrowLeft' ? 'prev'
+          : key === 'ArrowRight' ? 'next'
+            : key === 'Home' ? 'first'
+              : key === 'End' ? 'last' : '';
+        if (!kind) return;
+        if (typeof ev.preventDefault === 'function') ev.preventDefault();
+        if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        const btn = el.querySelector('[data-vers="' + kind + '"]');
+        if (btn && !btn.disabled) btn.click();
+      }, true);
+      return el;
     } catch (err) {
       console.warn('[request] версии в панели:', err);
       return null;
     }
   })();
 
-  /* Пункты меню «Ещё ▾»: те же версии и обновление свода — для узкого вида. */
+  /* Пункты меню «Ещё ▾»: «Второе мнение» и обновление свода. Версии живут
+     только в строке версий — второй список на 30 пунктов в меню не нужен. */
   const extra = [];
   // W29B-Q4: «Второе мнение» — та же кнопка, что в блоке под сводом (одна
   // реализация на два места нажатия). Пока блока нет (страница ещё строится) —
@@ -238,19 +357,6 @@ export function buildSvodBar(opts = {}) {
     title: 'Попросить другую модель проверить свод: только расхождения, свод не меняется',
     onclick: press('second-opinion', 'Второе мнение'),
   }, icon('shield', { size: 13 }), h('span', null, 'Второе мнение…')));
-  if (versions.length > 1 && typeof opts.onVersion === 'function') {
-    for (const v of versions) {
-      extra.push(h('button', {
-        type: 'button',
-        class: 'btn btn--ghost btn--sm req-export__btn req-bar__vers-item',
-        'data-bar-vers': String(v),
-        'aria-current': v === current ? 'true' : null,
-        title: v === latest ? 'Последняя версия свода' : 'Показать версию ' + v + ' из ' + latest,
-        onclick: () => pickVersion(v),
-      }, icon(v === current ? 'check' : 'history', { size: 13 }),
-      h('span', null, v === latest ? 'Версия ' + v + ' (последняя)' : 'Версия ' + v)));
-    }
-  }
   if (typeof opts.onRefresh === 'function') {
     extra.push(h('button', {
       type: 'button',
@@ -263,7 +369,7 @@ export function buildSvodBar(opts = {}) {
   const bar = h('div', { class: 'req-bar', 'data-svod-bar': '', role: 'toolbar', 'aria-label': 'Действия со сводом' },
     h('span', { class: 'req-bar__label' },
       h('span', { class: 'req-bar__dot', 'aria-hidden': 'true' }),
-      versions.length > 1 ? 'Свод' : label,
+      h('span', { class: 'req-bar__label-text' }, versions.length > 1 ? 'Свод' : label),
       noteText ? h('span', { class: 'req-bar__note' }, noteText) : null),
     versSwitch,
     liveWord ? h('span', {
@@ -289,5 +395,6 @@ export function buildSvodBar(opts = {}) {
 }
 
 export default {
-  buildSvodBar, barLabel, barNote, barVersions, barLiveWord, barLiveTitle, barCurrent, BAR_H,
+  buildSvodBar, barLabel, barNote, barVersions, barLiveWord, barLiveTitle, barCurrent,
+  versionWindow, VERS_WINDOW, BAR_H,
 };

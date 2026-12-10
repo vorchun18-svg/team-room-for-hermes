@@ -13,9 +13,13 @@
   /* ── 1. Сырьё темы ─────────────────────────────────────────────────────── */
   --theme-foreground: #17171a;
   --theme-primary: #0053fd;
-  --theme-secondary: color-mix(in srgb, #0053fd 7%, #fff);
-  --theme-accent-soft: color-mix(in srgb, #0053fd 10%, #fff);
-  --theme-midground: #0053fd;
+  /* Производные акцента считаются от --theme-primary, а не от литерала #0053fd:
+     мост темы хозяина подменяет --theme-primary (и --ui-accent), и тогда
+     подложки/чипы/кольца меняют тон вместе с акцентом Hermes, без «своего»
+     синего под зелёным акцентом. */
+  --theme-secondary: color-mix(in srgb, var(--theme-primary) 7%, #fff);
+  --theme-accent-soft: color-mix(in srgb, var(--theme-primary) 10%, #fff);
+  --theme-midground: var(--theme-primary);
   --theme-warm: #cf806d;
   --theme-background-seed: #f8faff;
   --theme-sidebar-seed: #f3f7ff;
@@ -247,9 +251,9 @@
   --theme-sidebar-seed: #0a0a0b;
   --theme-card-seed: #1d1d21;
   --theme-elevated-seed: #232327;
-  --theme-secondary: color-mix(in srgb, #0053fd 14%, #0d0d0e);
-  --theme-accent-soft: color-mix(in srgb, #0053fd 26%, #0d0d0e);
-  --link: #7ba4ff;
+  --theme-secondary: color-mix(in srgb, var(--theme-primary) 14%, #0d0d0e);
+  --theme-accent-soft: color-mix(in srgb, var(--theme-primary) 26%, #0d0d0e);
+  --link: color-mix(in srgb, var(--theme-primary) 50%, var(--ui-base));
   --theme-mix-chrome: 74%;
   --theme-mix-card: 38%;
   --theme-mix-elevated: 46%;
@@ -287,9 +291,9 @@
     --theme-sidebar-seed: #0a0a0b;
     --theme-card-seed: #1d1d21;
     --theme-elevated-seed: #232327;
-    --theme-secondary: color-mix(in srgb, #0053fd 14%, #0d0d0e);
-    --theme-accent-soft: color-mix(in srgb, #0053fd 26%, #0d0d0e);
-    --link: #7ba4ff;
+    --theme-secondary: color-mix(in srgb, var(--theme-primary) 14%, #0d0d0e);
+    --theme-accent-soft: color-mix(in srgb, var(--theme-primary) 26%, #0d0d0e);
+    --link: color-mix(in srgb, var(--theme-primary) 50%, var(--ui-base));
     --theme-mix-chrome: 74%;
     --theme-mix-card: 38%;
     --theme-mix-elevated: 46%;

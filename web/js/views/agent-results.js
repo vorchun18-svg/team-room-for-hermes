@@ -266,7 +266,8 @@ function projectBlock(detail, ctx, roomId) {
           return;
         }
         box.replaceChildren(...rows.slice(0, 12).map((row) => h('div', { class: 'agr__mini' },
-          h('span', { class: 'agr__mini-who' }, agentName(row, null).text),
+          h('span', { class: 'agr__mini-who', title: agentName(row, null).text },
+            agentName(row, null).text),
           h('span', { class: 'agr__mini-text' }, String(row.verdict || row.title || '')),
           h('span', { class: 'chip chip--muted tnum' },
             countNoun(Number(row.files_total || 0), ['файл', 'файла', 'файлов'])))));

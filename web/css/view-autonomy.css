@@ -190,7 +190,7 @@
 .aut-chip--current {
   border-color: color-mix(in srgb, var(--ui-accent) 40%, transparent);
   background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
-  color: var(--ui-accent);
+  color: var(--accent-strong);
 }
 
 .aut-chip--rec {
@@ -462,7 +462,7 @@
   flex: 0 0 auto;
   border: 0;
   background: transparent;
-  color: var(--ui-accent);
+  color: var(--accent-strong);
   cursor: pointer;
   padding: 2px 4px;
   border-radius: 5px;
@@ -534,7 +534,7 @@
 
 .aut-crit__more summary {
   cursor: pointer;
-  color: var(--ui-accent);
+  color: var(--accent-strong);
   font-size: 11.5px;
 }
 

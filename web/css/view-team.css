@@ -188,9 +188,15 @@
   align-items: center; gap: var(--space-2);
   min-width: 0; padding-top: 2px;
 }
-/* Один чип: колонка ограничена, поэтому длинная модель режется «…», а не вылезает (B7). */
+/* Один чип: колонка ограничена, поэтому длинная модель режется «…», а не вылезает (B7).
+   W37-P1 (Д98): защита продублирована здесь. Прежняя жила только в agent-model.css,
+   а он подключается лениво (при открытии редактора модели) — на экране «Команда»
+   чип оставался без `overflow`, и строка модели упиралась в «Особенности (N)». */
 .tm-card__meta .agent-model__line { flex: 0 1 auto; min-width: 0; max-width: 100%; }
-.tm-card__meta .agent-model__line-chip { max-width: 100%; }
+.tm-card__meta .agent-model__line-chip {
+  max-width: 100%; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 /* W19 B-23: чип модели — снова кнопка. Сбрасываем вид кнопки браузера, оставляя
    вид чипа; наведение и фокус видно, с клавиатуры работает (это <button>). */
 .tm-card__meta .agent-model__line-chip--btn {

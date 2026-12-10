@@ -35,7 +35,7 @@
 }
 
 .w36-caps__row.is-on {
-  border-left: 3px solid var(--ok, #2e7d32);
+  border-left: 3px solid var(--ok);
 }
 
 .w36-caps__row.is-off {

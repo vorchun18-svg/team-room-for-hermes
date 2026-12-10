@@ -336,12 +336,27 @@ body.room-dragging { user-select: none; cursor: grabbing; }
 /* Hermes 1.0.0 рисует «Свернуть/Развернуть/Закрыть» поверх комнаты: шапка уступает им место,
    а её высота не меньше нижнего края этих кнопок (переменные задаёт theme-bridge из плагина). */
 :root[data-host-chrome] .topbar__row { min-height: max(var(--topbar-height), var(--host-controls-top, 0px)); }
+/* W37-P3 (Д93): в окне Hermes шапка — ещё и зона перетаскивания окна.
+   Пустые места между группами тянут окно, а кнопки, ссылки и поля — нет: им нужен
+   обычный щелчок. Правило включается только у хозяина (data-host-chrome ставит
+   theme-bridge, когда окно Hermes отдало отступы под свои кнопки): в браузере и в
+   демо `-webkit-app-region` не существует и вид не меняется.
+   В <webview> это свойство окно хозяина не двигает — там полосу рисует плагин
+   (desktop-plugin/plugin.js); правило остаётся для запасного <iframe> и для
+   страницы, открытой в окне хозяина напрямую. */
+:root[data-host-chrome] .topbar__row { -webkit-app-region: drag; }
+:root[data-host-chrome] .topbar__row :is(
+  button, a[href], input, select, textarea, label, summary,
+  [role="button"], [role="tab"], [role="combobox"], [role="switch"],
+  [contenteditable="true"], [tabindex]:not([tabindex="-1"])
+) { -webkit-app-region: no-drag; }
+
 .topbar__lead { display: flex; align-items: center; gap: var(--space-2); flex: 1 1 240px; min-width: 0; }
 .topbar__meta { display: flex; align-items: center; gap: var(--space-2); flex: 0 1 auto; min-width: 0; }
 .topbar__actions { display: flex; align-items: center; gap: var(--space-2); flex: none; margin-left: auto; }
 .topbar__title { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; flex: 1 1 auto; }
 .topbar__name { font-size: var(--text-md); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.topbar__sub { font-size: var(--text-sm); color: var(--muted-foreground); white-space: nowrap; }
+.topbar__sub { font-size: var(--text-sm); color: var(--muted-foreground); white-space: nowrap; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .topbar__phase { flex: 0 1 auto; max-width: 28ch; overflow: hidden; white-space: nowrap; }
 .topbar__phase .term-help--chip { margin-left: 4px; }
 /* W20-U1: команда из шапки ушла на вкладку «Команда» — правило оставлено

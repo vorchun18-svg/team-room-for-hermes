@@ -19,6 +19,28 @@
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
+
+  /* ── Один тон и одно скругление для всего «зелёного» блока ──────────────
+     --usage-fill — тот же рецепт, что у Hermes --ui-bg-tertiary (8 % акцента
+     + 5 % чернил), но СВЕДЁННЫЙ на карточку, а не на прозрачность. Плотный
+     тон красится один раз и не двоится, когда его накладывают и строка, и
+     ячейки: прозрачный давал ступеньку (ячейки темнее полей) и прямые углы
+     ячеек поверх скруглённой строки — «выгрызенный» край.
+     Цвета — только из токенов хозяина: акцент, чернила, поверхность. */
+  --usage-fill: color-mix(in srgb,
+    var(--ui-accent) var(--theme-fill-tertiary-accent-mix, 8%),
+    color-mix(in srgb, var(--ui-base) 5%, var(--card)));
+  /* Дорожка «Доли» — тот же приём: кватернарная заливка Hermes без альфы. */
+  --usage-track: color-mix(in srgb,
+    var(--ui-accent) var(--theme-fill-quaternary-accent-mix, 5%),
+    color-mix(in srgb, var(--ui-base) 4%, var(--card)));
+  /* Штрихи блока — тоже плотные: полупрозрачная граница на зелёной заливке
+     даёт другой тон, чем на карточке; сводим её на карточку один раз. */
+  --usage-line: color-mix(in srgb,
+    var(--ui-accent) var(--theme-stroke-secondary-accent-mix, 16%),
+    color-mix(in srgb, var(--ui-base) 7%, var(--card)));
+  --usage-line-soft: color-mix(in srgb, var(--usage-line) 55%, var(--card));
+  --usage-radius: var(--radius-lg);
 }
 
 .usage-tbl__head {
@@ -44,8 +66,8 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-1) var(--space-2);
   padding: var(--space-2) 0 var(--space-1);
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  border-top: 1px solid var(--usage-line);
+  border-bottom: 1px solid var(--usage-line);
 }
 .usage-tbl__stat { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .usage-tbl__stat-value {
@@ -67,20 +89,22 @@
   font-size: var(--text-2xs);
   line-height: 1.25;
 }
-.usage-tbl__col--model { width: 24%; }
-.usage-tbl__col--calls { width: 12%; }
+.usage-tbl__col--model { width: 20%; }
+.usage-tbl__col--calls { width: 13%; }
 .usage-tbl__col--input_tokens { width: 14%; }
 .usage-tbl__col--output_tokens { width: 13%; }
-.usage-tbl__col--cache_tokens { width: 12%; }
-.usage-tbl__col--cost_usd { width: 15%; }
+.usage-tbl__col--cache_tokens { width: 13%; }
+.usage-tbl__col--cost_usd { width: 17%; }
 .usage-tbl__col--share { width: 10%; }
 
 .usage-tbl__th {
-  padding: 4px 3px;
+  /* 2 px, а не 3: «Вызовы» (37 px при 11 px) перестаёт ломаться на две
+     строки в колонке 12 % — с 3 px не хватало одного пикселя. */
+  padding: 4px 2px;
   font-size: var(--text-2xs);
   font-weight: 500;
   color: var(--ui-text-tertiary);
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--usage-line);
   /* «Стоимость» на узкой таблице переносится, а не обрезается: заголовок
      колонки должен читаться целиком (горизонтальной прокрутки нет). */
   white-space: normal;
@@ -92,8 +116,10 @@
 
 .usage-tbl__row > th,
 .usage-tbl__row > td {
-  padding: 5px 3px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  /* 2 px по горизонтали: «486 тыс.» — 40,6 px при 11 px, в колонку 13 %
+     (47,8 px) помещается с запасом; с 3 px «тыс.» падало на вторую строку. */
+  padding: 5px 2px;
+  border-bottom: 1px solid var(--usage-line-soft);
   vertical-align: top;
 }
 .usage-tbl__model { text-align: left; font-weight: 600; min-width: 0; }
@@ -125,23 +151,29 @@
   width: 100%;
   height: 3px;
   border-radius: var(--radius-full);
-  background: var(--ui-bg-quaternary);
+  background: var(--usage-track);
   overflow: hidden;
 }
 .usage-tbl__bar-fill {
   display: block;
   height: 100%;
   width: calc(var(--share, 0) * 100%);
-  border-radius: inherit;
+  /* Край заливки не круглится сам: у 3 px-полоски собственный радиус на
+     дробной ширине давал «ступеньки»/бахрому. Форму задаёт дорожка —
+     она обрезает заливку по своему радиусу. */
+  border-radius: 0;
   background: var(--ui-accent);
 }
 
-/* итоговая строка: тот же строй, но заметнее */
+/* итоговая строка: тот же строй, но заметнее.
+ * Заливка — ОДИН плотный тон (--usage-fill), а не прозрачный --ui-bg-tertiary:
+ * прозрачный красился бы и на строке, и на каждой ячейке, давая ступеньку
+ * «ячейки темнее полей» и прямые углы ячеек внутри скруглённой строки. */
 .usage-tbl__row--total > th,
 .usage-tbl__row--total > td {
   border-bottom: 0;
-  border-top: 1px solid var(--border);
-  background: var(--ui-bg-tertiary);
+  border-top: 1px solid var(--usage-line);
+  background: var(--usage-fill);
   font-weight: 600;
   color: var(--ui-text-primary);
 }
@@ -151,7 +183,7 @@
 .usage-tbl__mismatch { color: var(--warn-ink); }
 
 /* ── по карточкам: топ-10 ─────────────────────────────────────────────────── */
-.usage-tbl__cards { border-top: 1px solid var(--border); padding-top: var(--space-1); }
+.usage-tbl__cards { border-top: 1px solid var(--usage-line); padding-top: var(--space-1); }
 .usage-tbl__cards-sum {
   display: flex;
   align-items: center;
@@ -172,12 +204,12 @@
   justify-content: space-between;
   gap: var(--space-2);
   padding: 3px 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 40%, transparent);
+  border-bottom: 1px solid var(--usage-line-soft);
   min-width: 0;
 }
 .usage-tbl__card-row:last-child { border-bottom: 0; }
 .usage-tbl__card-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.usage-tbl__card-title { font-size: var(--text-2xs); color: var(--ui-text-primary); }
+.usage-tbl__card-title { font-size: var(--text-2xs); color: var(--ui-text-primary); overflow-wrap: anywhere; }
 .usage-tbl__card-nums { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; flex: none; }
 .usage-tbl__card-tokens { font-size: var(--text-2xs); color: var(--ui-text-tertiary); }
 .usage-tbl__card-cost { font-size: var(--text-2xs); color: var(--ui-text-primary); }
@@ -185,8 +217,10 @@
 /* ── «не на той модели»: плашка только по настоящим расхождениям ──────────── */
 .usage-tbl__wrong {
   border-left: 3px solid var(--warn-ink);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--warn-soft) 55%, transparent);
+  border-radius: var(--usage-radius);
+  /* Плотный тон вместо warn-soft в transparent: плашка не меняет цвет от того,
+     что под ней (зелёная заливка строки больше не «просвечивает»). */
+  background: color-mix(in srgb, var(--warn) 8%, var(--card));
   padding: var(--space-1) var(--space-2);
 }
 .usage-tbl__wrong-sum {
@@ -218,7 +252,7 @@
   flex-direction: column;
   gap: 1px;
   padding: 4px 0;
-  border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+  border-top: 1px solid var(--usage-line-soft);
   min-width: 0;
 }
 .usage-tbl__wrong-row .usage-tbl__params, .usage-tbl__wrong-reason { line-height: 1.35; }
@@ -231,9 +265,13 @@
 .usage-tbl__wrong-note { font-size: var(--text-2xs); padding-top: 2px; }
 
 .usage-tbl__verdict { height: 17px; font-size: var(--text-2xs); padding: 0 6px; flex: none; }
-.usage-tbl__verdict--wrong { background: var(--danger-soft); color: var(--danger-ink); }
-.usage-tbl__verdict--restart_waste { background: var(--warn-soft); color: var(--warn-ink); }
-.usage-tbl__verdict--label_only { background: var(--ui-bg-quaternary); color: var(--ui-text-tertiary); }
+/* Плашки вердикта стоят и на зелёной заливке блока, и на обычной карточке.
+   Прозрачные -soft-токены (14 % поверх transparent) на зелёном давали ДРУГОЙ
+   тон, чем на карточке — та же ступенька, что была у «Итого». Поэтому заливка
+   плотная: тот же рецепт, сведённый на карточку. */
+.usage-tbl__verdict--wrong { background: color-mix(in srgb, var(--danger) 12%, var(--card)); color: var(--danger-ink); }
+.usage-tbl__verdict--restart_waste { background: color-mix(in srgb, var(--warn) 14%, var(--card)); color: var(--warn-ink); }
+.usage-tbl__verdict--label_only { background: color-mix(in srgb, var(--ui-accent) 5%, var(--card)); color: var(--ui-text-tertiary); }
 
 /* ── узкая панель (≈360 px): колонки становятся карточками ────────────────── */
 @container usage (max-width: 359px) {
@@ -247,9 +285,13 @@
     gap: 1px var(--space-3);
     margin: 0 0 var(--space-2);
     padding: var(--space-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--ui-bg-elevated);
+    border: 1px solid var(--usage-line);
+    /* Одно скругление у всех карточек блока — то же, что у «Итого» и у
+       самой карточки расхода. overflow: hidden держит содержимое (и край
+       заливки доли) внутри радиуса — углы не «выкусываются». */
+    border-radius: var(--usage-radius);
+    background: var(--usage-fill);
+    overflow: hidden;
   }
   .usage-tbl__row > .usage-tbl__model { grid-column: 1 / -1; padding: 0 0 2px; border: 0; }
   .usage-tbl__row > .usage-tbl__cell {
@@ -272,8 +314,16 @@
   .usage-tbl__row > .usage-tbl__cell:last-child { grid-column: 1 / -1; }
   .usage-tbl__share { flex: 1; max-width: 62%; flex-direction: row-reverse; align-items: center; }
   .usage-tbl__share-text { flex: none; }
-  .usage-tbl__row--total { background: var(--ui-bg-tertiary); margin-bottom: var(--space-2); }
-  .usage-tbl__row--total > .usage-tbl__model { border-bottom: 1px dashed var(--border); }
+  .usage-tbl__row--total {
+    background: var(--usage-fill);
+    border: 1px solid var(--usage-line);
+    margin-bottom: var(--space-2);
+  }
+  /* В карточке «Итого» заливку несёт ТОЛЬКО строка: ячейки прозрачны, чтобы
+     один и тот же тон не ложился дважды и не обнажал их прямые углы. */
+  .usage-tbl__row--total > th,
+  .usage-tbl__row--total > td { background: transparent; border-top: 0; }
+  .usage-tbl__row--total > .usage-tbl__model { border-bottom: 1px dashed var(--usage-line); }
   .usage-tbl__stats { gap: var(--space-2); }
   .usage-tbl__stat-value { font-size: var(--text-sm); }
 }

@@ -302,7 +302,7 @@
   padding: 0;
   border: 0;
   background: none;
-  color: var(--ui-accent);
+  color: var(--accent-strong);
   font: inherit;
   text-align: left;
   cursor: pointer;

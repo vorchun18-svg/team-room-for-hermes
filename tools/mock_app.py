@@ -14,7 +14,7 @@ import re
 import threading
 import time
 
-from mock_core import (FIXTURE_BY_RID, ApiError, child_id, compute_needs_you, counts_as_waiting,
+from mock_core import (FIXTURE_BY_RID, EXTRA_DETAILS, ApiError, child_id, compute_needs_you, counts_as_waiting,
                        detail_to_summary, local_midnight, now, short_title)
 from mock_models import MockModels
 from mock_plan import MockPlan
@@ -79,6 +79,9 @@ class App(MockRead, MockWrite, MockThread, MockPlan, MockNotes, MockModels):
         for room in self.room_details.values():
             svod_defaults(room)
         self.requests = {rid: copy.deepcopy(self.fx[name]) for rid, name in FIXTURE_BY_RID.items()}
+        # Стенды по прямому адресу: есть деталь, нет строки в ленте комнаты.
+        self.extra_requests = {rid: copy.deepcopy(self.fx[name])
+                               for rid, name in EXTRA_DETAILS.items() if name in self.fx}
         self.backlog = {"cafe": copy.deepcopy(self.fx["backlog_cafe.json"])} if "backlog_cafe.json" in self.fx else {}
         for room in self.rooms:
             self.backlog.setdefault(room["id"], mock_backlog.empty(room["id"]))
@@ -227,6 +230,8 @@ class App(MockRead, MockWrite, MockThread, MockPlan, MockNotes, MockModels):
             detail = self.live_detail(rid)
         elif rid in self.requests:
             detail = normalize_v2(copy.deepcopy(self.requests[rid]))
+        elif rid in self.extra_requests:
+            detail = normalize_v2(copy.deepcopy(self.extra_requests[rid]))
         else:
             raise ApiError(404, "not_found", "Запрос не найден", {"rid": rid})
         detail["thread"] = self.thread_for(rid, detail)

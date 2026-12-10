@@ -79,7 +79,7 @@
   flex: none;
 }
 .req-act__step--done { color: var(--ui-green); }
-.req-act__step--current { color: var(--ui-accent); font-weight: 600; }
+.req-act__step--current { color: var(--accent-strong); font-weight: 600; }
 .req-act__step--wait { color: var(--ui-yellow); font-weight: 600; }
 .req-act__step--todo { color: var(--ui-text-quaternary); }
 

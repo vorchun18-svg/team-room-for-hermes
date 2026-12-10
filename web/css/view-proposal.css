@@ -155,7 +155,7 @@
   overflow-wrap: anywhere;
 }
 .proposal__branch-meta { display: flex; flex-wrap: wrap; gap: 2px; }
-.proposal__branch-task { color: var(--ui-accent); text-decoration: none; }
+.proposal__branch-task { color: var(--accent-strong); text-decoration: none; }
 .proposal__branch-task:hover { text-decoration: underline; }
 .proposal__branch-questions { margin: 0; }
 .proposal__qlist { margin: 4px 0 0; padding-left: 18px; }
@@ -180,7 +180,7 @@
   min-width: 0;
 }
 .proposal__created-link {
-  color: var(--ui-accent);
+  color: var(--accent-strong);
   text-decoration: none;
   display: inline-flex;
   align-items: baseline;
@@ -209,7 +209,7 @@
   text-decoration: none;
   font-size: var(--text-sm);
 }
-.proposal-project__link:hover { color: var(--ui-accent); text-decoration: underline; }
+.proposal-project__link:hover { color: var(--accent-strong); text-decoration: underline; }
 .proposal-project__stage { flex: none; }
 
 /* «Часть проекта: <родитель>» — тихая строка над сводом подзадачи. */
@@ -222,7 +222,7 @@
   margin: 0 0 var(--space-1);
   max-width: 100%;
 }
-.proposal-parent__link { color: var(--ui-accent); text-decoration: none; }
+.proposal-parent__link { color: var(--accent-strong); text-decoration: none; }
 .proposal-parent__link:hover { text-decoration: underline; }
 
 /* ─────────────────────────────── вопрос по-человечески (request-aside) ──── */

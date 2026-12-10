@@ -6,7 +6,7 @@
 .par__intro { margin: 0; max-width: 78ch; line-height: 1.45; }
 
 .par__picker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.par__picker-label { white-space: nowrap; }
+.par__picker-label { white-space: nowrap; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .par__select {
   min-width: 220px; max-width: 100%; padding: 6px 10px; border-radius: 8px;
   border: 1px solid var(--line, #d6d6d6); background: var(--surface, #fff);

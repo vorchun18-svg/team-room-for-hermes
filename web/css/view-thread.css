@@ -158,7 +158,7 @@
   padding: 0;
   border: 0;
   background: none;
-  color: var(--ui-accent);
+  color: var(--accent-strong);
   font: inherit;
   font-size: var(--text-xs);
   cursor: pointer;

@@ -325,7 +325,9 @@ function paramsLine(row) {
   if (row.provider) parts.push(row.provider);
   if (row.reasoning) parts.push('рассуждение: ' + row.reasoning);
   if (row.model && row.model !== row.label) parts.push(row.model);
-  return parts.length ? h('span', { class: 'usage-tbl__params' }, parts.join(' · ')) : null;
+  return parts.length
+    ? h('span', { class: 'usage-tbl__params', title: parts.join(' · ') }, parts.join(' · '))
+    : null;
 }
 
 /** Ячейка таблицы: подпись колонки дублируется в `data-label` для узкой панели. */
@@ -392,15 +394,17 @@ function statsLine(data) {
 /** Топ-10 карточек по стоимости — свёрнутым списком. */
 function cardsBlock(cards) {
   if (!cards.length) return null;
-  const rows = cards.map((card) => h('div', { class: 'usage-tbl__card-row', 'data-card': card.card_id },
-    h('div', { class: 'usage-tbl__card-main' },
-      h('span', { class: 'usage-tbl__card-title' }, card.title),
-      h('span', { class: 'usage-tbl__params' },
-        [card.profile, card.model, formatInt(card.calls) + ' ' + noun(card.calls, ['вызов', 'вызова', 'вызовов'])]
-          .filter(Boolean).join(' · '))),
-    h('div', { class: 'usage-tbl__card-nums' },
-      h('span', { class: 'usage-tbl__card-tokens tnum', title: 'Токенов в карточке' }, formatShort(card.tokens)),
-      h('span', { class: 'usage-tbl__card-cost tnum' }, formatCost(card.cost_usd)))));
+  const rows = cards.map((card) => {
+    const meta = [card.profile, card.model, formatInt(card.calls) + ' ' + noun(card.calls, ['вызов', 'вызова', 'вызовов'])]
+      .filter(Boolean).join(' · ');
+    return h('div', { class: 'usage-tbl__card-row', 'data-card': card.card_id },
+      h('div', { class: 'usage-tbl__card-main' },
+        h('span', { class: 'usage-tbl__card-title', title: card.title }, card.title),
+        h('span', { class: 'usage-tbl__params', title: meta }, meta)),
+      h('div', { class: 'usage-tbl__card-nums' },
+        h('span', { class: 'usage-tbl__card-tokens tnum', title: 'Токенов в карточке' }, formatShort(card.tokens)),
+        h('span', { class: 'usage-tbl__card-cost tnum' }, formatCost(card.cost_usd))));
+  });
   return h('details', { class: 'usage-tbl__cards', 'data-usage-cards': String(cards.length) },
     h('summary', { class: 'usage-tbl__cards-sum' },
       h('span', null, 'По карточкам: топ-' + String(cards.length) + ' по стоимости'),

@@ -33,22 +33,36 @@
 }
 
 .set-row {
-  display: flex; align-items: center; gap: var(--space-3);
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3);
   padding: var(--space-2) var(--space-4);
   min-height: 34px; font-size: var(--text-sm);
   border-bottom: 1px solid var(--border-soft);
 }
 .set-row:last-child { border-bottom: 0; }
 .set-row__label {
-  flex: 0 0 132px;
+  flex: 0 1 132px; min-width: 0;
   font-size: var(--text-sm); color: var(--muted-foreground);
+  overflow-wrap: anywhere;
 }
 .set-row__value {
   display: flex; align-items: center; gap: var(--space-2);
   flex-wrap: wrap; flex: 1 1 auto; min-width: 0;
+  overflow-wrap: anywhere;
 }
 .set-row--path .set-row__path { flex: 1 1 auto; min-width: 0; font-size: var(--text-sm); }
-.set-row__actions { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+.set-row__actions {
+  display: flex; align-items: center; flex-wrap: wrap;
+  gap: 2px; flex: 0 1 auto; min-width: 0;
+}
+/* W37-P1 (Д98): на узком экране подпись — своей строкой, значение и действия —
+   ниже во всю ширину. Иначе фиксированные 132 px подписи оставляли значению
+   50 px, и слово «заблокировано» вылезало за строку (найдено обходом 360 px). */
+@media (max-width: 560px) {
+  .set-row { align-items: flex-start; }
+  .set-row__label { flex: 0 0 100%; }
+  .set-row__value { flex: 1 1 100%; }
+  .set-row__actions { flex: 1 1 auto; }
+}
 
 .set-card__sep { height: 1px; background: var(--border-soft); }
 

@@ -271,7 +271,7 @@
 .rp-art__title { font-size: var(--text-base); font-weight: 500; overflow-wrap: anywhere; }
 .rp-art__kind { flex: none; }
 .rp-art__path { display: flex; min-width: 0; }
-.rp-art__info { color: var(--ui-text-quaternary); white-space: nowrap; }
+.rp-art__info { color: var(--ui-text-quaternary); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rp-art__actions { justify-content: flex-end; }
 
 /* W20-A1 (B-43): группы «Итоговые / Материалы / Служебные», свёрнутые папки,

@@ -99,7 +99,7 @@
 .ps-chip__text { font-size: var(--text-xs); }
 .ps-chip--live .ps-chip__text { font-weight: 500; }
 
-.ps-card__origin { white-space: nowrap; }
+.ps-card__origin { white-space: nowrap; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .ps-origin { min-width: 0; max-width: 16em; }
 .ps-origin__summary {
   cursor: pointer; list-style: none; text-align: right;

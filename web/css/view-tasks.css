@@ -257,7 +257,7 @@ body.tasks-dragging { cursor: grabbing; user-select: none; }
   min-width: 0;
 }
 .tasks-card__age { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.tasks-card__pending { color: var(--ok-ink); white-space: nowrap; }
+.tasks-card__pending { color: var(--ok-ink); white-space: normal; overflow-wrap: anywhere; }
 
 .tasks-card__actions {
   display: flex;

@@ -91,12 +91,18 @@
 }
 
 /* ── Шапка ───────────────────────────────────────────────────────────────── */
-.req__crumb { display: flex; align-items: center; min-width: 0; }
+.req__crumb {
+  display: flex; align-items: center; min-width: 0;
+  flex: 0 0 auto;
+  /* W37-P1 (Д98): оптический сдвиг влево — на самой крошке, а не на ссылке.
+     Иначе ссылка с отрицательным margin выходила за родителя, а на 768 px
+     крошка ещё и сжималась до 49 px при ссылке 90 px. */
+  margin-left: calc(var(--space-1) * -1);
+}
 .req__crumb a {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  margin-left: calc(var(--space-1) * -1);
   padding: 2px var(--space-1);
   border-radius: var(--radius-sm);
   color: var(--muted-foreground);
@@ -135,7 +141,7 @@
   min-width: 0;
 }
 .req__meta-sep { width: 3px; height: 3px; flex: none; border-radius: var(--radius-full); background: var(--ui-text-quaternary); }
-.req__meta-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.req__meta-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .req__meta .codicon { font-size: 11px; }
 
 /* ── W31-B2: блок статуса, «Разбить на задачи» и сворачиваемые блоки ──────────
@@ -868,7 +874,10 @@
 .req-future { display: flex; align-items: flex-start; gap: var(--space-2); padding: var(--space-2) 0; border-top: 1px solid var(--border-soft); }
 .req-future:first-child { border-top: 0; padding-top: 0; }
 .req-future:last-child { padding-bottom: 0; }
-.req-future__text { flex: 1 1 auto; font-size: var(--text-sm); line-height: var(--leading-normal); color: var(--ui-text-secondary); overflow-wrap: anywhere; }
+.req-future__text { flex: 1 1 auto; min-width: 0; font-size: var(--text-sm); line-height: var(--leading-normal); color: var(--ui-text-secondary); overflow-wrap: anywhere; }
+/* W37-P1 (Д98): кнопка не сжимается до 32 px — иначе её текст «Задать»
+   вылезал за кнопку на 360 px (найдено обходом); сжимается текст вопроса. */
+.req-future .btn { flex: 0 0 auto; }
 
 /* Фаза проекта */
 .req-stage {
@@ -1081,17 +1090,42 @@
 .req-bar .btn { height: 28px; }
 .req-bar .req-export__summary { height: 28px; }
 
-/* ── W25.5: переключатель версий и пометка «актуально» — в панели ──────────
-   Внутри карточки свода этих органов больше нет: одно место управления.
-   Высота панели не растёт: чипы 22 px внутри строки 40 px (--req-bar-h). */
-.req-bar__vers { display: inline-flex; align-items: center; flex: none; }
+/* ── W25.5 + W37-P1 (Д94): версии свода в панели ──────────────────────────
+   Видны три последние версии, остальные листаются кнопками «в начало»,
+   «назад», «вперёд», «к последней» и стрелками ← →. Подпись «версия N из M»
+   и счётчики «раньше / позже» стоят рядом; на узком виде счётчики уходят в
+   подсказку, чтобы строка не переносилась и не выходила за границы. */
+.req-bar__vers {
+  display: inline-flex; align-items: center; gap: 2px;
+  flex: 0 1 auto; min-width: 0; max-width: 100%;
+}
+.req-bar__vers:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--radius-sm); }
 .req-bar__vers .segmented {
   height: 24px; padding: 2px; gap: 2px;
+  flex: 0 1 auto; min-width: 0;
   border-radius: var(--radius-full);
 }
 .req-bar__vers .segmented__btn {
-  height: 20px; min-width: 26px; padding: 0 6px;
+  height: 20px; min-width: 24px; padding: 0 5px;
   font-size: var(--text-xs); line-height: 20px;
+}
+.req-bar__vnav {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; padding: 0; flex: none;
+  border: 0; border-radius: var(--radius-xs); background: transparent;
+  color: var(--ui-text-tertiary); cursor: pointer;
+}
+.req-bar__vnav:hover:not(:disabled) { background: var(--ui-control-hover-background); color: var(--foreground); }
+.req-bar__vnav:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.req-bar__vnav:disabled { opacity: 0.35; cursor: default; }
+.req-bar__vers-pos {
+  font-size: var(--text-xs); color: var(--muted-foreground);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  min-width: 0; max-width: 22ch;
+}
+.req-bar__vers-side {
+  font-size: var(--text-xs); color: var(--ui-text-tertiary);
+  white-space: nowrap; flex: none;
 }
 .req-bar__live {
   display: inline-flex; align-items: center; gap: 4px; flex: none;
@@ -1115,18 +1149,22 @@
   content: ""; width: 5px; height: 5px; border-radius: var(--radius-full);
   background: currentColor; flex: none;
 }
-/* Пункты «Ещё ▾» с версиями — только для узкого вида (см. @container ниже). */
-.req-bar__vers-item, .req-bar__refresh-item { display: none; }
+/* Пункт «Обновить свод сейчас» — только для узкого вида (см. @container ниже). */
+.req-bar__refresh-item { display: none; }
 .req-export__extra { display: flex; flex-direction: column; gap: 2px; }
 .req-export__extra:not(:empty) {
   margin-top: var(--space-1); padding-top: var(--space-1);
   border-top: 1px solid var(--border-soft);
 }
-/* Вид < 900 (R5 §7.1: m/s/xs): версии и «Обновить свод сейчас» переезжают в
-   «Ещё ▾» — три чипа рядом с названием в 800 px спорят за место. */
+/* Вид < 900 (R5 §7.1: m/s/xs): «Обновить свод сейчас» переезжает в «Ещё ▾»,
+   счётчики «раньше / позже» уходят в подсказку — сама строка версий остаётся:
+   Д94 требует листать версии и на узком окне, без переноса и выхода за край. */
 @container view (max-width: 899px) {
-  .req-bar__vers { display: none; }
-  .req-bar__vers-item, .req-bar__refresh-item { display: flex; }
+  .req-bar__refresh-item { display: flex; }
+  .req-bar__vers-side { display: none; }
+  /* Чипы версий не сжимаются: видимая тройка всегда целиком, а подпись
+     «версия N из M» при нехватке места режется многоточием (полный текст — в title). */
+  .req-bar__vers .segmented { flex: 0 0 auto; }
 }
 /* Вид < 700: остаются «Свод · v3» и значки — три подписи в 660 px спорят с названием. */
 @container view (max-width: 699px) {
@@ -1134,6 +1172,26 @@
   .req-bar__revise, .req-bar__copy { width: 28px; padding: 0; justify-content: center; }
   /* На самых узких «актуально» уступает место названию: состояние видно по точке. */
   .req-bar__live { display: none; }
+}
+/* Вид < 560 (Д94): строка версий важнее подписей. Убираем текст «Свод» (точка
+   остаётся), подпись «Ещё» и копирование (кнопка есть в подвале карточки свода),
+   сжимаем кнопки листания. Так четыре кнопки, три чипа и «версия N из M»
+   помещаются в 360 px без переноса и выхода за край. */
+@container view (max-width: 559px) {
+  .req-bar { gap: 4px; padding: 0 4px; }
+  .req-bar__label { display: none; }
+  .req-bar__copy { display: none; }
+  .req-bar__more .req-export__summary > span:not(.req-export__chev) { display: none; }
+  .req-bar__vnav { width: 18px; }
+  .req-bar__vers .segmented__btn { min-width: 22px; padding: 0 4px; }
+  .req-bar__vers-pos { max-width: none; }
+}
+
+/* Вид < 400 (узкий телефон): подпись «версия N из M» важнее значка «Сообщение» —
+   поле сообщения и так внизу страницы. Освободившиеся 36 px отдаём подписи,
+   чтобы она читалась целиком, а не «версия …». */
+@container view (max-width: 400px) {
+  .req-bar__revise { display: none; }
 }
 
 /* ══ W25-L1: нижний лист «От вас нужно» (R5 §7.5) ═════════════════════════

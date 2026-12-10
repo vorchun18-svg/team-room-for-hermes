@@ -56,6 +56,13 @@ FIXTURE_BY_RID = {
     # W26-D4: свод с машинным блоком «Найдено» и чипами-ссылками
     "t_d4f0a1c9": "request_found.json",
 }
+
+#: Отдельные детали-стенды: отдаются по прямому адресу, но НЕ входят в ленту
+#: комнаты и в общий реестр запросов (иначе демо требует для них шаг бэклога,
+#: план и прочие связи). W37-P1 (Д94): 30 версий свода для строки версий.
+EXTRA_DETAILS = {
+    "t_7a30b1c9": "svod30.json",
+}
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
         ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
         ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",

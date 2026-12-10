@@ -147,7 +147,7 @@
   color: var(--muted-foreground);
 }
 .backlog__leftovers .codicon { flex: none; opacity: .8; }
-.backlog__leftovers-text { white-space: nowrap; }
+.backlog__leftovers-text { white-space: nowrap; min-width: 0; overflow-wrap: anywhere; }
 .backlog__leftovers-dot { opacity: .6; }
 .backlog__leftovers-btn { height: auto; padding: 2px 8px; }
 

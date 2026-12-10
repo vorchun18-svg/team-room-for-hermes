@@ -364,6 +364,11 @@ export function agentModelLine(room, profile, member, opts = {}) {
 
   // W19 B-23: на компактной карточке чип снова кликабелен — открывает тот же
   // редактор модели, что и пункт «Изменить модель» в меню «⋯».
+  // W37-P1 (Д98): текст чипа — отдельным узлом. У кнопки-чипа `display:flex`,
+  // и голый текстовый узел становится анонимным flex-элементом: `text-overflow:
+  // ellipsis` на самой кнопке его не режет, длинная модель вылезает на соседнюю
+  // «Особенности (N)». Внутренний span сжимается и получает многоточие.
+  const chipNode = h('span', { class: 'agent-model__line-text' }, chipText);
   const chip = (compact && onEdit)
     ? h('button', {
       class: chipCls + ' agent-model__line-chip--btn',
@@ -376,8 +381,8 @@ export function agentModelLine(room, profile, member, opts = {}) {
         if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
         onEdit(String(profile || ''));
       },
-    }, icon('edit', { size: 10 }), chipText)
-    : h('span', { class: chipCls, title }, chipText);
+    }, icon('edit', { size: 10 }), chipNode)
+    : h('span', { class: chipCls, title }, chipNode);
 
   // WAVE17 P2: на лице карточки — ровно один чип. «ушло на: …» показывается
   // только как предупреждение о расхождении (см. modelSent) и только если

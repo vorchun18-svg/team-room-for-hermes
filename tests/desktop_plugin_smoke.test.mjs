@@ -308,6 +308,25 @@ test('<webview> создаётся императивно, без partition, в�
   assert.equal(tree.text().includes('запускаются'), false)
 })
 
+test('Д93: в DOM хозяина есть полоса перетаскивания окна', () => {
+  const all = tree.querySelectorAll('div')
+  const layer = all.find(node => node['data-team-room-drag'] === '')
+  assert.ok(layer, 'нет слоя перетаскивания')
+  assert.equal(layer.style.position, 'absolute')
+  assert.equal(layer.style.pointerEvents, 'none', 'слой не должен ловить мышь: кнопки гостя под ним живые')
+
+  const rects = all.filter(node => node['data-team-room-drag-rect'] === '')
+  assert.ok(rects.length >= 1, 'нет ни одного прямоугольника перетаскивания')
+  for (const rect of rects) {
+    assert.equal(rect.style.WebkitAppRegion, 'drag', 'прямоугольник не зона перетаскивания')
+    assert.equal(rect.style.pointerEvents, 'none')
+    assert.equal(rect.style.position, 'absolute')
+    assert.equal(rect.style.top, '0px')
+  }
+  // Модели шапки ещё нет (страница не прислала) — остаётся кромка в 4 px.
+  assert.equal(rects[0].style.height, '4px')
+})
+
 test('did-finish-load не показывает плашку', async () => {
   fire('did-finish-load', {})
   await settle()

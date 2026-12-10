@@ -88,8 +88,17 @@
 @media (max-width: 899px) {
   .section-header { flex-wrap: wrap; }
   .section-header__title { font-size: var(--text-md); }
+  /* W37-P1 (Д98): действия шапки — чипы, счётчики и кнопка — переносятся
+     внутри своей строки. Было `flex: none`: на 360 px строка действий
+     «Расхождений… 3 работают… обновлено… Добавить агента» вылезала за шапку
+     на 147 px (найдено обходом). */
+  .section-header__actions { flex: 1 1 auto; min-width: 0; flex-wrap: wrap; }
   .dialog-backdrop { padding: var(--space-3); }
   .dialog { max-height: calc(100dvh - 2 * var(--space-3)); }
   .segmented { display: flex; }
   .segmented__btn { padding: 0 var(--space-2); }
+}
+
+@media (max-width: 560px) {
+  .section-header__actions { flex: 1 1 100%; justify-content: flex-start; }
 }

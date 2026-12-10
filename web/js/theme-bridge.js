@@ -6,10 +6,12 @@
  * читает у хозяина вычисленные значения токенов (--ui-bg-*, --ui-text-*, акцент,
  * схема, радиус) и присылает их сюда одним сообщением:
  *
- *     { type: 'team-room:theme', version: 1,
+ *     { type: 'team-room:theme', version: 2,
  *       scheme: 'dark' | 'light',
  *       tokens: { '--ui-bg-chrome': 'rgb(23, 23, 26)', '--ui-accent': '#0053fd', … },
- *       radius: 8 }
+ *       radius: 8,
+ *       fonts: { sans: "'Segoe UI', system-ui, sans-serif", mono: "'JetBrains Mono', monospace",
+ *                base: '16px' } }
  *
  * Правила (почему именно так):
  *  1. В браузере, в демо и в тестах хозяина нет — тогда мост молчит, и всё
@@ -22,6 +24,12 @@
  *     каждый цвет обязан разбираться как цвет (никаких выражений и CSS-инъекций),
  *     имена переменных — только из белого списка ниже.
  *  4. Схема (светлая/тёмная) следует за хозяином: приходит в том же сообщении.
+ *  5. Шрифты (Д96): от хозяина принимаются только ИМЕНА СЕМЕЙСТВ и базовый
+ *     кегль. Строка обязана быть списком имён через запятую — никаких url(),
+ *     var(), выражений и точек с запятой; иначе значение отклоняется целиком.
+ *     Кегль приводится к px (rem = 16 px) и к разумным пределам; от него
+ *     пересчитывается вся шкала --text-*, поэтому «размер текста» в Hermes
+ *     виден и в комнате.
  *
  * Модуль намеренно не зависит от остального приложения: его можно проверить
  * в node (чистые функции) и подключить первым в index.html.
@@ -62,6 +70,133 @@ export const STROKE_VARS = [
 export const ACCENT_VARS = ['--ui-accent', '--ui-base'];
 
 export const ALLOWED_VARS = SURFACE_VARS.concat(INK_VARS, STROKE_VARS, ACCENT_VARS);
+
+/* ─────────────────────────────────────────────────────────── шрифты ────── */
+
+/** Куда кладём шрифты хозяина (наши имена, не хозяина). */
+export const FONT_VARS = { sans: '--font-sans', mono: '--font-mono' };
+
+/** Кегль хозяина по умолчанию: --dt-base-size = 1rem у Hermes. */
+export const HOST_BASE_SIZE = 16;
+export const MIN_BASE_SIZE = 12;
+export const MAX_BASE_SIZE = 22;
+/** Пределы масштаба шкалы: дальше вёрстка колонки 360 px ломается. */
+export const MIN_FONT_SCALE = 0.875;
+export const MAX_FONT_SCALE = 1.25;
+/** Сколько знаков терпит стек семейств: у Hermes моно-стек — 258 знаков. */
+export const MAX_FONT_LENGTH = 400;
+/** Сколько семейств в стеке: у Hermes моно — 17, у витрины — 13. */
+export const MAX_FONT_FAMILIES = 24;
+
+/** Наша шкала, которую пересчитываем от кегля хозяина. */
+const TYPE_SCALE = {
+  '--text-2xs': 11,
+  '--text-xs': 12,
+  '--text-sm': 14,
+  '--text-base': 14,
+  '--text-md': 16,
+  '--text-lg': 18,
+  '--text-xl': 20,
+  '--text-2xl': 24
+};
+
+/** Родовые семейства: их можно называть без кавычек. */
+const GENERIC_FAMILIES = new Set([
+  'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
+  'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong'
+]);
+
+/** Имя семейства: буквы (лат./рус.), цифры, пробел, дефис, точка, подчёркивание. */
+const FAMILY_RE = /^[A-Za-zА-Яа-яЁё0-9 ._-]+$/;
+/** Вендорные префиксы вроде -apple-system / -moz-* — это имена, а не мусор. */
+const VENDOR_RE = /^-(apple|moz|webkit|ms|o)-[a-z0-9-]+$/i;
+/** CSS-wide слова: это не гарнитура, а значение свойства (сброс наследования). */
+const CSS_WIDE = new Set(['inherit', 'initial', 'unset', 'revert', 'revert-layer']);
+
+/**
+ * Проверить стек семейств хозяина.
+ *
+ * Возвращает исходную строку (обрезанную) или null. Запрещено всё, чем можно
+ * выйти за пределы font-family: url(), var(), выражения, точки с запятой,
+ * фигурные скобки, угловые скобки, обратный слэш и комментарии.
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+export function sanitizeFontStack(value) {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!text || text.length > MAX_FONT_LENGTH) return null;
+  if (/[;{}<>\\@]|\/\*|\*\/|url\s*\(|var\s*\(|expression\s*\(|javascript:/i.test(text)) return null;
+
+  const parts = text.split(',');
+  if (!parts.length || parts.length > MAX_FONT_FAMILIES) return null;
+
+  for (const part of parts) {
+    let item = part.trim();
+    if (!item) return null;
+    const quoted = (item.startsWith("'") && item.endsWith("'"))
+      || (item.startsWith('"') && item.endsWith('"'));
+    if (quoted) item = item.slice(1, -1).trim();
+    if (!item || item.length > 60) return null;
+    if (!FAMILY_RE.test(item) && !VENDOR_RE.test(item)) return null;
+    // Кавычка/апостроф внутри имени — только в кавычках и только парная;
+    // проще не принимать вовсе (таких гарнитур в Hermes нет).
+    if (/['"]/.test(item)) return null;
+    const lower = item.toLowerCase();
+    // Голое число и css-wide слово — это не гарнитура: `font-family: 123` и
+    // `font-family: inherit` не несут имени, а сбрасывают шрифт целиком.
+    if (CSS_WIDE.has(lower)) return null;
+    if (/^[0-9]/.test(item) || /^[+-]?\.?[0-9]+$/.test(item)) return null;
+    if (GENERIC_FAMILIES.has(lower)) continue;
+    if (item.startsWith('-') && !VENDOR_RE.test(item)) return null;
+  }
+
+  return text;
+}
+
+/**
+ * Кегль хозяина в px. Понимает 16, '16px', '1rem', '100%'.
+ * @param {unknown} value
+ * @returns {number|null} целое 12…22 или null
+ */
+export function parseBaseSize(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const n = value;
+    return n >= MIN_BASE_SIZE && n <= MAX_BASE_SIZE ? Math.round(n * 2) / 2 : null;
+  }
+  if (typeof value !== 'string') return null;
+  const text = value.trim().toLowerCase();
+  if (!text || text.length > 16) return null;
+  const match = /^(\d{1,3}(?:\.\d+)?)\s*(px|rem|em|%)?$/.exec(text);
+  if (!match) return null;
+  const num = parseFloat(match[1]);
+  if (!Number.isFinite(num)) return null;
+  const unit = match[2] || 'px';
+  const px = unit === 'rem' || unit === 'em' ? num * HOST_BASE_SIZE
+    : unit === '%' ? (num / 100) * HOST_BASE_SIZE
+      : num;
+  if (px < MIN_BASE_SIZE || px > MAX_BASE_SIZE) return null;
+  return Math.round(px * 2) / 2;
+}
+
+/**
+ * Пересчитать нашу шкалу от кегля хозяина. Без изменений (16 px) — пусто:
+ * в браузере и демо поведение прежнее, ни одна переменная не трогается.
+ * @param {number} base px
+ * @returns {object} переменные --text-*
+ */
+export function typeScaleVars(base) {
+  const size = Number(base);
+  if (!Number.isFinite(size) || size <= 0) return {};
+  const scale = Math.min(MAX_FONT_SCALE, Math.max(MIN_FONT_SCALE, size / HOST_BASE_SIZE));
+  if (Math.abs(scale - 1) < 0.02) return {};
+  const vars = {};
+  for (const [name, px] of Object.entries(TYPE_SCALE)) {
+    vars[name] = (Math.round(px * scale * 2) / 2) + 'px';
+  }
+  return vars;
+}
 
 /** Как наши токены называются у хозяина (совпадают почти один в один). */
 const FALLBACK_ALIAS = {
@@ -176,6 +311,51 @@ export function ratioLabel(ratio) {
   return (Math.round(ratio * 10) / 10) + ':1';
 }
 
+/** Смешать два цвета: доля `weight` у первого (0…1). */
+export function mixColor(first, second, weight) {
+  const w = Math.min(1, Math.max(0, Number(weight)));
+  return {
+    r: first.r * w + second.r * (1 - w),
+    g: first.g * w + second.g * (1 - w),
+    b: first.b * w + second.b * (1 - w),
+    a: 1
+  };
+}
+
+/** Цвет в #rrggbb — чтобы отдать его в CSS-переменную. */
+export function toHex(color) {
+  const part = (n) => Math.min(255, Math.max(0, Math.round(n))).toString(16).padStart(2, '0');
+  return '#' + part(color.r) + part(color.g) + part(color.b);
+}
+
+/**
+ * Подмешать акцент к чернилам, пока текст не станет читаемым (та же мысль,
+ * что у --ok-ink: цвет остаётся своим, но не ниже AA).
+ */
+export function readableInk(color, ink, backgrounds, min = MIN_CONTRAST) {
+  let out = { ...color, a: 1 };
+  const worst = (candidate) => (backgrounds || []).reduce(
+    (acc, bg) => Math.min(acc, contrast(candidate, bg)),
+    Number.POSITIVE_INFINITY
+  );
+  for (let step = 0; step < 12 && worst(out) < min; step += 1) {
+    out = mixColor(out, ink, 0.82);
+  }
+  return out;
+}
+
+/**
+ * Заливка под белый текст: затемняем акцент, пока #fcfcfc не даст AA —
+ * так же поступает Hermes с --dt-primary-solid.
+ */
+export function solidFor(color, foreground) {
+  let out = { ...color, a: 1 };
+  for (let step = 0; step < 16 && contrast(foreground, out) < MIN_CONTRAST; step += 1) {
+    out = mixColor(out, { r: 0, g: 0, b: 0, a: 1 }, 0.86);
+  }
+  return out;
+}
+
 /* ──────────────────────────────────────────────── сборка палитры ──────── */
 
 function resolveColor(resolve, name) {
@@ -199,7 +379,7 @@ function resolveColor(resolve, name) {
  *
  * @param {object} payload  сообщение моста
  * @param {(name: string) => string} resolve  наше текущее значение токена в виде цвета
- * @returns {{scheme: string|null, vars: object, rejected: Array, radius?: number}}
+ * @returns {{scheme: string|null, vars: object, rejected: Array, fonts?: object, radius?: number}}
  */
 export function buildPalette(payload, resolve) {
   const result = { scheme: null, vars: {}, rejected: [] };
@@ -264,22 +444,54 @@ export function buildPalette(payload, resolve) {
     result.vars[name] = String(raw).trim();
   }
 
-  // 3. Акцент и «чернила»: тот же порог — акцент у нас работает и как текст ссылки.
+  // 3. Акцент и «чернила».
+  //    Акцент — это ЗАЛИВКА (полосы, подложки, рамки) и цвет кнопок, поэтому
+  //    порог 4.5:1 к самому акценту не применяется: у Hermes он бывает светлым
+  //    (GitHub green #2ea043 — 3.3:1 на белом), и раньше мост его просто
+  //    выбрасывал, оставляя «свой» синий. Читаемость текста обеспечивают
+  //    производные ниже: --link и --accent-strong подмешивают чернила до AA,
+  //    --primary для кнопок затемняется под белый текст — ровно как
+  //    --dt-primary-solid у Hermes. --ui-base (сами чернила) по-прежнему
+  //    проходит порог: на нём держится вся лестница текста.
+  let accentColor = null;
   for (const name of ACCENT_VARS) {
     const raw = tokens[name];
     if (raw === undefined || raw === null || raw === '') continue;
     const color = parseColor(raw);
     if (!color) { reject(name, raw, 'не цвет'); continue; }
-    const worst = backdrops.reduce(
-      (acc, bg) => (acc === null ? contrast(color, bg) : Math.min(acc, contrast(color, bg))),
-      null
-    );
-    if (worst !== null && worst < MIN_CONTRAST) {
-      reject(name, raw, 'контраст ' + ratioLabel(worst) + ' < 4.5:1');
+
+    if (name === '--ui-base') {
+      const worst = backdrops.reduce(
+        (acc, bg) => (acc === null ? contrast(color, bg) : Math.min(acc, contrast(color, bg))),
+        null
+      );
+      if (worst !== null && worst < MIN_CONTRAST) {
+        reject(name, raw, 'контраст ' + ratioLabel(worst) + ' < 4.5:1');
+        continue;
+      }
+      result.vars[name] = String(raw).trim();
       continue;
     }
+
     result.vars[name] = String(raw).trim();
-    if (name === '--ui-accent') result.vars['--theme-primary'] = String(raw).trim();
+    result.vars['--theme-primary'] = String(raw).trim();
+    accentColor = color;
+  }
+
+  // Производные акцента: только когда сырой акцент нечитаем как текст или как
+  // заливка под белым. Иначе ничего не трогаем — наши токены уже верные.
+  if (accentColor) {
+    const ink = parseColor(result.vars['--ui-base'])
+      || (result.scheme === 'light' ? { r: 23, g: 23, b: 26, a: 1 } : { r: 231, g: 231, b: 234, a: 1 });
+    if (backdrops.length && backdrops.some((bg) => contrast(accentColor, bg) < MIN_CONTRAST)) {
+      const link = toHex(readableInk(accentColor, ink, backdrops));
+      result.vars['--link'] = link;
+      result.vars['--accent-strong'] = link;
+    }
+    const onAccent = { r: 252, g: 252, b: 252, a: 1 };
+    if (contrast(onAccent, accentColor) < MIN_CONTRAST) {
+      result.vars['--primary'] = toHex(solidFor(accentColor, onAccent));
+    }
   }
 
   // 4. Штрихи: декоративные, порог не нужен, но цвет обязателен.
@@ -299,6 +511,37 @@ export function buildPalette(payload, resolve) {
     result.vars['--radius-md'] = Math.max(6, base - 2) + 'px';
     result.vars['--radius-lg'] = Math.max(6, base) + 'px';
     result.vars['--radius-xl'] = Math.max(8, base + 2) + 'px';
+  }
+
+  // 6. Шрифты: только имена семейств и кегль, всё остальное — в отказ.
+  //    payload.fonts = {sans, mono, base}; понимаем и плоские поля (fontSans…).
+  const fonts = payload.fonts && typeof payload.fonts === 'object' ? payload.fonts : {};
+  const fontInput = {
+    sans: fonts.sans !== undefined ? fonts.sans : payload.fontSans,
+    mono: fonts.mono !== undefined ? fonts.mono : payload.fontMono,
+    base: fonts.base !== undefined ? fonts.base : (payload.fontSize !== undefined ? payload.fontSize : payload.baseSize)
+  };
+
+  result.fonts = {};
+  for (const [key, varName] of Object.entries(FONT_VARS)) {
+    const raw = fontInput[key];
+    if (raw === undefined || raw === null || raw === '') continue;
+    const stack = sanitizeFontStack(raw);
+    if (!stack) { reject('fonts.' + key, raw, 'не список семейств'); continue; }
+    result.vars[varName] = stack;
+    result.fonts[key] = stack;
+  }
+
+  if (fontInput.base !== undefined && fontInput.base !== null && fontInput.base !== '') {
+    const base = parseBaseSize(fontInput.base);
+    if (base === null) {
+      reject('fonts.base', String(fontInput.base), 'кегль вне 12…22 px');
+    } else {
+      result.fonts.base = base;
+      // Шкалу трогаем только если кегль отличается от обычного (16 px):
+      // в демо и браузере поведение остаётся прежним.
+      Object.assign(result.vars, typeScaleVars(base));
+    }
   }
 
   return result;
@@ -375,7 +618,7 @@ export function applyHostChrome(payload, root) {
  */
 export function applyMessage(payload, doc) {
   const target = doc || (typeof document !== 'undefined' ? document : null);
-  if (!target) return { applied: false, scheme: null, vars: {}, rejected: [] };
+  if (!target) return { applied: false, scheme: null, vars: {}, fonts: {}, rejected: [] };
 
   const ctx = createContext(target);
   const palette = buildPalette(payload, ctx.resolver);
@@ -392,6 +635,7 @@ export function applyMessage(payload, doc) {
     applied: Object.keys(palette.vars).length > 0 || Boolean(palette.scheme),
     scheme: palette.scheme,
     vars: palette.vars,
+    fonts: palette.fonts || {},
     rejected: palette.rejected
   };
 }

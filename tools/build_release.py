@@ -88,6 +88,7 @@ COPY_TOOLS = (
     "install_model_trigger.py",      # server/model_trigger.py импортирует его
     "check_dead_ends.py",            # server/stale.py и тесты «без тупиков»
     "check_field_labels.py",         # W36-P1: у каждого видимого поля есть подпись
+    "check_overflow.py",             # W37-P1: страж наплывов текста (tests/test_w37_overflow.py)
     "check_card_budgets.py",         # server/card_budget.py
     "check_room_memory.py",          # tests/test_decisions_registry.py
     "mock_ac1.py", "mock_batchb.py", "mock_recipes.py", "mock_storage.py",   # части мока (mock_read/mock_write/mock_server импортируют)
@@ -203,8 +204,10 @@ SHOT_MAX_WIDTH = 1280
 IGNORE_PARTS = {"__pycache__", ".git", "node_modules", ".pytest_cache", "data", ".mypy_cache"}
 
 #: отладочные страницы-макеты интерфейса в релиз не идут
+#: (`_*.html` — относительно корня копируемого каталога, т. е. `web/_kit.html`
+#: и подобные; таблица обезличивания перечисляет то же самое в copy_skip_globs)
 #: таблица обезличивания — данные сборки, а не поставка: в публичный архив не идёт
-COPY_SKIP_GLOBS: tuple[str, ...] = ("release_sanitize.json", "tools/release_sanitize.json")
+COPY_SKIP_GLOBS: tuple[str, ...] = ("_*.html", "release_sanitize.json", "tools/release_sanitize.json")
 
 #: файлы установки, которых может ещё не быть (их пишет установщик)
 OPTIONAL_DOCS = ("INSTALL.md",)

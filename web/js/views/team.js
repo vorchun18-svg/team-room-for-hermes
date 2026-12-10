@@ -47,6 +47,9 @@ export async function mount(el, ctx) {
   ensureCss('css/view-team.css');
   ensureCss('css/agent-notes.css');      // строка «Особые указания» (WAVE9 §9)
   ensureCss(MODEL_GUARD_CSS);            // W23-MG2: строка модели и кнопки работы
+  // W37-P1 (Д98): чип модели и его список живут в agent-model.css. Без него
+  // `overflow: hidden` у чипа не работает, и длинная модель вылезает за карточку.
+  ensureCss('css/agent-model.css');
 
   const roomId = String((ctx.route && ctx.route.roomId) || (ctx.room && ctx.room.id) || '');
   if (!roomId) {

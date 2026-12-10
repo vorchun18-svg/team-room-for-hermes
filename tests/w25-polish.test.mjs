@@ -81,9 +81,44 @@ test('панель: переключатель версий и пункты «Е
   const live = byClass(host, 'req-bar__live')[0];
   assert.equal(textOf(live), 'актуально');
   assert.equal(live.getAttribute('title'), 'Актуально · версия 2');
-  const items = byClass(host, 'req-bar__vers-item');
-  assert.equal(items.length, 2, 'те же версии — в меню «Ещё ▾» (узкий вид)');
-  assert.ok(byClass(host, 'req-bar__refresh-item').length === 1, 'обновление свода — тоже в меню');
+  // Д94: версии живут только в строке версий — в меню «Ещё ▾» второго списка нет.
+  assert.equal(byClass(host, 'req-bar__vers-item').length, 0, 'в меню нет дублей версий');
+  assert.ok(byClass(host, 'req-bar__refresh-item').length === 1, 'обновление свода — в меню');
+});
+
+test('Д94: строка версий листает 30 версий окном по три', () => {
+  const host = bar.buildSvodBar({
+    getDetail: () => detailWith(Array.from({ length: 30 }, (_, i) => i + 1), { state: 'fresh' }),
+    getVersion: () => 0,
+    onVersion: () => {},
+  });
+  const vers = byClass(host, 'req-bar__vers')[0];
+  assert.ok(vers, 'строка версий есть');
+  const chips = findAll(vers, '.segmented__btn').map(textOf);
+  assert.deepEqual(chips, ['v28', 'v29', 'v30'], 'видны три последние');
+  assert.equal(textOf(byClass(vers, 'req-bar__vers-pos')[0]), 'версия 30 из 30');
+  assert.equal(textOf(byClass(vers, 'req-bar__vers-side')[0]), 'раньше: 27 / позже: 0');
+  assert.equal(vers.querySelectorAll('[data-vers="first"]').length, 1);
+  assert.equal(vers.querySelectorAll('[data-vers="prev"]').length, 1);
+  assert.equal(vers.querySelectorAll('[data-vers="next"]').length, 1);
+  assert.equal(vers.querySelectorAll('[data-vers="last"]').length, 1);
+});
+
+test('Д94: окно всегда содержит выбранную версию', () => {
+  const w1 = bar.versionWindow([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 1);
+  assert.deepEqual(w1.visible, [1, 2, 3]);
+  assert.equal(w1.posText, 'версия 1 из 10');
+  assert.equal(w1.sideText, 'раньше: 0 / позже: 7');
+  assert.equal(w1.canPrev, false);
+  const w2 = bar.versionWindow([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 5);
+  assert.deepEqual(w2.visible, [3, 4, 5]);
+  assert.equal(w2.before, 2);
+  assert.equal(w2.after, 5);
+  const w3 = bar.versionWindow([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 10);
+  assert.deepEqual(w3.visible, [8, 9, 10]);
+  assert.equal(w3.canNext, false);
+  assert.deepEqual(bar.versionWindow([4, 5], 5).visible, [4, 5], 'две версии — обе');
+  assert.deepEqual(bar.versionWindow([], 0).visible, []);
 });
 
 test('панель: свода нет — панели нет', () => {
@@ -97,9 +132,12 @@ test('карточка свода: переключателя версий и с
   assert.match(src, /return \{ buildAnswer, setVersion, refreshSvod/, 'панель зовёт те же функции');
 });
 
-test('CSS: узкий вид — версии в меню, широкий — в панели', () => {
-  assert.match(REQ_CSS, /@container view \(max-width: 899px\) \{[^}]*\.req-bar__vers \{ display: none; \}/s);
-  assert.match(REQ_CSS, /\.req-bar__vers-item, \.req-bar__refresh-item \{ display: none; \}/);
+test('CSS: узкий вид — строка версий остаётся, счётчики уходят в подсказку', () => {
+  // Д94 (волна 37): раньше версии на узком виде прятались в меню «Ещё ▾».
+  // Теперь строка версий видна всегда, а «раньше/позже» скрываются.
+  assert.match(REQ_CSS, /@container view \(max-width: 899px\) \{[\s\S]*?\.req-bar__vers-side \{ display: none; \}/);
+  assert.match(REQ_CSS, /\.req-bar__vnav \{/);
+  assert.match(REQ_CSS, /\.req-bar__vers-pos \{/);
   assert.match(REQ_CSS, /\.req-bar__live \{/);
 });
 

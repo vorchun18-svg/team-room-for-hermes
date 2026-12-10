@@ -195,7 +195,7 @@ function dueNode(row, kind, handlers) {
   h('div', { class: 'today-row__main' },
     textNode,
     h('div', { class: 'today-row__meta small muted' },
-      r.owner ? h('span', { class: 'today-row__owner' }, 'владелец: ' + r.owner) : null,
+      r.owner ? h('span', { class: 'today-row__owner', title: 'владелец: ' + r.owner }, 'владелец: ' + r.owner) : null,
       r.owner ? h('span', { class: 'today-row__dot' }, '·') : null,
       h('span', { class: 'today-row__room' }, r.roomTitle),
       r.due ? h('span', { class: 'today-row__dot' }, '·') : null,

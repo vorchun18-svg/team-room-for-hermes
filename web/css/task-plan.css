@@ -247,7 +247,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--ui-accent);
+  color: var(--accent-strong);
   text-decoration: none;
   font-size: var(--text-sm);
   max-width: 100%;

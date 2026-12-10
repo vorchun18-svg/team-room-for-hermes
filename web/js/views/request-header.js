@@ -304,7 +304,10 @@ export function createHeader(R) {
   /* ── шапка ─────────────────────────────────────────────────── */
 
   function metaItem(iconName, text) {
-    return h('span', { class: 'req__meta-item' }, iconName ? icon(iconName, { size: 11 }) : null, text);
+    // W37-P1 (Д98): строка меты не переносится; полный текст — в подсказке,
+    // иначе длинное значение молча обрезается (overflow: hidden в CSS).
+    return h('span', { class: 'req__meta-item', title: typeof text === 'string' ? text : null },
+      iconName ? icon(iconName, { size: 11 }) : null, text);
   }
 
   /** W29-P4: заметная кнопка архива/возврата в шапке (не только в меню «…»). */
