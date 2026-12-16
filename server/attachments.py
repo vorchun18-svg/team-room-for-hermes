@@ -98,6 +98,33 @@ def _fail(code, message, raw="", *, status=400, **detail) -> None:
     raise AttachmentError(code, message, path=raw, status=status, detail=detail)
 
 
+_INVISIBLE = dict.fromkeys(
+    [0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0xFEFF]
+    + list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A)))
+_QUOTES = ('"', "'", "\u00ab", "\u00bb", "\u201c", "\u201d", "\u2018", "\u2019")
+
+
+def clean_path(value: str) -> str:
+    """Привести вставленный путь к виду, который понимает Windows.
+
+    «Копировать как путь» даёт кавычки, из Проводника/свойств приходят невидимые
+    метки направления (U+202A…), из браузера — ``file:///``. Раньше всё это давало
+    «Недоступно: путь … не читается» при том, что файл на месте.
+    """
+    text = str(value or "").translate(_INVISIBLE).strip()
+    text = text.splitlines()[0].strip() if text.splitlines() else ""
+    while len(text) > 1 and (text[0] in _QUOTES or text[-1] in _QUOTES):
+        text = (text[1:] if text[0] in _QUOTES else text).strip()
+        text = (text[:-1] if text and text[-1] in _QUOTES else text).strip()
+    if text[:8].lower() == "file:///":
+        from urllib.parse import unquote
+        text = unquote(text[8:])
+    elif text[:7].lower() == "file://":
+        from urllib.parse import unquote
+        text = "//" + unquote(text[7:])
+    return text
+
+
 def check(path, *, confirm_secret: bool = False) -> dict:
     """Проверить одно вложение. Возвращает сведения о файле или бросает AttachmentError.
 
@@ -107,7 +134,7 @@ def check(path, *, confirm_secret: bool = False) -> dict:
     @returns ``{path, name, size, ext, secret}`` — ``path`` уже приведён к
     абсолютному resolved-виду, его и надо отправлять в запросе.
     """
-    raw = "" if path is None else str(path).strip()
+    raw = clean_path("" if path is None else str(path))
     if not raw:
         _fail("empty_path", "Путь вложения пуст — выберите файл кнопкой «Прикрепить файлы» "
                             "или вставьте путь в поле.", raw)
