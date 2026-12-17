@@ -178,12 +178,96 @@ class GatePureTests(unittest.TestCase):
         detail1 = {"synthesis": {"version": 1, "text_md": "Свод версии 1."}}
         out1 = gate.reassess_detail(self.cfg, "cafe", "t_3", detail1)
         self.assertEqual(out1["closed"], [])
-        # новая версия свода содержит ответ — вопрос закрывается автоматически
+        # новая версия свода содержит строку-ответ, но это текст агента/свода,
+        # а не ответ владельца: авто-закрытия нет, только подсказка «закрыть?»
         detail2 = {"synthesis": {"version": 2, "text_md": "Доставка на старте: курьер по городу."}}
         out2 = gate.reassess_detail(self.cfg, "cafe", "t_3", detail2)
-        self.assertEqual(len(out2["closed"]), 1)
-        self.assertEqual(out2["closed"][0]["closed_by"]["message_id"], "svod-v2")
-        self.assertEqual(out2["closed"][0]["reason"], "answer_in_svod")
+        self.assertEqual(out2["closed"], [])
+        self.assertEqual(len(out2["suggested"]), 1)
+        state2 = gate.read_state(self.cfg, "cafe")
+        self.assertIn("q_1", state2["requests"]["t_3"]["suggest_close"])
+        self.assertNotIn("q_1", state2["requests"]["t_3"]["closed_auto"])
+
+    def test_blocking_and_yes_no_need_explicit_owner_answer(self):
+        settings = gate.get_settings(self.cfg, "cafe")
+        question = {"id": "q_d", "blocking": True,
+                    "text": "Подтвердить: вызываем Docker по полному пути, пока PATH git-bash не исправлен?"}
+        quote = "- Docker вызываем по полному пути, пока PATH git-bash не исправлен."
+        found = gate.match_answer(question, quote, settings)
+        self.assertEqual(found["level"], "suggest", "цитата без «да/нет» — не ответ")
+        found = gate.match_answer(question, "Да, вызываем Docker по полному пути, пока PATH git-bash не исправлен.", settings)
+        self.assertEqual(found["level"], "confident")
+        found = gate.match_answer(question, "Нет, не вызываем Docker по полному пути.", settings)
+        self.assertEqual(found["level"], "confident")
+        # «да/нет» без флага blocking: удаление — явный вопрос да/нет
+        q2 = {"id": "q_w", "blocking": False,
+              "text": "Удалить 10 влитых worktree по списку из карточки t_28e34b3b?"}
+        self.assertEqual(gate.match_answer(q2, "Да, удалять", settings)["level"], "confident")
+        self.assertEqual(gate.match_answer(q2, "Нет, не удалять", settings)["level"], "confident")
+        self.assertEqual(gate.match_answer(
+            q2, "Удалить 10 влитых worktree по списку из карточки t_28e34b3b.", settings)["level"],
+            "suggest")
+
+    def test_reassess_svod_and_decision_never_autoclose(self):
+        q = {"id": "q_s", "text": GOOD_Q, "why": GOOD_WHY, "answered": False}
+        out = gate.reassess(self.cfg, "cafe", "t_s1",
+                            {"kind": "svod", "message_id": "svod-v31",
+                             "text": GOOD_Q.rstrip("?") + ", да."},
+                            questions=[q])
+        self.assertEqual(out["closed"], [])
+        self.assertEqual(len(out["suggested"]), 1)
+        out2 = gate.reassess(self.cfg, "cafe", "t_s2",
+                             {"kind": "decision", "message_id": "d_1",
+                              "text": GOOD_Q.rstrip("?") + ", да."},
+                             questions=[q])
+        self.assertEqual(out2["closed"], [])
+        self.assertEqual(len(out2["suggested"]), 1)
+        # текст владельца с явным «да» — закрывает
+        out3 = gate.reassess(self.cfg, "cafe", "t_s3",
+                             {"kind": "message", "message_id": "c1",
+                              "author": "mikhail",
+                              "text": GOOD_Q.rstrip("?") + ", да."},
+                             questions=[q])
+        self.assertEqual(len(out3["closed"]), 1)
+
+    def test_attach_restores_false_svod_autoclose(self):
+        question = {"id": "q_restore", "text": GOOD_Q, "why": GOOD_WHY,
+                    "answered": False, "blocking": False, "source": "card"}
+        state = gate.read_state(self.cfg, "cafe")
+        req = gate._ensure_req(state, "t_rest")
+        req["questions"]["q_restore"] = dict(question, card_id="t_rest", agent=LEAD)
+        req["closed_auto"]["q_restore"] = {
+            "id": "q_restore", "text": GOOD_Q,
+            "closed_by": {"message_id": "svod-v31", "at": 100, "excerpt": "свод"},
+            "reason": "answer_in_svod", "at": 101}
+        gate.write_state(self.cfg, "cafe", state)
+        detail = {"id": "t_rest", "open_questions": [dict(question)]}
+        gate.attach(detail, room_id="cafe", cfg=self.cfg, deliver=False)
+        self.assertIn("q_restore", [q["id"] for q in detail["questions_open"]])
+        self.assertNotIn("q_restore", [q["id"] for q in detail["questions_closed_auto"]])
+        state2 = gate.read_state(self.cfg, "cafe")
+        self.assertIn("svod-v31", state2["requests"]["t_rest"]["reopened"]["q_restore"])
+
+    def test_blocked_card_keeps_question_open_and_warns(self):
+        card = "t_aaaa1111"
+        question = {"id": "q_block", "text": "Удалить 10 влитых worktree по списку из карточки %s?" % card,
+                    "why": "Без «да» не удаляю.", "answered": False, "blocking": False,
+                    "source": "card"}
+        detail = {
+            "id": "t_blk", "tree": [{"id": card, "status": "blocked", "title": "Уборка",
+                                     "summary_md": "жду «да» на удаление worktree"}],
+            "open_questions": [dict(question)],
+            "thread": [{"id": "c1", "author_kind": "mikhail", "author": "mikhail",
+                        "text": "Да, удалять", "at": 100}],
+        }
+        gate.attach(detail, room_id="cafe", cfg=self.cfg, deliver=False)
+        self.assertIn("q_block", [q["id"] for q in detail["questions_open"]],
+                      "связанная карточка blocked — вопрос не закрыт молча")
+        self.assertFalse(detail["questions_closed_auto"])
+        row = detail["questions_open"][0]
+        self.assertEqual((row.get("blocked_card") or {}).get("id"), card)
+        self.assertTrue(row.get("suggest_close"), "совпадение дало только подсказку")
+        self.assertEqual(gate.related_blocked(question, detail)["id"], card)
 
     def test_match_answer_approval_phrase(self):
         question = {"id": "q_plan", "text": "Пункт плана: принять рекомендации руководителя "
@@ -424,6 +508,33 @@ class QuestionGateApiTests(_Base):
         # повтор того же ответа не дублирует доставку (идемпотентность)
         payload2 = self.detail(root)
         self.assertEqual(payload2["questions_summary"]["linked_duplicates"], 1)
+
+    def test_dismiss_question_at_blocked_card_warns(self):
+        root = self.sa.card("Собери план уборки", LEAD, status="running")
+        blocked = self.sa.card("Уборка влитых worktree", "team-coder", status="running",
+                               parent=root)
+        con = self.sa.connect()
+        try:
+            con.execute("UPDATE tasks SET status='blocked', block_kind='needs_input', "
+                        "last_failure_error=? WHERE id=?",
+                        ("жду «да» на удаление 10 влитых worktree", blocked))
+            con.commit()
+        finally:
+            con.close()
+        from tests.test_answers import _record
+        text = "Удалить 10 влитых worktree по списку из карточки %s?" % blocked
+        metadata = {"open_questions": [{"text": text, "why": "Без «да» не удаляю.",
+                                        "blocking": False}],
+                    "next_steps": [], "stage": {"current": "start", "phases": []}}
+        self.sa.finish(root, "План готов, жду ответа по уборке.", metadata)
+        registry.add_request(self.cfg, ROOM, _record(root, title="Уборка", text="План уборки"))
+        detail = self.detail(root)
+        q = next(x for x in detail["questions_open"] if x["text"] == text)
+        self.assertEqual((q.get("blocked_card") or {}).get("id"), blocked)
+        status, payload, _ = self.actions(root, action="question_dismiss", question_id=q["id"])
+        self.assertEqual(status, 200, payload)
+        self.assertTrue(payload.get("blocked_warning"))
+        self.assertIn("Карточка всё ещё ждёт", payload.get("warning") or "")
 
     def test_contract_mentions_question_gate(self):
         full = contract_mod.questions_rule()

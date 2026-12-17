@@ -1,29 +1,33 @@
 /**
- * w38-questions.js — блок «Нужен ваш ответ» в ОСНОВНОМ поле задачи (Д101,
- * Д110, Д103, Д104, Д119).
+ * w38-questions.js — блок «Ждёт вас: N» в ОСНОВНОМ поле задачи (Д101,
+ * Д110, Д103, Д104, Д108, Д119).
  *
- * Почему отдельный файл: раньше вопросы жили в правой колонке и наплывали на
- * соседние блоки. Теперь это первый крупный блок основного поля:
- *   * вопрос — крупным шрифтом, сразу с пояснением «зачем», вариантами и
- *     рекомендацией; отвечать можно, не открывая свод;
- *   * автозакрытые вопросы — отдельной свёрнутой строкой с кнопкой «Вернуть»
- *     (`POST /api/requests/<rid>/questions/<qid>/reopen`);
- *   * «похоже, ответ уже дан — закрыть?» — одна строка с кнопкой
- *     (`POST …/questions/<qid>/confirm-close`);
- *   * плашки лимитов («<Профиль> остановлен: кончился лимит провайдера …»)
- *     с кнопкой «Сменить модель» и действия владельцу с кнопкой «Сделано».
+ * Почему отдельный файл: раньше вопросы и часть ожиданий жили в правой
+ * колонке и наплывали на соседние блоки. Теперь это первый крупный блок
+ * основного поля, и в нём — ВСЁ, что входит в `needs_you_count`:
+ *   * вопросы — крупным шрифтом, с пояснением «зачем», вариантами и
+ *     рекомендацией; автозакрытые — свёрнутой строкой с «Вернуть»;
+ *   * решения руководителя в статусе «предложено» — принять / отклонить /
+ *     обсудить;
+ *   * шаги плана с `needs_you` — согласиться / прокомментировать / убрать;
+ *   * заблокированные карточки — причина из карточки и ответы
+ *     «Да, удалять» / «Нет» / «Свой ответ» (комментарий в карточку + unblock);
+ *   * остановки по лимитам — «Сменить модель»;
+ *   * разрешения агентам — рабочие кнопки решения;
+ *   * действия владельцу вне системы — «Сделано».
  *
- * Контракты K3/K5. Модуль чистый в части адресов и тел (`questionActionPath`,
- * `answerBodyForQuestion`, `needDoneBody`) — проверяется node-тестами.
+ * Число в заголовке — всегда серверный `needs_you_count.total`. Модуль чистый
+ * в части адресов и тел (`questionActionPath`, `answerBodyForQuestion`,
+ * `needDoneBody`, `cardAnswerPosts`) — проверяется node-тестами.
  */
 
 import { h, timeAgo } from '../util.js';
 import { icon } from '../icons.js';
 import { ensureCss } from '../ui.js';
-import { createSection } from './section-collapse.js';
+import { createSection, openSection } from './section-collapse.js';
 import {
-  questionsModel, needsItemsOf, waitingCountAll, limitExplain, closedAutoLine,
-  normalizeQuestion,
+  questionsModel, needsItemsOf, waitingCountAll, waitingModel, blockedYesLabel,
+  limitExplain, closedAutoLine, normalizeQuestion,
 } from './w38-model.js';
 import { personName } from './request-util.js';
 
@@ -54,6 +58,48 @@ export function needDoneBody(item) {
   return null; // без карточки «Сделано» нечего снимать — кнопку не рисуем (нет мёртвой кнопки)
 }
 
+/**
+ * Ответ на заблокированную карточку штатным путём: комментарий в карточку,
+ * затем снятие блокировки (`comment` + `unblock`, как в сервере).
+ * @param {string} cardId
+ * @param {string} text
+ * @returns {Array<object>}
+ */
+export function cardAnswerPosts(cardId, text) {
+  const id = String(cardId || '').trim();
+  const value = String(text == null ? '' : text).trim();
+  if (!id || !value) return [];
+  return [
+    { action: 'comment', task_id: id, text: value },
+    { action: 'unblock', task_id: id, text: value },
+  ];
+}
+
+/** Раскрыть и прокрутить к блоку «Ждёт вас» (клик по бейджу в шапке). */
+export function revealWaitingBlock(requestId, root) {
+  const rid = String(requestId || '');
+  let el = openSection(rid, 'w38-top');
+  if (!el) {
+    const doc = root || (typeof document !== 'undefined' ? document : null);
+    el = doc && typeof doc.getElementById === 'function' ? doc.getElementById('questions') : null;
+    if (el && el.classList && typeof el.classList.contains === 'function'
+        && el.classList.contains('is-collapsed')) {
+      const toggle = typeof el.querySelector === 'function' ? el.querySelector('.sec__toggle') : null;
+      if (toggle && typeof toggle.click === 'function') toggle.click();
+    }
+  }
+  if (!el) return null;
+  try {
+    if (typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  } catch { /* мини-DOM без прокрутки */ }
+  try {
+    if (el.classList && typeof el.classList.add === 'function') el.classList.add('w38-flash');
+  } catch { /* не критично */ }
+  return el;
+}
+
 function optionsOf(q) {
   return Array.isArray(q.options) ? q.options : [];
 }
@@ -70,11 +116,12 @@ export function buildQuestionsBlock(detail, deps = {}) {
   const room = o.room || null;
 
   const model = questionsModel(d);
-  const needs = needsItemsOf(d);
+  const wait = waitingModel(d);
   const totalWaiting = waitingCountAll(d);
-  const openQs = model.open.filter((q) => q.id && q.text);
+  const openQs = wait.items.filter((it) => it.kind === 'question').map((it) => it.question);
   const closedAuto = model.closedAuto;
-  if (!openQs.length && !needs.length && !closedAuto.length) return null;
+  const waitItems = wait.items;
+  if (!waitItems.length && !closedAuto.length && totalWaiting === 0) return null;
 
   async function post(path, body, okText) {
     if (!api || typeof api.post !== 'function') {
@@ -122,10 +169,29 @@ export function buildQuestionsBlock(detail, deps = {}) {
     }
   }
 
+  /** Ручное «Не актуально» / «Это не вопрос»; при blocked-карточке покажем предупреждение. */
+  async function dismissQuestion(q, mode, btn) {
+    if (!q || !q.id) return;
+    const body = mode === 'not-question'
+      ? { action: 'question_dismiss', question_id: String(q.id) }
+      : { action: 'dismiss', target: { kind: 'question', id: String(q.id) } };
+    if (btn) btn.disabled = true;
+    try {
+      const res = await post('/api/requests/' + enc(rid) + '/actions', body,
+        mode === 'not-question' ? 'Убрали: это не вопрос'
+          : 'Вопрос убран — вернуть можно в «Закрытые»');
+      if (res && res.warning) toast(String(res.warning), 'warn');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  /** Плашка лимита или действие владельцу вне системы (K5). */
   function needsCard(item) {
     const isLimit = item.kind === 'limit';
     const box = h('div', {
       class: ['w38-need', isLimit ? 'w38-need--limit' : 'w38-need--action'],
+      'data-wait-kind': isLimit ? 'limit' : 'action',
       'data-need-kind': item.kind, 'data-need-id': item.id || '',
       'data-card-id': item.card_id || '',
     });
@@ -205,9 +271,283 @@ export function buildQuestionsBlock(detail, deps = {}) {
     return box;
   }
 
+  /** Заблокированная карточка: причина из карточки + «Да» / «Нет» / свой ответ. */
+  function blockedCard(item) {
+    const box = h('div', {
+      class: 'w38-need w38-need--blocked',
+      'data-wait-kind': 'blocked', 'data-need-id': item.id || '',
+      'data-card-id': item.card_id || '',
+    });
+    box.appendChild(h('div', { class: 'w38-need__title' }, item.title || 'Заблокированная задача'));
+    const reason = item.instruction || 'Карточка остановлена и ждёт вашего ответа.';
+    box.appendChild(h('div', { class: 'w38-need__instruction', 'data-block-reason': '1', title: reason }, reason));
+    const meta = [];
+    if (item.assignee) meta.push('участник: ' + item.assignee);
+    meta.push('ждёт вашего ответа · кто снимает: вы (владелец)');
+    box.appendChild(h('div', { class: 'w38-need__meta' }, meta.join(' · ')));
+
+    async function sendAnswer(text) {
+      const value = String(text || '').trim();
+      if (!value) { toast('Напишите свой ответ', 'warn'); return false; }
+      const bodies = cardAnswerPosts(item.card_id || item.id, value);
+      if (!bodies.length) { toast('Не у кого спросить: карточка не указана', 'danger'); return false; }
+      if (!api || typeof api.post !== 'function') {
+        toast('Нет связи с приложением — действие не отправлено', 'danger');
+        return false;
+      }
+      try {
+        for (const body of bodies) {
+          await api.post('/api/requests/' + enc(rid) + '/actions', body);
+        }
+        toast('Ответ отправлен в карточку — блокировка снята', 'ok');
+        await refresh({ force: true, quiet: true });
+        return true;
+      } catch (err) {
+        toast((err && err.message) || 'Не удалось отправить ответ в карточку', 'danger');
+        return false;
+      }
+    }
+
+    const acts = h('div', { class: 'w38-need__acts' });
+    const yes = h('button', {
+      type: 'button', class: 'btn btn--primary btn--sm', 'data-action': 'wait-blocked-yes',
+      title: 'Ответить карточке «да» и снять блокировку',
+    }, icon('check', { size: 12 }), item.yes_label || blockedYesLabel(item));
+    yes.addEventListener('click', async () => {
+      if (yes.disabled) return;
+      yes.disabled = true;
+      try { await sendAnswer(item.yes_label || blockedYesLabel(item)); } finally { yes.disabled = false; }
+    });
+    const no = h('button', {
+      type: 'button', class: 'btn btn--secondary btn--sm', 'data-action': 'wait-blocked-no',
+      title: 'Ответить карточке «нет» и снять блокировку',
+    }, item.no_label || 'Нет');
+    no.addEventListener('click', async () => {
+      if (no.disabled) return;
+      no.disabled = true;
+      try { await sendAnswer(item.no_label || 'Нет'); } finally { no.disabled = false; }
+    });
+    acts.appendChild(yes);
+    acts.appendChild(no);
+    if (item.card_id) {
+      const href = '#/room/' + enc(o.roomId || d.room || '') + '/request/' + enc(item.card_id);
+      acts.appendChild(h('a', {
+        class: 'btn btn--ghost btn--sm', href,
+        title: 'Открыть карточку, которая ждёт ответа',
+      }, icon('arrow-right', { size: 12 }), 'Открыть карточку'));
+    }
+    box.appendChild(acts);
+
+    if (item.custom_answer !== false) {
+      const key = 'w38b:' + rid + ':' + String(item.card_id || item.id || '');
+      const ta = h('textarea', {
+        class: 'textarea w38-q__input w38-need__input', rows: '2', maxlength: '4000',
+        'aria-label': 'Свой ответ карточке: ' + String(item.title || ''),
+        placeholder: 'Свой ответ: что сделать с карточкой',
+        'data-field-hint': 'Ответ уйдёт в карточку и снимет блокировку.',
+      });
+      try {
+        const remembered = keep.get(key);
+        if (remembered) ta.value = String(remembered);
+      } catch { /* нет памяти — пустое поле */ }
+      ta.addEventListener('input', () => {
+        try { keep.set(key, String(ta.value || '')); } catch { /* ignore */ }
+      });
+      const send = h('button', {
+        type: 'button', class: 'btn btn--secondary btn--sm', 'data-action': 'wait-blocked-custom',
+        title: 'Отправить свой ответ в карточку и снять блокировку',
+      }, icon('send', { size: 12 }), 'Свой ответ');
+      send.addEventListener('click', async () => {
+        if (send.disabled) return;
+        send.disabled = true;
+        try {
+          const ok = await sendAnswer(ta.value);
+          if (ok) { keep.delete(key); ta.value = ''; }
+        } finally { send.disabled = false; }
+      });
+      box.appendChild(h('div', { class: 'w38-q__form' }, ta, h('div', { class: 'w38-q__actions' }, send)));
+    }
+    return box;
+  }
+
+  /** Решение руководителя в статусе «предложено». */
+  function decisionCard(item) {
+    const box = h('div', {
+      class: 'w38-need w38-need--decision',
+      'data-wait-kind': 'decision', 'data-need-id': item.id || '',
+    });
+    box.appendChild(h('div', { class: 'w38-need__title' }, 'Решение ждёт вашего слова: ' + (item.title || '')));
+    if (item.instruction) {
+      box.appendChild(h('div', { class: 'w38-need__instruction' }, item.instruction));
+    }
+    const acts = h('div', { class: 'w38-need__acts' });
+    async function decide(outcome, text) {
+      const body = { action: 'decision', decision_id: item.id, decision: outcome };
+      if (text) body.text = text;
+      return post('/api/requests/' + enc(rid) + '/actions', body,
+        outcome === 'accept' ? 'Решение принято — руководитель увидит ответ'
+          : outcome === 'reject' ? 'Решение отклонено — руководитель увидит ответ'
+            : 'Обсуждение отправлено руководителю');
+    }
+    const accept = h('button', {
+      type: 'button', class: 'btn btn--primary btn--sm', 'data-action': 'wait-decision-accept',
+    }, 'Принять');
+    accept.addEventListener('click', async () => {
+      if (accept.disabled) return;
+      accept.disabled = true;
+      try { await decide('accept'); } finally { accept.disabled = false; }
+    });
+    const reject = h('button', {
+      type: 'button', class: 'btn btn--secondary btn--sm', 'data-action': 'wait-decision-reject',
+    }, 'Отклонить');
+    reject.addEventListener('click', async () => {
+      if (reject.disabled) return;
+      reject.disabled = true;
+      try { await decide('reject'); } finally { reject.disabled = false; }
+    });
+    acts.appendChild(accept);
+    acts.appendChild(reject);
+    box.appendChild(acts);
+
+    const key = 'w38d:' + rid + ':' + String(item.id || '');
+    const ta = h('textarea', {
+      class: 'textarea w38-q__input w38-need__input', rows: '2', maxlength: '4000',
+      'aria-label': 'Что обсудить или что предложить вместо: ' + String(item.title || ''),
+      placeholder: 'Что обсудить или что предложить вместо…',
+    });
+    try { const v = keep.get(key); if (v) ta.value = String(v); } catch { /* ignore */ }
+    ta.addEventListener('input', () => { try { keep.set(key, String(ta.value || '')); } catch { /* ignore */ } });
+    const discuss = h('button', {
+      type: 'button', class: 'btn btn--secondary btn--sm', 'data-action': 'wait-decision-discuss',
+      title: 'Отправить комментарий к решению — оно останется за вами',
+    }, icon('comment', { size: 12 }), 'Обсудить');
+    discuss.addEventListener('click', async () => {
+      const text = String(ta.value || '').trim();
+      if (!text) { toast('Напишите, что обсудить', 'warn'); if (ta.focus) ta.focus(); return; }
+      if (discuss.disabled) return;
+      discuss.disabled = true;
+      try {
+        const res = await decide('discuss', text);
+        if (res) { keep.delete(key); ta.value = ''; }
+      } finally { discuss.disabled = false; }
+    });
+    box.appendChild(h('div', { class: 'w38-q__form' }, ta, h('div', { class: 'w38-q__actions' }, discuss)));
+    return box;
+  }
+
+  /** Шаг плана с needs_you: «Согласен» / комментарий / «Не актуально». */
+  function stepCard(item) {
+    const box = h('div', {
+      class: 'w38-need w38-need--step',
+      'data-wait-kind': 'step', 'data-need-id': item.id || '',
+    });
+    box.appendChild(h('div', { class: 'w38-need__title' }, item.title || 'Шаг плана'));
+    box.appendChild(h('div', { class: 'w38-need__instruction' },
+      item.instruction || 'Шаг плана ждёт вашего решения: согласитесь, прокомментируйте или уберите его.'));
+    if (item.linked_question && item.linked_question.text) {
+      box.appendChild(h('div', { class: 'w38-need__meta', 'data-step-question': item.linked_question.id || '' },
+        'Вопрос к шагу: ' + String(item.linked_question.text)));
+    }
+    const acts = h('div', { class: 'w38-need__acts' });
+    const agree = h('button', {
+      type: 'button', class: 'btn btn--primary btn--sm', 'data-action': 'wait-step-agree',
+      title: 'Согласиться с шагом — руководитель увидит ваш ответ',
+    }, icon('check', { size: 12 }), 'Согласен');
+    agree.addEventListener('click', async () => {
+      if (agree.disabled) return;
+      agree.disabled = true;
+      try {
+        await post('/api/requests/' + enc(rid) + '/actions',
+          { action: 'step_agree', step_id: item.id }, 'Согласовано — руководитель увидит ответ');
+      } finally { agree.disabled = false; }
+    });
+    const drop = h('button', {
+      type: 'button', class: 'btn btn--secondary btn--sm', 'data-action': 'wait-step-dismiss',
+      title: 'Убрать шаг: он уйдёт из плана, руководитель увидит ваш ответ',
+    }, icon('circle-x', { size: 12 }), 'Не актуально');
+    drop.addEventListener('click', async () => {
+      if (drop.disabled) return;
+      drop.disabled = true;
+      try {
+        await post('/api/requests/' + enc(rid) + '/actions',
+          { action: 'dismiss', target: { kind: 'step', id: item.id } }, 'Шаг убран — руководитель увидит ответ');
+      } finally { drop.disabled = false; }
+    });
+    acts.appendChild(agree);
+    acts.appendChild(drop);
+    box.appendChild(acts);
+
+    const key = 'w38s:' + rid + ':' + String(item.id || '');
+    const ta = h('textarea', {
+      class: 'textarea w38-q__input w38-need__input', rows: '2', maxlength: '4000',
+      'aria-label': 'Комментарий к шагу: ' + String(item.title || ''),
+      placeholder: 'Комментарий к шагу: что поправить или уточнить',
+    });
+    try { const v = keep.get(key); if (v) ta.value = String(v); } catch { /* ignore */ }
+    ta.addEventListener('input', () => { try { keep.set(key, String(ta.value || '')); } catch { /* ignore */ } });
+    const send = h('button', {
+      type: 'button', class: 'btn btn--secondary btn--sm', 'data-action': 'wait-step-comment',
+      title: 'Отправить комментарий к шагу руководителю',
+    }, icon('comment', { size: 12 }), 'Прокомментировать');
+    send.addEventListener('click', async () => {
+      const text = String(ta.value || '').trim();
+      if (!text) { toast('Напишите комментарий к шагу', 'warn'); if (ta.focus) ta.focus(); return; }
+      if (send.disabled) return;
+      send.disabled = true;
+      try {
+        const res = await post('/api/requests/' + enc(rid) + '/actions',
+          { action: 'step_comment', step_id: item.id, text }, 'Комментарий отправлен руководителю');
+        if (res) { keep.delete(key); ta.value = ''; }
+      } finally { send.disabled = false; }
+    });
+    box.appendChild(h('div', { class: 'w38-q__form' }, ta, h('div', { class: 'w38-q__actions' }, send)));
+    return box;
+  }
+
+  /** Разрешение агента: рабочие кнопки из actions[] (один раз / всегда / запретить). */
+  function approvalCard(item) {
+    const box = h('div', {
+      class: 'w38-need w38-need--approval',
+      'data-wait-kind': 'approval', 'data-need-id': item.id || '',
+    });
+    box.appendChild(h('div', { class: 'w38-need__title' }, item.title || 'Разрешение участнику'));
+    if (item.instruction) box.appendChild(h('div', { class: 'w38-need__instruction' }, item.instruction));
+    if (item.profile) box.appendChild(h('div', { class: 'w38-need__meta' }, 'участник: ' + item.profile));
+    const acts = h('div', { class: 'w38-need__acts' });
+    const actions = Array.isArray(item.actions) && item.actions.length ? item.actions
+      : [{ id: 'once', label: 'Разрешить один раз' }, { id: 'always', label: 'Разрешать всегда' },
+        { id: 'deny', label: 'Запретить' }];
+    for (const action of actions) {
+      const aid = String((action && action.id) || '');
+      if (!aid) continue;
+      const label = String((action && (action.label || action.hint)) || aid);
+      const btn = h('button', {
+        type: 'button',
+        class: 'btn btn--sm ' + (aid === 'deny' || aid === 'dismiss' ? 'btn--secondary' : 'btn--primary'),
+        'data-action': 'wait-approval-' + aid,
+        title: String((action && action.hint) || ''),
+      }, label);
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          const body = aid === 'dismiss'
+            ? { action: 'dismiss', target: { kind: 'approval', id: item.id } }
+            : { action: 'approval', approval_id: item.id, decision: aid };
+          await post('/api/requests/' + enc(rid) + '/actions', body,
+            aid === 'deny' ? 'Запрещено' : aid === 'dismiss' ? 'Пункт снят' : 'Разрешение выдано');
+        } finally { btn.disabled = false; }
+      });
+      acts.appendChild(btn);
+    }
+    box.appendChild(acts);
+    return box;
+  }
+
   function questionCard(q) {
     const card = h('article', {
       class: ['w38-q', q.blocking ? 'w38-q--blocking' : ''],
+      'data-wait-kind': 'question',
       'data-question-id': q.id, 'data-question': q.id,
       'data-blocking': q.blocking ? '1' : '0',
     });
@@ -276,6 +616,11 @@ export function buildQuestionsBlock(detail, deps = {}) {
           ? ': ' + q.linked.map((x) => personName(x.agent) || x.agent || x.card_id).filter(Boolean).join(', ')
           : '') + ' · спрашивали ' + q.asks_count + ' раз')
       : null;
+    const blockedWarn = q.blocked_card
+      ? h('div', { class: 'w38-q__blocked', 'data-question-blocked-card': q.blocked_card.id },
+        icon('warning', { size: 12 }),
+        h('span', null, 'Карточка всё ещё ждёт: ' + (q.blocked_card.title || q.blocked_card.id)))
+      : null;
     const suggest = q.suggest_close
       ? (() => {
         const btn = h('button', {
@@ -307,7 +652,21 @@ export function buildQuestionsBlock(detail, deps = {}) {
         + (q.clear_issues.length ? ': ' + q.clear_issues.join('; ') : '') + '.')
       : null;
 
-    card.append(top, text, why, rec, optionsBox, form, meta, linked, suggest, clearWarn);
+    const staleBtn = h('button', {
+      type: 'button', class: 'btn btn--ghost btn--sm', 'data-action': 'question-stale',
+      title: 'Убрать вопрос из «Ждёт вас», не отвечая; вернуть можно в «Закрытые»',
+    }, icon('circle-x', { size: 12 }), 'Не актуально');
+    staleBtn.addEventListener('click', () => dismissQuestion(q, 'stale', staleBtn));
+    const notQBtn = q.source === 'candidate'
+      ? h('button', {
+        type: 'button', class: 'btn btn--ghost btn--sm', 'data-action': 'question-not-question',
+        title: 'Это не вопрос — убрать из «Ждёт вас»',
+      }, icon('circle-slash', { size: 12 }), 'Это не вопрос')
+      : null;
+    if (notQBtn) notQBtn.addEventListener('click', () => dismissQuestion(q, 'not-question', notQBtn));
+    const staleRow = h('div', { class: 'w38-q__actions w38-q__dismiss-row' }, staleBtn, notQBtn);
+
+    card.append(top, text, why, rec, optionsBox, form, meta, linked, blockedWarn, staleRow, suggest, clearWarn);
     return card;
   }
 
@@ -342,42 +701,45 @@ export function buildQuestionsBlock(detail, deps = {}) {
     h('div', { class: 'w38-auto__rows' }, rows));
   }
 
-  const content = [];
-  if (needs.length) {
-    const needsBox = h('div', { class: 'w38-needs', 'data-needs-items': String(needs.length) });
-    for (const item of needs) needsBox.appendChild(needsCard(item));
-    content.push(needsBox);
+  function waitingItemNode(item) {
+    if (item.kind === 'question') return questionCard(item.question);
+    if (item.kind === 'blocked') return blockedCard(item);
+    if (item.kind === 'decision') return decisionCard(item);
+    if (item.kind === 'step') return stepCard(item);
+    if (item.kind === 'approval') return approvalCard(item);
+    return needsCard(item);       // limit / action (вне системы)
   }
 
-  const qBox = h('div', { class: 'w38-questions' });
-  if (openQs.length) {
-    const list = h('div', { class: 'w38-questions__list', 'data-question-list': 'main' },
-      openQs.map(questionCard));
-    qBox.appendChild(list);
+  const content = [];
+  if (waitItems.length) {
+    const list = h('div', { class: 'w38-wait-list', 'data-wait-list': String(waitItems.length) });
+    for (const item of waitItems) list.appendChild(waitingItemNode(item));
+    content.push(list);
   }
   const autoBox = autoClosedBlock();
-  if (autoBox) qBox.appendChild(autoBox);
-  if (qBox.childNodes.length) content.push(qBox);
+  if (autoBox) content.push(autoBox);
 
-  if (!openQs.length && !needs.length) {
+  if (!waitItems.length) {
     content.push(h('div', { class: 'w38-proj__empty' },
-      closedAuto.length ? 'Открытых вопросов нет — закрытые автоматически можно вернуть выше.' : ''));
+      closedAuto.length ? 'Открытых пунктов нет — закрытые автоматически можно вернуть выше.' : ''));
   }
-  // Волна 38 (Д111): блок «Нужен ваш ответ» тоже сворачивается общим
-  // компонентом (единый заголовок со стрелкой, память по задаче, «Свернуть всё»).
+  // Волна 38 (Д111): блок «Ждёт вас» тоже сворачивается общим компонентом
+  // (единый заголовок со стрелкой, память по задаче, «Свернуть всё»).
   const sec = createSection({
     key: 'w38-top', requestId: rid, id: 'questions',
-    title: 'Нужен ваш ответ',
-    hint: 'Вопросы, действия и лимиты, которые ждут вашего участия',
+    title: 'Ждёт вас: ' + totalWaiting,
+    hint: 'Вопросы, решения, шаги, блокировки, лимиты и согласования, которые ждут вашего участия',
     card: true, className: 'w38-top', defaultOpen: true,
     summary: totalWaiting > 0 ? [{ text: 'Ждёт вас: ' + totalWaiting, tone: 'warn' }] : [],
     attrs: { id: 'questions', 'data-questions': '1',
              'data-questions-open': String(openQs.length),
-             'aria-label': 'Нужен ваш ответ' },
+             'data-wait-total': String(totalWaiting),
+             'data-wait-items': String(waitItems.length),
+             'aria-label': 'Ждёт вас' },
     content: () => content,
   });
   return sec.element;
 }
 
 export default { buildQuestionsBlock, questionActionPath, answerBodyForQuestion, needDoneBody,
-  normalizeQuestion };
+  cardAnswerPosts, revealWaitingBlock, normalizeQuestion };

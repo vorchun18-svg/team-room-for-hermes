@@ -2064,6 +2064,11 @@ class WriteRoutes:
                    "request": self._summary_or_local(
                        room, rid, rec.get("text") or "", rec.get("title") or "",
                        bool(rec.get("critic")), rec.get("mode") or "auto", answers)}
+        if action == "dismiss":
+            warning = self._blocked_card_warning(detail, question)
+            if warning:
+                payload["warning"] = warning
+                payload["blocked_warning"] = True
         return 200, payload, {"Cache-Control": "no-store"}
 
     def _stale_approval_restore(self, room: dict, rec: dict, rid: str, ident: str):
@@ -2111,7 +2116,24 @@ class WriteRoutes:
                    "request": self._summary_or_local(
                        room, rid, rec.get("text") or "", rec.get("title") or "",
                        bool(rec.get("critic")), rec.get("mode") or "auto", answers)}
+        warning = self._blocked_card_warning(detail, question)
+        if warning:
+            payload["warning"] = warning
+            payload["blocked_warning"] = True
         return 200, payload, {}
+
+    def _blocked_card_warning(self, detail: dict, question: dict):
+        """«Карточка всё ещё ждёт»: ручное «не вопрос» не снимает блокировку."""
+        try:
+            gate_mod = self.mod("question_gate")
+            rel = gate_mod.related_blocked(question, detail)
+        except Exception:           # noqa: BLE001 - предупреждение вторично
+            rel = None
+        if not isinstance(rel, dict) or not rel.get("id"):
+            return ""
+        title = str(rel.get("title") or rel.get("id") or "")
+        return ("Карточка всё ещё ждёт: «%s» (%s). Вопрос убран, но блокировка карточки "
+                "осталась — ответьте в карточке, чтобы её снять." % (title, rel.get("id")))
 
     def _question_unrepeat(self, room: dict, rec: dict, rid: str, kw: dict):
         """«Это не повтор, показать» (W34-G3, P1-5): вернуть скрытый повтор.

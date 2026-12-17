@@ -29,6 +29,7 @@ import { buildStatusBlock } from './request-status.js';
 import { activityBadge } from './activity-badge.js';
 // Волна 38 (Д100, Д106, Д110, Д117): проект целиком, «Ждёт вас», «разбил на N».
 import { isProjectRoot, waitingCountAll, waitingText, leadSummary } from './w38-model.js';
+import { revealWaitingBlock } from './w38-questions.js';
 
 export function createHeader(R) {
   const { rid, ctx, state, render, runAction, cloneRequest, decompose } = R;
@@ -369,12 +370,20 @@ export function createHeader(R) {
       items.push(statusChip(d.archived ? 'archived' : d.status));
     }
     if (d.archived) items.push(metaItem('archive', 'в архиве'));
-    // Волна 38 (Д110): бейдж «Ждёт вас: N» в шапке задачи.
+    // Волна 38 (Д110): бейдж «Ждёт вас: N» в шапке задачи; клик раскрывает
+    // и прокручивает к блоку «Ждёт вас» в основном поле.
     const waitN = waitingCountAll(d);
     if (waitN > 0) {
-      items.push(h('span', {
-        class: 'chip chip--warn w38-wait-badge req__wait-badge tnum', 'data-wait-badge': String(waitN),
-        title: 'Сколько пунктов ждёт вашего участия: вопросы, действия, лимиты',
+      items.push(h('button', {
+        type: 'button',
+        class: 'chip chip--warn w38-wait-badge req__wait-badge tnum',
+        'data-wait-badge': String(waitN),
+        'aria-controls': 'questions',
+        title: 'Открыть блок «Ждёт вас»: вопросы, решения, шаги, блокировки и лимиты, которые ждут вашего участия',
+        onclick: (ev) => {
+          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          revealWaitingBlock(String((d && d.id) || rid));
+        },
       }, waitingText(waitN)));
     }
     items.push(metaItem('clock', 'Создан ' + fmtDateTime(d.created_at)));

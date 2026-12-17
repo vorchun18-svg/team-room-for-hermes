@@ -92,6 +92,11 @@ _CANON = (
     (re.compile(r"\b(?:не\s+соглас\w*)\b", re.IGNORECASE), " reject "),
     (re.compile(r"\b(?:не\s+знаю|затрудняюсь\w*|не\s+уверен\w*|неизвестно)\b",
                 re.IGNORECASE), " unknown "),
+    # действия-корни: «удалить/удалять», «вызывать/вызываем» — одна тема
+    (re.compile(r"\bудал\w*", re.IGNORECASE), " deleteop "),
+    (re.compile(r"\b(?:вызыв\w*|вызыва\w*)", re.IGNORECASE), " callop "),
+    (re.compile(r"\b(?:слив\w*|слить)", re.IGNORECASE), " mergeop "),
+    (re.compile(r"\b(?:почин\w*|чинить|чиним)", re.IGNORECASE), " fixop "),
 )
 
 #: служебные слова темы: одни они не подтверждают «это ответ на ЭТОТ вопрос»
@@ -119,10 +124,43 @@ _ANSWER_CUE = re.compile(
     r"принято|учтено)\b",
     re.IGNORECASE)
 
-#: вопрос «да/нет» или выбор варианта
+#: вопрос «да/нет»: подтверждение, удаление, установка и т. п. (не любой «?»)
+_YES_NO_START = re.compile(
+    r"^\s*(?:подтверд|одобр|прин|соглас|удал|снять|снима|устан|вызыва|почин|"
+    r"чинить|стоит|можно|нужно|делать|сделать|запуск|запуст|создат|включ|"
+    r"выключ|открыт|закрыт|оставить|менять|проверять|отправ|перенес|перенос)",
+    re.IGNORECASE)
 _YES_NO_RE = re.compile(
-    r"(?:\?|\bли\b|\bили\b|^прин|\bодобр|\bподтверд|\bустан|\bснять|\bудал|\bделать|"
-    r"\bвыбира|какой|какая|какие|как\b|когда\b|сколько\b|где\b)", re.IGNORECASE)
+    r"(?:\bли\b|\bда\s*/\s*нет\b|\bсогласны\b|\bподтверждаете\b|\bодобряете\b)",
+    re.IGNORECASE)
+#: вопросительные слова: если они есть, вопрос не «да/нет»
+_QUESTION_WORD_RE = re.compile(
+    r"\b(?:как|какой|какая|какое|какие|каком|какую|каких|когда|где|куда|откуда|"
+    r"сколько|что|чем|почему|зачем|кто|кого|кому|чей|чья|каким)\b", re.IGNORECASE)
+
+#: явное согласие/отказ владельца (нужно для блокирующих и «да/нет» вопросов)
+_EXPLICIT_ANSWER_CUE = re.compile(
+    r"(?<![0-9a-zа-я])(?:да|нет|ага|конечно|соглас(?:ен|на|ны)|принима(?:ю|ем)|"
+    r"подтвержда(?:ю|ем)|одобря(?:ю|ем)|разреша(?:ю|ем)|запреща(?:ю|ем)|"
+    r"отклоня(?:ю|ем)|отказыва(?:юсь|емся|ю)|делай|сделай|делаем|"
+    r"реши\s+сам|решай\s+сам|реш[её]н[оа]?|решили|готово|принято|учтено|"
+    r"можно|нельзя|не\s+соглас(?:ен|на|ны)|не\s+надо|не\s+нужно|не\s+делай|"
+    r"не\s+вызыва\w*|не\s+удаля\w*|не\s+слива\w*|не\s+став\w*)(?![\w])",
+    re.IGNORECASE)
+
+
+def is_yes_no_question(text) -> bool:
+    """Вопрос «да/нет»: подтвердить/удалить/... или короткий без «как/что»."""
+    value = str(text or "").strip()
+    if not value:
+        return False
+    if _YES_NO_START.search(value) or _YES_NO_RE.search(value):
+        return True
+    if " или " in value.lower() or "или" in value.lower().split():
+        return False                      # выбор варианта — не «да/нет»
+    if value.endswith("?") and not _QUESTION_WORD_RE.search(value) and len(value) <= 120:
+        return True
+    return False
 
 #: служебные сообщения владельца (это не свободный ответ, а отметка действия)
 _OWNER_SKIP = ("[михаил · закрыто", "[михаил · решение", "[михаил · ответ на вопрос",
@@ -331,6 +369,103 @@ def _qtext(question) -> str:
     if not isinstance(question, dict):
         return str(question or "")
     return str(question.get("text") or question.get("text_raw") or "").strip()
+
+
+_TASK_ID_RE = re.compile(r"\bt_[0-9a-fA-F]{6,16}\b")
+
+
+def _blocked_cards_map(detail) -> dict:
+    """{id: title} заблокированных карточек, которые правда ждут человека."""
+    out: dict = {}
+    if not isinstance(detail, dict):
+        return out
+    for node in detail.get("tree") or []:
+        if not isinstance(node, dict) or str(node.get("status") or "") != "blocked":
+            continue
+        hold = node.get("hold")
+        if isinstance(hold, dict) and (hold.get("by") == "guard" or hold.get("auto") is True):
+            continue
+        cid = str(node.get("id") or "").strip()
+        if cid:
+            out[cid] = str(node.get("title") or cid)
+    for sub in detail.get("subtasks") or []:
+        if not isinstance(sub, dict) or not isinstance(sub.get("blocked"), dict):
+            continue
+        cid = str(sub.get("id") or "").strip()
+        if cid and cid not in out:
+            out[cid] = str(sub.get("title") or cid)
+    return out
+
+
+def _blocked_ids_from_context(context) -> set:
+    ctx = context if isinstance(context, dict) else {}
+    ids: set = set()
+    raw = ctx.get("blocked_cards") or ctx.get("blocked_ids") or []
+    if isinstance(raw, dict):
+        ids.update(str(k) for k in raw.keys() if k)
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        ids.update(str(x) for x in raw if x)
+    if isinstance(ctx.get("detail"), dict):
+        ids.update(_blocked_cards_map(ctx["detail"]).keys())
+    return ids
+
+
+def _question_blocked_id(question, blocked_ids, links=None) -> str:
+    """id связанной заблокированной карточки (или ''): card_id, привязки, текст."""
+    if not blocked_ids:
+        return ""
+    q = question if isinstance(question, dict) else {}
+    want: set = set()
+    cid = str(q.get("card_id") or "").strip()
+    if cid:
+        want.add(cid)
+    for link in links or []:
+        if isinstance(link, dict):
+            lid = str(link.get("card_id") or link.get("id") or "").strip()
+            if lid:
+                want.add(lid)
+    text = " ".join(str(q.get(k) or "") for k in ("text", "text_raw", "context", "why"))
+    want.update(_TASK_ID_RE.findall(text))
+    for bid in want:
+        if bid in blocked_ids:
+            return bid
+    return ""
+
+
+def related_blocked(question, detail, links=None):
+    """Связанная заблокированная карточка вопроса → ``{id, title}`` или None."""
+    blocked = _blocked_cards_map(detail)
+    if not blocked:
+        return None
+    bid = _question_blocked_id(question, set(blocked.keys()), links)
+    if not bid:
+        return None
+    return {"id": bid, "title": blocked.get(bid) or bid}
+
+
+def _is_owner_event(ev) -> bool:
+    """Событие — текст владельца как ответ (а не свод/ТЗ/решение/агент)."""
+    kind = str(ev.get("kind") or "message").strip().lower()
+    if kind not in ("message", "answer"):
+        return False
+    author = str(ev.get("author") or ev.get("author_kind") or "").strip().lower()
+    if author and author not in ("mikhail", "owner", "михаил", "mikhail (владелец)"):
+        return False
+    if ev.get("from_agent") or ev.get("agent"):
+        return False
+    return True
+
+
+def _false_auto_close(entry) -> bool:
+    """Старое автозакрытие по своду/ТЗ — не ответ владельца, вернуть вопрос."""
+    if not isinstance(entry, dict):
+        return False
+    reason = str(entry.get("reason") or "")
+    if reason in ("answer_in_svod", "answer_in_spec"):
+        return True
+    closed_by = entry.get("closed_by") if isinstance(entry.get("closed_by"), dict) else {}
+    eid = str(closed_by.get("message_id") or closed_by.get("answer_id") or "")
+    return eid.startswith("svod-") or eid.startswith("spec-")
 
 
 def _is_waiting(question: dict) -> bool:
@@ -579,7 +714,9 @@ def match_answer(question, event_text, settings: dict | None = None, qid: str = 
         return None
     confident_thr = float(settings.get("confident_threshold") or DEFAULT_CONFIDENT_THRESHOLD)
     suggest_thr = float(settings.get("suggest_threshold") or DEFAULT_SUGGEST_THRESHOLD)
-    ynn = bool(_YES_NO_RE.search(qtext))
+    ynn = is_yes_no_question(qtext)
+    blocking = bool(isinstance(question, dict) and question.get("blocking"))
+    strict = bool(ynn or blocking)      # нужно явное «да/нет» + тема
     best: dict | None = None
 
     def keep(candidate: dict) -> None:
@@ -605,31 +742,48 @@ def match_answer(question, event_text, settings: dict | None = None, qid: str = 
         sim = max(jac, cos, 0.45 * (len(shared) / float(smaller)) + 0.30 * jac + 0.25 * cos)
         question_like = _is_question_chunk(chunk)
         cue = bool(_ANSWER_CUE.search(chunk))
+        explicit = bool(_EXPLICIT_ANSWER_CUE.search(chunk))
+        specific = [t for t in shared
+                    if t not in _GENERIC_TOPIC and t not in ("appro", "rejec", "unknown")]
         score = 0.0 if question_like else max(sim, 0.5 * coverage + 0.5 * sim)
         reasons = ["часть «%s»: общих основ %d, покрытие %.2f, сходство %.2f"
                    % (_clip(chunk, 60), len(shared), coverage, score)]
         level = ""
         if not question_like:
-            if ("appro" in shared or "rejec" in shared):
-                specific = [t for t in shared
-                            if t not in ("appro", "rejec") and t not in _GENERIC_TOPIC]
-                if specific:
+            if strict:
+                # K3/Д119: блокирующие и «да/нет» вопросы закрываются только по
+                # явному ответу владельца (тема + да/нет/согласен/...), а цитата
+                # или пересказ — максимум подсказка «закрыть?».
+                topic_ok = bool(specific)
+                if explicit and topic_ok:
                     level = "confident"
-                    reasons.append("признак согласия/отказа и тема вопроса (%s)"
+                    reasons.append("явный ответ (да/нет) и тема вопроса (%s)"
                                    % ", ".join(specific[:3]))
-            if not level and cue and ynn and len(shared) >= 2:
-                level = "confident"
-                reasons.append("явный ответ владельца и тема вопроса")
-            elif not level and score >= confident_thr and len(shared) >= 2:
-                level = "confident"
-                reasons.append("уверенное совпадение с ответом")
-            elif not level and coverage >= 0.7 and len(shared) >= 2:
-                level = "confident"
-                reasons.append("почти все значимые слова вопроса есть в ответе")
-            elif not level and ((score >= suggest_thr and len(shared) >= 2)
-                                or (cue and len(shared) >= 1)
-                                or (coverage >= 0.4 and len(shared) >= 1)):
-                level = "suggest"
+                elif ((score >= suggest_thr and len(shared) >= 2)
+                      or (cue and len(shared) >= 1)
+                      or (coverage >= 0.4 and len(shared) >= 1)
+                      or (explicit and len(shared) >= 1)):
+                    level = "suggest"
+                    reasons.append("нужен явный ответ владельца — только подсказка")
+            else:
+                if ("appro" in shared or "rejec" in shared):
+                    if specific:
+                        level = "confident"
+                        reasons.append("признак согласия/отказа и тема вопроса (%s)"
+                                       % ", ".join(specific[:3]))
+                if not level and cue and ynn and len(shared) >= 2:
+                    level = "confident"
+                    reasons.append("явный ответ владельца и тема вопроса")
+                elif not level and score >= confident_thr and len(shared) >= 2:
+                    level = "confident"
+                    reasons.append("уверенное совпадение с ответом")
+                elif not level and coverage >= 0.7 and len(shared) >= 2:
+                    level = "confident"
+                    reasons.append("почти все значимые слова вопроса есть в ответе")
+                elif not level and ((score >= suggest_thr and len(shared) >= 2)
+                                    or (cue and len(shared) >= 1)
+                                    or (coverage >= 0.4 and len(shared) >= 1)):
+                    level = "suggest"
         if level:
             candidate = {"level": level, "score": round(float(score), 4),
                          "excerpt": _clip(chunk, 240), "reasons": reasons}
@@ -921,6 +1075,8 @@ def assess(cfg, room, rid, question, context=None, threshold: float | None = Non
     # ответ уже есть в сообщениях владельца / решениях / ТЗ (контекст)
     events = ctx.get("messages") if isinstance(ctx.get("messages"), list) else ctx.get("_fallback_messages")
     events = events if isinstance(events, list) else []
+    blocked_ids_ctx = _blocked_ids_from_context(ctx)
+    q_blocked = _question_blocked_id(q, blocked_ids_ctx)
     for event in events:
         if isinstance(event, dict):
             et = str(event.get("text") or event.get("answer") or "")
@@ -930,6 +1086,8 @@ def assess(cfg, room, rid, question, context=None, threshold: float | None = Non
             et, eid, kind = str(event or ""), "", "message"
         if not et.strip():
             continue
+        if q_blocked:
+            continue              # связанная карточка ещё ждёт — не закрывать молча
         found = match_answer(q, et, settings)
         if found and found.get("level") == "confident":
             key = "answer_id" if kind == "answer" or event.get("answer_id") else "message_id"
@@ -1048,7 +1206,7 @@ def reassess_detail(cfg, room, rid, detail) -> dict:
             _write_state(cfg, room_id, state)
         return out
     for event in events:
-        res = reassess(cfg, room, rid, event)
+        res = reassess(cfg, room, rid, event, context={"detail": detail})
         out["closed"].extend(res.get("closed") or [])
         out["suggested"].extend(res.get("suggested") or [])
         out["checked"] += int(res.get("checked") or 0)
@@ -1118,6 +1276,14 @@ def reassess(cfg, room, rid, event, questions=None, context=None) -> dict:
     state = read_state(cfg, room_id) if (cfg is not None and room_id) else _empty_state()
     req = _ensure_req(state, rid)
     settings = get_settings(cfg, room, state=state)
+    ctx = context if isinstance(context, dict) else {}
+    blocked_ids = _blocked_ids_from_context(ctx)
+    if not blocked_ids and cfg is not None and room_id:
+        # связанная карточка могла быть заблокирована — проверяем по детали (только чтение)
+        try:
+            blocked_ids = set(_blocked_cards_map(_load_detail(cfg, room, rid)).keys())
+        except Exception:       # noqa: BLE001 - проверка вторична
+            blocked_ids = set()
 
     items = questions if isinstance(questions, list) else None
     if items is None and isinstance(context, dict) and isinstance(context.get("questions"), list):
@@ -1149,6 +1315,19 @@ def reassess(cfg, room, rid, event, questions=None, context=None) -> dict:
         found = match_answer(raw, text, settings, qid="")
         if not found:
             continue
+        owner_source = _is_owner_event(ev)
+        blocked_id = _question_blocked_id(raw, blocked_ids, req["links"].get(qid))
+        if found.get("level") == "confident" and not owner_source:
+            # K3/Д119: свод, ТЗ, решение и текст агента — не ответ владельца:
+            # такое совпадение даёт только подсказку «закрыть?», а не закрытие.
+            found = dict(found, level="suggest",
+                         reasons=list(found.get("reasons") or [])
+                         + ["не ответ владельца (%s) — только подсказка" % ev.get("kind")])
+        if found.get("level") == "confident" and blocked_id:
+            found = dict(found, level="suggest",
+                         reasons=list(found.get("reasons") or [])
+                         + ["связанная карточка %s ещё заблокирована — не закрываем молча"
+                            % blocked_id])
         excerpt = found.get("excerpt") or _clip(text, 200)
         reasons = found.get("reasons") or []
         if found.get("level") == "confident":
@@ -1372,6 +1551,7 @@ def _attach_cache_key(detail: dict, rid: str, room_id: str, all_items: list, sto
         "req": _req_key(req), "settings": settings,
         "accepted": bool((detail or {}).get("accepted")),
         "archived": bool((detail or {}).get("archived")),
+        "blocked": sorted(_blocked_cards_map(detail).keys()),
         "thread": _compact_thread(detail), "tree": _compact_tree(detail),
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
@@ -1420,6 +1600,25 @@ def attach(detail, room_id="", cfg=None, stored=None, deliver=None) -> dict:
     if deliver is None:
         deliver = _delivery_enabled(cfg)
 
+    # K3/Д119: старое автозакрытие по своду/ТЗ — не ответ владельца (цитата
+    # текста агента/решения/свода). Возвращаем вопрос и запоминаем событие,
+    # чтобы тот же свод не закрыл его снова.
+    for old_qid, old_entry in list((req.get("closed_auto") or {}).items()):
+        if not _false_auto_close(old_entry):
+            continue
+        req["closed_auto"].pop(old_qid, None)
+        closed_by = old_entry.get("closed_by") if isinstance(old_entry.get("closed_by"), dict) else {}
+        eid = str(closed_by.get("message_id") or closed_by.get("answer_id") or "")
+        if eid:
+            events_seen = req["reopened"].setdefault(str(old_qid), [])
+            if eid not in events_seen:
+                events_seen.append(eid)
+        log_decision(cfg, room_id, {"rid": rid, "qid": str(old_qid),
+                                    "verdict": "reopened",
+                                    "reason": "автозакрытие по своду/ТЗ — не ответ владельца"})
+
+    blocked_cards = _blocked_cards_map(detail)
+    blocked_ids = set(blocked_cards.keys())
     all_items: list = []
     for key in ("open_questions", "hidden_duplicate_questions"):
         for item in detail.get(key) or []:
@@ -1548,6 +1747,15 @@ def attach(detail, room_id="", cfg=None, stored=None, deliver=None) -> dict:
                                       "reasons": detail_sim.get("reasons") or []}
         if answered_found:
             cand = answered_found["cand"]
+            blocked_id = _question_blocked_id(item, blocked_ids, req["links"].get(qid))
+            if blocked_id:
+                # K3/Д119: связанная карточка ещё заблокирована — не закрываем молча;
+                # вопрос остаётся владельцу (и карточка ждёт его ответа).
+                log_decision(cfg, room_id, {"rid": rid, "qid": qid, "verdict": "kept_open",
+                                            "reason": "связанная карточка %s заблокирована"
+                                                      % blocked_id})
+                primaries.append(item)
+                continue
             entry = {"id": qid, "text": text,
                      "closed_by": {"answer_id": str(cand.get("id") or ""),
                                    "at": cand.get("answered_at"),
@@ -1608,6 +1816,13 @@ def attach(detail, room_id="", cfg=None, stored=None, deliver=None) -> dict:
                 best = dict(found, event=event)
         if not best:
             continue
+        blocked_id = _question_blocked_id(item, blocked_ids, req["links"].get(qid))
+        if best["level"] == "confident" and blocked_id:
+            # связанная карточка всё ещё ждёт — не закрываем молча, только подсказка
+            best = dict(best, level="suggest",
+                        reasons=list(best.get("reasons") or [])
+                        + ["связанная карточка %s заблокирована — не закрываем молча"
+                           % blocked_id])
         excerpt = best.get("excerpt") or _clip(best["event"].get("text"), 200)
         if best["level"] == "confident":
             reason_map = {"message": "answer_in_message", "answer": "answer_in_answer"}
@@ -1659,6 +1874,11 @@ def attach(detail, room_id="", cfg=None, stored=None, deliver=None) -> dict:
                     recommendation = option.get("label") or ""
                     break
         suggestion = req["suggest_close"].get(qid)
+        blocked_link = None
+        if blocked_ids:
+            bid = _question_blocked_id(item, blocked_ids, req["links"].get(qid))
+            if bid:
+                blocked_link = {"id": bid, "title": blocked_cards.get(bid) or bid}
         row = {
             "id": qid, "text": _qtext(item), "why": str(item.get("why") or ""),
             "options": options, "recommendation": recommendation or None,
@@ -1670,6 +1890,8 @@ def attach(detail, room_id="", cfg=None, stored=None, deliver=None) -> dict:
             "blocking": bool(item.get("blocking")),
             "card_id": card_id or "",
         }
+        if blocked_link:
+            row["blocked_card"] = blocked_link
         if suggestion:
             row["suggest_close"] = suggestion
         questions_open.append(row)
@@ -1784,4 +2006,5 @@ __all__ = ["GATE_FILE", "LOG_FILE", "DEFAULT_THRESHOLD", "DEFAULT_MIN_TEXT",
            "same_question", "clear_check", "get_settings", "set_settings",
            "assess", "match_answer", "split_chunks", "reassess", "reassess_detail", "reopen",
            "confirm_close", "attach", "notify_returned", "deliver_answer", "on_answer",
-           "state_path", "read_state", "write_state", "log_decision"]
+           "state_path", "read_state", "write_state", "log_decision",
+           "is_yes_no_question", "related_blocked"]

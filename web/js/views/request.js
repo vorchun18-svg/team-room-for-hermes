@@ -966,7 +966,8 @@ export async function mount(el, ctx) {
     // отдельной строкой с «Вернуть»; лимиты и действия владельцу — плашками.
     const w38Top = block('w38-top', sliceSig([
       'questions_open', 'questions_closed_auto', 'questions_summary',
-      'needs_you_items', 'needs_you_count', 'needs_you_blocked', 'blocked_waiting', 'limits', 'title',
+      'needs_you_items', 'needs_you_count', 'needs_you_blocked', 'blocked_waiting', 'limits',
+      'decisions', 'next_steps', 'approvals', 'subtasks', 'accepted', 'archived', 'title',
     ]), () => buildQuestionsBlock(detail, {
       requestId: rid, roomId, api: ctx.api, toast: ctx.toast, refresh, keepValues, room,
     }));

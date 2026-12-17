@@ -346,6 +346,10 @@ export function normalizeQuestion(raw, legacy = false) {
     clear: q.clear !== false,
     clear_issues: Array.isArray(q.clear_issues) ? q.clear_issues.map(String).filter(Boolean) : [],
     blocking: q.blocking !== false,
+    card_id: String(q.card_id || '').trim(),
+    blocked_card: q.blocked_card && typeof q.blocked_card === 'object' && q.blocked_card.id
+      ? { id: String(q.blocked_card.id), title: String(q.blocked_card.title || q.blocked_card.id) }
+      : null,
     suggest_close: suggest,
     legacy,
   };
@@ -552,6 +556,196 @@ export function waitingCountAll(detail) {
   return total > 0 ? total : waitingCount(d);
 }
 
+/** Подпись кнопки «да» для заблокированной карточки: «Да, удалять» / «Да». */
+export function blockedYesLabel(item) {
+  const it = item && typeof item === 'object' ? item : {};
+  const given = String(it.yes_label || '').trim();
+  if (given) return given;
+  const text = (String(it.title || '') + ' ' + String(it.instruction || '') + ' '
+    + String(it.reason || '')).toLowerCase();
+  const deleteLike = /удал/.test(text)
+    || (/worktree/.test(text) && /(уборк|влит|списк|копи)/.test(text));
+  return deleteLike ? 'Да, удалять' : 'Да';
+}
+
+function decisionNeedsYou(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  if (raw.dismissed || raw.needs_you === false) return false;
+  const status = String(raw.status || '').toLowerCase();
+  if (['accepted', 'rejected', 'dismissed', 'superseded'].includes(status)) return false;
+  if (raw.needs_you === true || raw.needs_answer === true) return true;
+  if (raw.open === false) return false;
+  if (status === 'proposed' || status === 'discuss') return true;
+  return raw.open === true && !status;
+}
+
+function approvalNeedsYou(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  if (raw.needs_you === true) return true;
+  if (raw.needs_you === false) return false;
+  const state = String(raw.state || '').toLowerCase();
+  if (state && state !== 'pending') return false;
+  if (raw.actionable === false) return false;
+  const actions = Array.isArray(raw.actions) ? raw.actions : [];
+  return actions.length > 0 || (!state && !raw.actionable);
+}
+
+function stepNeedsYou(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  const state = String(raw.state || 'open').toLowerCase();
+  if (['done', 'dismissed', 'cancelled'].includes(state)) return false;
+  if (raw.needs_you === true) return true;
+  if (raw.needs_you === false) return false;
+  return state === 'open' || state === 'asked' || !state;
+}
+
+/**
+ * Всё, что входит в `needs_you_count` (K3/K5): вопросы, решения proposed,
+ * разрешения, шаги needs_you, заблокированные карточки, лимиты, действия.
+ * Один список для блока «Ждёт вас: N» в основном поле задачи — ни один пункт
+ * не живёт только в правой колонке.
+ *
+ * @returns {{total:number, items:Array, count:number}}
+ */
+export function waitingModel(detail) {
+  const d = detail && typeof detail === 'object' ? detail : {};
+  const items = [];
+  const seen = new Set();
+  const add = (item) => {
+    if (!item || !item.kind) return;
+    const key = item.kind + '|' + String(item.id || item.card_id || item.title || '');
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push(item);
+  };
+
+  // 1) Вопросы (блокирующие первыми — сортировка questionsModel).
+  const qm = questionsModel(d);
+  for (const q of qm.open) {
+    if (!q || !q.id || !q.text) continue;
+    add({ kind: 'question', id: q.id, title: q.text, instruction: q.why,
+      card_id: q.card_id || '', question: q });
+  }
+
+  // 2) Решения в статусе proposed/discuss.
+  for (const raw of (Array.isArray(d.decisions) ? d.decisions : [])) {
+    if (!decisionNeedsYou(raw)) continue;
+    add({
+      kind: 'decision', id: String(raw.id || ''),
+      title: String(raw.text || raw.title || 'Решение руководителя').trim(),
+      instruction: String(raw.why || raw.status_hint
+        || 'Руководитель предлагает решение — примите, отклоните или обсудите.').trim(),
+      why: String(raw.why || '').trim(),
+      actions: Array.isArray(raw.actions) ? raw.actions : [],
+      raw,
+    });
+  }
+
+  // 3) Разрешения агентам (pending с действием).
+  for (const raw of (Array.isArray(d.approvals) ? d.approvals : [])) {
+    if (!approvalNeedsYou(raw)) continue;
+    add({
+      kind: 'approval', id: String(raw.id || ''),
+      title: String(raw.description || raw.title || raw.kind || 'Разрешение участнику').trim(),
+      instruction: String(raw.command || raw.note || '').trim(),
+      profile: String(raw.profile || raw.member_title || '').trim(),
+      actions: Array.isArray(raw.actions) ? raw.actions : [],
+      raw,
+    });
+  }
+
+  // 4) Шаги плана с needs_you.
+  for (const raw of (Array.isArray(d.next_steps) ? d.next_steps : [])) {
+    if (!stepNeedsYou(raw)) continue;
+    add({
+      kind: 'step', id: String(raw.id || ''),
+      title: String(raw.text || raw.title || 'Шаг плана').trim(),
+      instruction: String(raw.why
+        || 'Шаг плана ждёт вашего решения: согласитесь, прокомментируйте или уберите его.').trim(),
+      state: String(raw.state || 'open'),
+      due: raw.due || null,
+      owner: String(raw.owner || '').trim(),
+      linked_question: raw.question && typeof raw.question === 'object' ? raw.question : null,
+      raw,
+    });
+  }
+
+  // 5) Лимиты провайдера (в т.ч. из needs_you_items / limits).
+  const explicit = [];
+  if (Array.isArray(d.needs_you_items)) explicit.push(...d.needs_you_items);
+  else if (d.needs_you && typeof d.needs_you === 'object' && Array.isArray(d.needs_you.items)) {
+    explicit.push(...d.needs_you.items);
+  } else if (Array.isArray(d.needs_you_list)) explicit.push(...d.needs_you_list);
+  if (Array.isArray(d.blocked_waiting)) explicit.push(...d.blocked_waiting);
+  if (Array.isArray(d.limits)) explicit.push(...d.limits);
+  const limitSources = [];
+  for (const raw of explicit) {
+    if (!raw || typeof raw !== 'object') continue;
+    if (limitLooksLike(raw) && String(raw.kind || '').toLowerCase() !== 'blocked') limitSources.push(raw);
+  }
+  const limitCardIds = new Set(limitSources.map((x) => String(x.card_id || x.task_id || x.id || '')));
+  const seenLimits = new Set();
+  for (const raw of limitSources) {
+    const ni = normalizeNeedItem(raw, 'limit');
+    if (!ni || ni.kind !== 'limit') continue;
+    const key = ni.card_id || ni.id;
+    if (!key || seenLimits.has(key)) continue;
+    seenLimits.add(key);
+    add({ ...ni, kind: 'limit', raw });
+  }
+
+  // 6) Заблокированные карточки: серверный blocked_waiting, затем подзадачи/дерево.
+  const addBlocked = (raw) => {
+    const cardId = String(raw.card_id || raw.id || raw.task_id || '').trim();
+    if (!cardId || limitCardIds.has(cardId) || seenLimits.has(cardId)) return;
+    const title = String(raw.title || raw.text || 'Заблокированная задача').trim();
+    const reason = String(raw.instruction || raw.reason || raw.hint || '').trim();
+    const item = {
+      kind: 'blocked', id: cardId, card_id: cardId, title,
+      instruction: reason || 'Карточка остановлена и ждёт вашего ответа.',
+      assignee: String(raw.assignee || raw.profile || '').trim(),
+      block_kind: String(raw.block_kind || (raw.blocked && raw.blocked.kind) || 'needs_input'),
+      yes_label: blockedYesLabel({ title, instruction: reason, yes_label: raw.yes_label }),
+      no_label: String(raw.no_label || 'Нет'),
+      custom_answer: raw.custom_answer !== false,
+      raw,
+    };
+    add(item);
+  };
+  for (const raw of (Array.isArray(d.blocked_waiting) ? d.blocked_waiting : [])) {
+    if (raw && typeof raw === 'object') addBlocked(raw);
+  }
+  for (const sub of (Array.isArray(d.subtasks) ? d.subtasks : [])) {
+    if (!sub || typeof sub !== 'object' || !sub.blocked || typeof sub.blocked !== 'object') continue;
+    addBlocked({ id: sub.id, card_id: sub.id, title: sub.title, assignee: sub.assignee,
+      instruction: sub.blocked.reason, block_kind: sub.blocked.kind });
+  }
+  for (const node of (Array.isArray(d.tree) ? d.tree : [])) {
+    if (!node || typeof node !== 'object' || String(node.status || '') !== 'blocked') continue;
+    if (node.hold && typeof node.hold === 'object') continue;
+    if (node.needs_you === false) continue;
+    addBlocked({ id: node.id, card_id: node.id, title: node.title, assignee: node.assignee,
+      instruction: node.last_failure_error || node.block_reason || node.blocked_reason
+        || node.reason || node.hint || node.summary_md || node.error,
+      block_kind: node.block_kind });
+  }
+
+  // 7) Действия владельцу вне системы (UAC и т. п.) — «Сделано».
+  for (const raw of explicit) {
+    if (!raw || typeof raw !== 'object') continue;
+    if (String(raw.kind || '').toLowerCase() === 'limit' || limitLooksLike(raw)) continue;
+    if (raw.blocked_card === true) continue;      // уже показано как блокировка
+    const ni = normalizeNeedItem(raw, 'action');
+    if (!ni || ni.kind !== 'action') continue;
+    if (ni.card_id && seenLimits.has(ni.card_id)) continue;
+    if (ni.card_id && items.some((x) => x.kind === 'blocked' && x.card_id === ni.card_id)) continue;
+    add({ ...ni, kind: 'action', raw });
+  }
+
+  const total = waitingCountAll(d);
+  return { total, items, count: items.length };
+}
+
 /* ───────────────────────────────────────────── исполнение (K7) */
 
 export function executionModel(payload, detail = null) {
@@ -704,7 +898,7 @@ export function newQuestionIds(prevIds, questions) {
 
 export default {
   intOf, pluralRu, columnOf, stageText, stageReasonOf, waitingCount, waitingText,
-  waitingCountAll, subtaskStageLabel, normalizeSubtask, subtaskSummary, projectPercent,
+  waitingCountAll, waitingModel, blockedYesLabel, subtaskStageLabel, normalizeSubtask, subtaskSummary, projectPercent,
   leadSummary, isProjectRoot, subtaskBadge, filterTasksByKids, normalizeQuestion,
   questionsModel, closedAutoLine, limitExplain, needsItemsOf, executionModel,
   execStatusLabel, execStatusTone,

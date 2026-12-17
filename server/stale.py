@@ -25,6 +25,7 @@
 """
 from __future__ import annotations
 
+import re
 import time
 
 #: Состояния вопроса, решения и шага (контракт §1).
@@ -579,6 +580,33 @@ def mark_blocked_actions(nodes) -> int:
     return marked
 
 
+def _text_block_reason(*texts) -> str:
+    """Короткая причина из текста карточки: предложение про «жду/нужно/подтверди»."""
+    raw = " ".join(str(t or "").strip() for t in texts if str(t or "").strip())
+    if not raw:
+        return ""
+    lines = [ln.strip("# ").strip() for ln in raw.splitlines() if ln.strip()]
+    joined = " ".join(lines)
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", joined) if s.strip()]
+    keyed = [s for s in sentences if re.search(
+        r"(жду|ждёт|ждет|ждём|ждем|нужн|подтверд|«\s*да\s*»|\"да\")", s, re.I)]
+    chosen = " ".join(keyed[:2]) if keyed else (sentences[0] if sentences else joined)
+    chosen = " ".join(chosen.split())
+    if len(chosen) > 260:
+        chosen = chosen[:259].rstrip() + "…"
+    return chosen
+
+
+def _blocked_card_fields(title: str, instruction: str) -> dict:
+    """Поля ответа заблокированной карточки: «Да/Нет/Свой ответ»."""
+    text = (str(title or "") + " " + str(instruction or "")).lower()
+    delete_like = ("удал" in text or ("worktree" in text and any(
+        word in text for word in ("уборк", "влит", "списк", "копи"))))
+    yes = "Да, удалять" if delete_like else "Да"
+    return {"blocked_card": True, "yes_label": yes, "no_label": "Нет",
+            "custom_answer": True}
+
+
 def blocked_waiting(detail) -> list:
     """Заблокированные карточки, которые правда ждут человека (без пауз сторожа).
 
@@ -603,17 +631,24 @@ def blocked_waiting(detail) -> list:
         if cid:
             seen.add(cid)
         reason = str(node.get("last_failure_error") or "").strip()
+        if not reason:
+            reason = str(node.get("blocked_reason") or node.get("block_reason") or "").strip()
+        if not reason:
+            reason = _text_block_reason(node.get("summary_md") or "")
         block_kind = str(node.get("block_kind") or "needs_input")
         instruction = reason or ("Ответьте, что делать дальше — карточка продолжится." if
                                  ("input" in block_kind.lower() or "human" in block_kind.lower())
                                  else "Карточка остановлена — скажите, продолжать ли и что сделать.")
-        out.append({"id": cid, "title": str(node.get("title") or ""),
-                    "assignee": str(node.get("assignee") or ""),
-                    "actions": [str((a or {}).get("id") or "") for a in (node.get("actions") or [])
-                                if isinstance(a, dict)],
-                    "kind": "action", "card_id": cid,
-                    "instruction": instruction, "who": "owner", "done_button": True,
-                    "block_kind": block_kind})
+        title = str(node.get("title") or "")
+        item = {"id": cid, "title": title,
+                "assignee": str(node.get("assignee") or ""),
+                "actions": [str((a or {}).get("id") or "") for a in (node.get("actions") or [])
+                            if isinstance(a, dict)],
+                "kind": "action", "card_id": cid,
+                "instruction": instruction, "who": "owner", "done_button": True,
+                "block_kind": block_kind}
+        item.update(_blocked_card_fields(title, instruction))
+        out.append(item)
     # W38 крит-фикс: подзадачи проекта K2 (в т.ч. сироты) не входят в detail.tree,
     # но их блокировка тоже ждёт человека (иначе UAC/«да» на карточке проекта не видны).
     for item in (detail or {}).get("subtasks") or []:
@@ -631,12 +666,14 @@ def blocked_waiting(detail) -> list:
         instruction = reason or ("Ответьте, что делать дальше — карточка продолжится." if
                                  ("input" in block_kind.lower() or "human" in block_kind.lower())
                                  else "Карточка остановлена — скажите, продолжать ли и что сделать.")
-        out.append({"id": cid, "title": str(item.get("title") or ""),
-                    "assignee": str(item.get("assignee") or ""),
-                    "actions": ["resume"],
-                    "kind": "action", "card_id": cid,
-                    "instruction": instruction, "who": "owner", "done_button": True,
-                    "block_kind": block_kind})
+        title = str(item.get("title") or "")
+        row = {"id": cid, "title": title,
+               "assignee": str(item.get("assignee") or ""),
+               "actions": ["resume"], "kind": "action", "card_id": cid,
+               "instruction": instruction, "who": "owner", "done_button": True,
+               "block_kind": block_kind}
+        row.update(_blocked_card_fields(title, instruction))
+        out.append(row)
     return out
 
 

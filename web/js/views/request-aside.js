@@ -434,9 +434,10 @@ export function createAside(R) {
     // W28-D7: замок снимается в `finally` (и по таймауту), а не только в ошибке.
     await locked(btn, async () => {
       try {
-        await ctx.api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
+        const res = await ctx.api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
           { action: 'question_dismiss', question_id: String(q.id) });
         ctx.toast('Убрали из «Нужен ваш ответ» — это не вопрос', 'ok');
+        if (res && res.warning) ctx.toast(String(res.warning), 'warn');
         await refresh({ force: true });
       } catch (err) {
         ctx.toast((err && err.message) || 'Не удалось убрать вопрос', 'danger');
@@ -461,15 +462,17 @@ export function createAside(R) {
     // успехе без перерисовки (раньше кнопка оставалась disabled до перезагрузки).
     await locked(btn, async () => {
       try {
+        let res = null;
         if (storeRef && typeof storeRef.targetAction === 'function') {
-          await storeRef.targetAction('questions', String(q.id), action);
+          res = await storeRef.targetAction('questions', String(q.id), action);
         } else {
-          await ctx.api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
+          res = await ctx.api.post(`/api/requests/${encodeURIComponent(rid)}/actions`,
             action === 'restore' ? restoreBody('question', q.id) : dismissBody('question', q.id));
         }
         ctx.toast(action === 'restore'
           ? 'Вопрос вернулся в «Нужен ваш ответ»'
           : 'Вопрос убран из «Нужен ваш ответ» — вернуть можно в «Закрытые»', 'ok');
+        if (res && res.warning) ctx.toast(String(res.warning), 'warn');
         await refresh({ force: true, quiet: true });
       } catch (err) {
         // 409 already_decided — тихо: экран просто устарел, стор уже перечитал данные.

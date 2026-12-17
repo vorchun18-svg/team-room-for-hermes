@@ -415,6 +415,28 @@ function stateCache(requestId) {
 }
 
 /**
+ * Открыть живой блок по запросу и ключу (клик по бейджу «Ждёт вас»).
+ * Возвращает узел блока или null, если блок не смонтирован.
+ *
+ * @param {string} requestId id задачи
+ * @param {string} key ключ секции (`w38-top` — блок «Ждёт вас»)
+ * @returns {HTMLElement|null}
+ */
+export function openSection(requestId, key) {
+  const liveKey = String(requestId || '') + '|' + String(key || '');
+  const ctl = LIVE.get(liveKey);
+  if (!ctl) return null;
+  try {
+    if (ctl.element && ctl.element.isConnected === false) { LIVE.delete(liveKey); return null; }
+    ctl.setOpen(true);
+    return ctl.element;
+  } catch (err) {
+    console.warn('[section] openSection:', err);
+    return null;
+  }
+}
+
+/**
  * Развернуть все блоки страницы — печать и «Печать / PDF» показывают целую
  * страницу, а не то, что человек свернул. Выборы при этом НЕ перезаписываются:
  * после печати блоки возвращаются в прежнее состояние.
@@ -494,5 +516,5 @@ function hookPrint() {
 export default {
   createSection, sectionDefaults, pendingApprovals, treeSummaryChips, artifactsSummaryChips,
   treeProblems, artifactsSummary, expandAllSections, collapseAllSections, setAllSections,
-  liveSections, COLLAPSE_CSS,
+  openSection, liveSections, COLLAPSE_CSS,
 };

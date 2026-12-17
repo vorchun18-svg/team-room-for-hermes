@@ -1302,6 +1302,21 @@ def _fact_short(fact: dict) -> tuple:
     return text, file_path, commit
 
 
+def _summary_block_reason(summary: str, fallback: str = "") -> str:
+    """Причина блокировки из итога карточки (последний запуск): «жду/нужно/да»."""
+    raw = str(summary or "").strip()
+    if not raw:
+        return str(fallback or "").strip()
+    lines = [ln.strip("# ").strip() for ln in raw.splitlines() if ln.strip()]
+    joined = " ".join(lines)
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", joined) if s.strip()]
+    keyed = [s for s in sentences if re.search(
+        r"(жду|ждёт|ждет|ждём|ждем|нужн|подтверд|«\s*да\s*»|\"да\")", s, re.I)]
+    chosen = " ".join(keyed[:2]) if keyed else (sentences[0] if sentences else joined)
+    chosen = _one_line(chosen, 240)
+    return chosen or str(fallback or "").strip()
+
+
 def _subtask_entry(g: dict, tid: str, facts: dict, *, for_exec: bool = False) -> dict:
     task = (g.get("nodes") or {}).get(tid) or {}
     fact = (facts or {}).get(tid) or {}
@@ -1311,11 +1326,13 @@ def _subtask_entry(g: dict, tid: str, facts: dict, *, for_exec: bool = False) ->
     if status == "blocked":
         kind = str(fact.get("block_kind") or task.get("block_kind") or "needs_input")
         low = kind.lower()
-        reason = str(fact.get("last_failure_error") or "")
+        reason = str(fact.get("last_failure_error") or "").strip()
+        if not reason:
+            reason = _summary_block_reason(fact.get("summary"), str(fact.get("last_run_error") or ""))
         if not reason:
             reason = "ждёт вашего ответа" if ("input" in low or "human" in low or not low) else "остановлена"
         who = "owner" if ("input" in low or "human" in low or not low) else "agent"
-        blocked = {"kind": kind or "needs_input", "reason": reason[:200], "who_unblocks": who}
+        blocked = {"kind": kind or "needs_input", "reason": reason[:300], "who_unblocks": who}
     updated = max([int(fact.get(k) or 0) for k in ("completed_at", "started_at", "created_at")]
                   + [int(task.get(k) or 0) for k in ("completed_at", "started_at", "created_at")])
     deps = []
