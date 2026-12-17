@@ -27,6 +27,8 @@ import { setBookmark } from '../recents.js';
 import { buildStatusBlock } from './request-status.js';
 // Волна 34 (Д77): индикатор обработки — «принято → руководитель работает → готово (vN)».
 import { activityBadge } from './activity-badge.js';
+// Волна 38 (Д100, Д106, Д110, Д117): проект целиком, «Ждёт вас», «разбил на N».
+import { isProjectRoot, waitingCountAll, waitingText, leadSummary } from './w38-model.js';
 
 export function createHeader(R) {
   const { rid, ctx, state, render, runAction, cloneRequest, decompose } = R;
@@ -367,6 +369,14 @@ export function createHeader(R) {
       items.push(statusChip(d.archived ? 'archived' : d.status));
     }
     if (d.archived) items.push(metaItem('archive', 'в архиве'));
+    // Волна 38 (Д110): бейдж «Ждёт вас: N» в шапке задачи.
+    const waitN = waitingCountAll(d);
+    if (waitN > 0) {
+      items.push(h('span', {
+        class: 'chip chip--warn w38-wait-badge req__wait-badge tnum', 'data-wait-badge': String(waitN),
+        title: 'Сколько пунктов ждёт вашего участия: вопросы, действия, лимиты',
+      }, waitingText(waitN)));
+    }
     items.push(metaItem('clock', 'Создан ' + fmtDateTime(d.created_at)));
 
     const p = d.progress || {};
@@ -422,8 +432,17 @@ export function createHeader(R) {
             render();
           },
         }),
-        h('div', { class: 'req__headactions' }, splitButton(), archiveButton(), actionsMenu())),
+        h('div', { class: 'req__headactions' },
+          isProjectRoot(d) ? h('a', {
+            class: 'btn btn--secondary btn--sm w38-proj-link',
+            href: `#/room/${encodeURIComponent(R.roomId)}/project/${encodeURIComponent(rid)}`,
+            title: 'Открыть экран «Проект целиком»: дерево подзадач, статусы, результаты',
+          }, icon('type-hierarchy', { size: 13 }), 'Проект целиком') : null,
+          splitButton(), archiveButton(), actionsMenu())),
       statusRow(),
+      leadSummary(d).text
+        ? h('div', { class: 'w38-proj__lead req__lead', 'data-lead-text': '1' }, leadSummary(d).text)
+        : null,
       // Волна 34 (Д77, K3): что сейчас происходит. Нет состояния — нет плашки.
       activityBadge(d.activity, { version: activityVersion(d) }),
       meta);

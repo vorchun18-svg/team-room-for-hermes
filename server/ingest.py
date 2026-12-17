@@ -326,10 +326,17 @@ def ingest_request(cfg, room, detail: dict) -> dict:
 
     rec = registry.get(cfg, room_id, root_id)
     if rec is None:  # карточка могла прийти извне (adopt) — заводим запись, чтобы работал учёт ingest
+        # W38 фикс: подзадача проекта (K2) не корень комнаты — не заводим ей
+        # запись корня в реестре (иначе она попадает в roots/orphans и ломает граф).
+        if str(detail.get("kind") or "").lower() == "subtask" or detail.get("parent"):
+            return {"room": room_id, "root_id": root_id, "run_id": None, "changed": False,
+                    "added": _empty_added(), "added_counts": {}, "skipped": "subtask",
+                    "phases": phases_res}
         registry.add_request(cfg, room_id, {
             "root_id": root_id, "slug": str(detail.get("slug") or ""), "title": title,
             "text": str(detail.get("text") or ""), "created_at": _as_int(detail.get("created_at")) or at,
             "critic": bool(detail.get("critic")), "mode": str(detail.get("mode") or "auto"),
+            "kind": "root",
         })
         rec = {}
     is_first = not (rec or {}).get("ingested")

@@ -1783,6 +1783,17 @@ def tick(cfg, room, rec, detail, thread=None, now=None, since=None, log=None) ->
         return {"action": "none", "reason": "archived"}
     if _accepted(cfg, room, rec, detail):
         return {"action": "none", "reason": "accepted"}
+    # W38 K6 (Д105/Д118): «замри» и политика автозапусков — ни одной автокарточки
+    # в «На проверке»/«Готово»/«Архиве», не чаще лимита, только при новом материале.
+    root_id = str((rec or {}).get("root_id") or (detail or {}).get("id") or "")
+    try:
+        from . import autorun_policy as policy_mod
+        allowed, why = policy_mod.may_autorun(cfg, room, root_id, "svod_update",
+                                              detail=detail, now=now)
+    except Exception:  # noqa: BLE001 - политика не должна ронять свод
+        policy_mod, allowed, why = None, True, "ok"
+    if not allowed:
+        return {"action": "none", "reason": "policy_" + str(why), "policy": str(why)}
     # W29-I1: песочница с реальной доской — свод не ставит карточек.
     blocked = _board_blocked(cfg, room)
     if blocked:
@@ -1811,6 +1822,11 @@ def tick(cfg, room, rec, detail, thread=None, now=None, since=None, log=None) ->
     card_id = create_update_card(cfg, room, rec, detail, ev, note=note, thread=thread, now=now)
     _remember(cfg, room, rec, ev, decision.get("key") or "", now)
     _note_launch(cfg, room, now)
+    if policy_mod is not None:
+        try:
+            policy_mod.record(cfg, room, root_id, "svod_update", detail=detail, now=now)
+        except Exception:  # noqa: BLE001 - отметка политики вторична
+            pass
     decision.update(action="created", card_id=card_id)
     return decision
 

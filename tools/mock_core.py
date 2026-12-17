@@ -62,6 +62,8 @@ FIXTURE_BY_RID = {
 #: план и прочие связи). W37-P1 (Д94): 30 версий свода для строки версий.
 EXTRA_DETAILS = {
     "t_7a30b1c9": "svod30.json",
+    # Волна 38 (P3): стенд «Проект целиком» и новых блоков задачи.
+    "t_b38a0001": "w38_project.json",
 }
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
         ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
@@ -288,6 +290,10 @@ ROUTE_METHODS = (
     (r"^/api/requests/%s$" % _RID, ("GET", "PATCH")),   # W17-B §4: переименование
     (r"^/api/requests/%s/actions$" % _RID, ("POST",)),
     (r"^/api/requests/%s/messages$" % _RID, ("POST",)),
+    # Волна 38 (P3/K3/K4): прерванная работа и новые действия вопросов.
+    (r"^/api/requests/%s/resume$" % _RID, ("POST",)),
+    (r"^/api/requests/%s/questions/[A-Za-z0-9_.-]{1,64}/(reopen|confirm-close)$" % _RID, ("POST",)),
+    (r"^/api/rooms/%s/interrupted$" % _ROOM, ("GET",)),
     (r"^/api/requests/%s/export$" % _RID, ("POST",)),   # W20-U3: Obsidian / HTML / печать
     (r"^/api/reports/%s/[a-z0-9-]{2,64}$" % _ROOM, ("GET",)),
     (r"^/api/search$", ("GET",)),

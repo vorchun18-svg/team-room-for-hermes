@@ -39,16 +39,24 @@ import {
   moveOutcome, moveWarning, normalizeTasks, pluralRu, refusalText, stageOf, stepsPercent, stepsText, taskHref,
   waitingBadge,
 } from './tasks-model.js';
+// Волна 38 (Д100, Д110, Д115): подзадачи, бейджи и прерванная работа.
+import { subtaskBadge, filterTasksByKids, waitingText } from './w38-model.js';
+import { fetchInterrupted, buildInterruptedBanner } from './w38-interrupted.js';
 
 export const VIEW_CSS = 'css/view-tasks.css';
 export const POLL_MS = 20000;
 export const DRAG_THRESHOLD = 4;
 
 const MODE_KEY = 'teamroom.tasks.mode';
+const KIDS_KEY = 'teamroom.tasks.kids';
 const COMPOSE_KEY = 'teamroom.tasks.composeCollapsed';
 const MODES = [
   { value: 'board', label: 'Доска' },
   { value: 'list', label: 'Список' },
+];
+const KIDS_MODES = [
+  { value: 'all', label: 'С подзадачами' },
+  { value: 'roots', label: 'Только родительские' },
 ];
 
 const enc = (s) => encodeURIComponent(String(s == null ? '' : s));
@@ -139,7 +147,11 @@ function cardNode(task, columnId, opts, nowMs) {
   const title = String(task.title || 'Без названия');
   const colTitle = (BOARD_COLUMNS.find((c) => c.id === columnId) || {}).title || '';
   const badge = waitingBadge(task);
+  const kidBadge = subtaskBadge(task, opts.allTasks || []);
   const actions = cardActions(task, opts);
+  const projectUrl = (task.children_count > 0 && opts.roomId)
+    ? '#/room/' + enc(opts.roomId) + '/project/' + enc(task.id) : '';
+  const stop = (ev) => { if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation(); };
 
   const card = h('div', {
     class: [
@@ -161,12 +173,21 @@ function cardNode(task, columnId, opts, nowMs) {
   h('div', { class: 'tasks-card__top' },
     h('span', { class: 'tasks-card__title' }, title),
     Number(task.children_count) ? h('span', {
-      class: 'chip chip--outline tasks-card__kids', title: 'Подзадач в проекте: ' + task.children_count,
-    }, icon('git-branch', { size: 10 }), String(task.children_count)) : null),
+      class: 'chip chip--outline tasks-card__kids',
+      title: 'Подзадач в проекте: ' + task.children_count
+        + (task.children_done ? ' · собрано ' + task.children_done : ''),
+    }, icon('git-branch', { size: 10 }), task.children_count > 0 && task.children_done
+      ? task.children_done + '/' + task.children_count : String(task.children_count)) : null,
+    kidBadge ? h('span', {
+      class: 'chip chip--info w38-kid', 'data-subtask-badge': String(kidBadge.index),
+      title: 'Это подзадача ' + kidBadge.index + ' из ' + kidBadge.total + ' в проекте',
+    }, kidBadge.text) : null),
   badge ? h('div', {
     class: ['tasks-card__wait', 'tasks-card__wait--' + badge.tone, 'tasks-card__badge'],
     title: badge.blocking ? 'Без вашего ответа работа стоит' : 'У задачи есть открытые вопросы',
-  }, icon('comment-discussion', { size: 11 }), badge.text) : null,
+    'data-wait-badge': String(badge.count),
+  }, icon('comment-discussion', { size: 11 }), badge.label || badge.text,
+  h('span', { class: 'w38-sr', 'data-compat': '1', 'aria-hidden': 'true' }, badge.text)) : null,
   h('div', { class: 'tasks-card__meta small muted' },
     task.assignee ? h('span', { class: 'tasks-card__who' }, icon('person', { size: 11 }), task.assignee) : null,
     steps ? h('span', { class: 'tasks-card__steps' }, steps) : null),
@@ -175,9 +196,17 @@ function cardNode(task, columnId, opts, nowMs) {
     'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': steps,
   }, h('span', { class: 'tasks-card__bar-fill', style: 'width:' + pct + '%' })) : null,
   h('div', { class: ['tasks-card__wait', 'tiny', 'tasks-card__wait--' + stateText.tone] }, stateText.text),
+  task.stage_reason ? h('div', {
+    class: 'w38-reason tasks-card__reason', 'data-stage-reason': '1',
+    title: 'Почему статус «' + colTitle + '»',
+  }, task.stage_reason) : null,
   h('div', { class: 'tasks-card__foot' },
     h('span', { class: 'tasks-card__age tiny muted' }, age ? 'обновлено ' + age : ''),
-    pending ? h('span', { class: 'tasks-card__pending tiny' }, 'принимается…') : null),
+    pending ? h('span', { class: 'tasks-card__pending tiny' }, 'принимается…') : null,
+    projectUrl ? h('a', {
+      class: 'tasks-card__proj-link', href: projectUrl, title: 'Открыть проект целиком: дерево подзадач и результаты',
+      onclick: stop, onkeydown: stop,
+    }, icon('type-hierarchy', { size: 11 }), 'Проект целиком') : null),
   actions.length ? h('div', { class: 'tasks-card__actions' }, ...actions) : null);
 
   // Перетаскивание указателем (мышь, перо, палец).
@@ -321,8 +350,9 @@ function columnNode(col, opts, nowMs) {
 export function renderBoard(tasks, opts) {
   const o = opts || {};
   const nowMs = Number.isFinite(Number(o.nowMs)) ? Number(o.nowMs) : Date.now();
-  const summary = boardSummary(tasks);
-  const columns = boardColumns(tasks);
+  const list = filterTasksByKids(tasks, o.kidsFilter);
+  const summary = boardSummary(list);
+  const columns = boardColumns(list, o);
   if (!summary.total) {
     return emptyState({
       icon: 'project',
@@ -333,37 +363,50 @@ export function renderBoard(tasks, opts) {
       action: { label: 'Написать задачу', variant: 'primary', onclick: () => o.onCreate && o.onCreate() },
     });
   }
+  const boardOpts = Object.assign({}, o, { allTasks: list });
   return h('div', {
     class: 'tasks-board', role: 'group', 'aria-label': 'Задачи комнаты по колонкам',
-  }, ...columns.map((col) => columnNode(col, o, nowMs)));
+  }, ...columns.map((col) => columnNode(col, boardOpts, nowMs)));
 }
 
 /** Строка режима «Список»: та же карточка, но читаемой строкой. */
 function rowNode(task, opts, nowMs) {
   const stateText = stateTextOf(task);
   const badge = waitingBadge(task);
+  const kidBadge = subtaskBadge(task, opts.allTasks || []);
   const steps = stepsText(task);
   const age = ageText(task.updated_at, nowMs);
   const pending = typeof opts.isPending === 'function' ? opts.isPending(task.id) : false;
   const href = taskHref(opts.roomId, task.id);
   const actions = cardActions(task, opts);
+  const projectUrl = (task.children_count > 0 && opts.roomId)
+    ? '#/room/' + enc(opts.roomId) + '/project/' + enc(task.id) : '';
   return h('article', {
     class: ['tasks-row', 'tasks-row--' + (badge ? badge.tone : stateText.tone), pending ? 'tasks-row--pending' : ''],
     role: 'listitem', 'data-task': task.id, 'data-stage': stageOf(task),
+    'data-kind': task.kind || '',
   },
   h('div', { class: 'tasks-row__main' },
     h('div', { class: 'tasks-row__titleline' },
       h('a', { class: 'tasks-row__title', href, title: task.title }, task.title),
       h('span', { class: 'chip chip--outline tasks-row__stage' },
         (BOARD_COLUMNS.find((c) => c.id === stageOf(task)) || {}).title || ''),
-      badge ? h('span', { class: 'chip chip--' + (badge.tone === 'danger' ? 'danger' : 'warn') }, badge.text) : null,
+      kidBadge ? h('span', { class: 'chip chip--info w38-kid', 'data-subtask-badge': String(kidBadge.index) }, kidBadge.text) : null,
+      badge ? h('span', {
+        class: 'chip chip--' + (badge.tone === 'danger' ? 'danger' : 'warn') + ' w38-wait-badge',
+        'data-wait-badge': String(badge.count),
+      }, badge.label || badge.text,
+      h('span', { class: 'w38-sr', 'data-compat': '1', 'aria-hidden': 'true' }, badge.text)) : null,
       pending ? h('span', { class: 'chip chip--warn' }, 'принимается…') : null),
     h('div', { class: 'tasks-row__meta small muted' },
       task.assignee ? h('span', null, icon('person', { size: 11 }), task.assignee) : null,
       steps ? h('span', null, steps) : null,
       h('span', { class: 'tasks-row__wait' }, stateText.text),
-      age ? h('span', null, 'обновлено ' + age) : null)),
+      age ? h('span', null, 'обновлено ' + age) : null),
+    task.stage_reason ? h('div', { class: 'w38-reason', 'data-stage-reason': '1' }, task.stage_reason) : null),
   h('div', { class: 'tasks-row__side' },
+    projectUrl ? h('a', { class: 'btn btn--secondary btn--sm', href: projectUrl, title: 'Открыть проект целиком' },
+      icon('type-hierarchy', { size: 12 }), 'Проект целиком') : null,
     h('a', { class: 'btn btn--ghost btn--sm', href }, 'Открыть'),
     ...actions));
 }
@@ -372,9 +415,11 @@ function rowNode(task, opts, nowMs) {
 export function renderList(tasks, opts) {
   const o = opts || {};
   const nowMs = Number.isFinite(Number(o.nowMs)) ? Number(o.nowMs) : Date.now();
-  const summary = boardSummary(tasks);
+  const list = filterTasksByKids(tasks, o.kidsFilter);
+  const summary = boardSummary(list);
   if (!summary.total) return renderBoard(tasks, o);
-  const groups = listGroups(tasks);
+  const groups = listGroups(list, o);
+  const listOpts = Object.assign({}, o, { allTasks: list });
   return h('div', { class: 'tasks-list', role: 'group', 'aria-label': 'Список задач комнаты' },
     ...groups.map((g) => h('section', { class: 'tasks-list__group', 'data-column': g.id },
       h('div', { class: 'tasks-list__head' },
@@ -382,13 +427,14 @@ export function renderList(tasks, opts) {
         h('span', { class: 'tasks-list__title' }, g.title),
         h('span', { class: 'tasks-bcol__count tnum' }, String(g.count))),
       h('div', { class: 'tasks-list__rows', role: 'list' },
-        ...g.items.map((task) => rowNode(task, o, nowMs))))));
+        ...g.items.map((task) => rowNode(task, listOpts, nowMs))))));
 }
 
 /* ─────────────────────────────────────────────────────────────── экран */
 
 export async function mount(el, ctx) {
   ensureCss(VIEW_CSS);
+  ensureCss('css/w38.css');
   const roomId = String((ctx.route && ctx.route.roomId) || (ctx.room && ctx.room.id) || '');
   const api = ctx.api;
   const toast = typeof ctx.toast === 'function' ? ctx.toast : () => {};
@@ -404,6 +450,8 @@ export async function mount(el, ctx) {
   const state = {
     tasks: snapshot ? snapshot.tasks : [],
     mode: String(lsGet(MODE_KEY, 'board') || 'board') === 'list' ? 'list' : 'board',
+    kidsFilter: String(lsGet(KIDS_KEY, 'all') || 'all') === 'roots' ? 'roots' : 'all',
+    interrupted: null,
     pending: new Set(),
     grabbed: null,
     loaded: Boolean(snapshot),
@@ -430,6 +478,14 @@ export async function mount(el, ctx) {
         onchange: (v) => {
           state.mode = String(v) === 'list' ? 'list' : 'board';
           lsSet(MODE_KEY, state.mode);
+          paint();
+        },
+      }),
+      segmented({
+        options: KIDS_MODES, value: state.kidsFilter,
+        onchange: (v) => {
+          state.kidsFilter = String(v) === 'roots' ? 'roots' : 'all';
+          lsSet(KIDS_KEY, state.kidsFilter);
           paint();
         },
       }),
@@ -692,6 +748,14 @@ export async function mount(el, ctx) {
     const summary = paintNote();
 
     boardHost.replaceChildren();
+    if (state.interrupted && Number(state.interrupted.count) > 0) {
+      const banner = buildInterruptedBanner({
+        payload: state.interrupted,
+        api, toast,
+        refresh: () => load({ quiet: true }),
+      });
+      if (banner) boardHost.appendChild(banner);
+    }
     if (!state.loaded && !state.error) {
       boardHost.appendChild(skeleton(4));
       return;
@@ -702,6 +766,8 @@ export async function mount(el, ctx) {
     }
     const opts = {
       roomId,
+      kidsFilter: state.kidsFilter,
+      allTasks: state.tasks,
       isPending: (id) => state.pending.has(String(id)),
       isGrabbed: (id) => state.grabbed === String(id),
       onOpen: openTask,
@@ -761,6 +827,14 @@ export async function mount(el, ctx) {
       state.loaded = true;
       state.stale = false;
     }
+    // Волна 38 (Д113): прерванная работа комнаты — фоном, доска не ждёт.
+    Promise.resolve(fetchInterrupted(api, roomId)).then((inter) => {
+      if (disposed || my !== seq) return;
+      const had = state.interrupted && Number(state.interrupted.count) > 0;
+      const nowHas = inter && Number(inter.count) > 0;
+      state.interrupted = inter;
+      if (had !== nowHas || nowHas) paint();
+    }).catch(() => {});
     paint();
   }
 

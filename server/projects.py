@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -220,6 +221,10 @@ def link_child(cfg, room_id: str, parent_id: str, child_id: str) -> dict:
     path = projects_path(cfg, room_id)
     with sf.lock_for(path):
         data = load_projects(cfg, room_id)
+        # У подзадачи один родитель: из прежнего списка её убираем.
+        for other, node in data.items():
+            if other != parent_id and child_id in (node.get("children") or []):
+                node["children"] = [c for c in node["children"] if c != child_id]
         node = data.setdefault(parent_id, {"children": [], "parent": None})
         if child_id not in node["children"]:
             node["children"].append(child_id)
@@ -844,8 +849,702 @@ def _tenant(room) -> str:
     return str(room.get("tenant") or ("room:%s" % (room.get("id") or "")))
 
 
+# ============================================================================
+# W38 K2/K7: подзадачи как в CRM, сироты, исполнение, свод из карточек
+# ============================================================================
+
+#: Служебные карточки (K2): на доске и в списке НЕ подзадачи, считаются в журнале.
+SERVICE_KINDS = ("critic", "revision", "final_check", "split", "service", "clarification", "note")
+SERVICE_TITLE_PREFIXES = (
+    "Критика ответа", "Доработка ответа", "Обновление свода", "Итоговая сверка",
+    "Уточнение от", "Проверка ответа", "Повторная проверка", "Проверка ТЗ",
+    "Анализ задачи", "Сводный итог",
+)
+SERVICE_KEY_PREFIXES = ("svod-", "critic-", "revision-", "split-", "note-", "final_check-")
+
+_SUB_STAGE = {
+    "triage": "new", "queued": "new", "todo": "new", "scheduled": "new", "ready": "new",
+    "running": "working", "waiting_quota": "working", "blocked": "working", "failed": "working",
+    "needs_you": "working", "review": "review", "reviewing": "review", "synthesizing": "review",
+    "done": "done", "archived": "archived",
+}
+_STOP_WORDS = {
+    "этого", "этой", "этом", "чтобы", "когда", "потом", "также", "более", "нужно",
+    "может", "будут", "будет", "если", "или", "для", "как", "что", "это", "все",
+    "проект", "задач", "задачи", "работы", "работа", "пункт", "файл", "карточк",
+}
+
+
+def _rec_kind(rec: dict) -> str:
+    kind = str((rec or {}).get("kind") or "").strip().lower()
+    if kind == "subtask":
+        return "subtask"
+    if kind in SERVICE_KINDS:
+        return "service"
+    return "root"
+
+
+def _service_task_ids(records, tasks) -> set:
+    """id служебных карточек комнаты: extra_cards реестра + вид/название/ключ."""
+    out: set = set()
+    for rec in records or []:
+        if not isinstance(rec, dict):
+            continue
+        if _rec_kind(rec) == "service":
+            out.add(str(rec.get("root_id") or ""))
+        for card in rec.get("extra_cards") or []:
+            if isinstance(card, dict) and card.get("id"):
+                kind = str(card.get("kind") or "").lower()
+                if kind in SERVICE_KINDS or kind in ("critic", "revision", "final_check", "split"):
+                    out.add(str(card.get("id")))
+        for card in rec.get("critic_rounds") or []:
+            if isinstance(card, dict) and card.get("card_id"):
+                out.add(str(card.get("card_id")))
+    for tid, task in (tasks or {}).items():
+        title = str((task or {}).get("title") or "").strip()
+        key = str((task or {}).get("idempotency_key") or "")
+        if any(title.startswith(prefix) for prefix in SERVICE_TITLE_PREFIXES):
+            out.add(str(tid))
+        elif any(key.startswith(prefix) for prefix in SERVICE_KEY_PREFIXES):
+            out.add(str(tid))
+    out.discard("")
+    return out
+
+
+def _tokens(text, limit: int = 16) -> set:
+    """Значимые термы для сопоставления метки проекта (грубая основа, без LLM)."""
+    words = re.findall(r"[A-Za-zА-Яа-яЁё0-9]{4,}", str(text or "").lower())
+    out = []
+    for word in words:
+        stem = word[:5]
+        if stem in _STOP_WORDS or len(stem) < 4:
+            continue
+        if stem not in out:
+            out.append(stem)
+        if len(out) >= limit:
+            break
+    return set(out)
+
+
+def _room_records(cfg, room_id: str) -> list:
+    try:
+        return list(_registry().list_requests(cfg, room_id, limit=500) or [])
+    except Exception:  # noqa: BLE001 - реестр вторичен для связей доски
+        return []
+
+
+def _tenant(room) -> str:
+    return str(room.get("tenant") or ("room:%s" % (room.get("id") or ""))) if isinstance(room, dict) else ""
+
+
+def _root_records(room_id: str, records, projects: dict, links: list) -> list:
+    """Записи-корни комнаты (не подзадачи и не служебные)."""
+    parents = {str(c) for node in (projects or {}).values() for c in (node.get("children") or [])}
+    parents |= {str(e.get("child") or "") for e in (links or []) if e.get("child")}
+    out = []
+    for rec in records or []:
+        if not isinstance(rec, dict):
+            continue
+        rid = str(rec.get("root_id") or "")
+        if not rid or _rec_kind(rec) != "root":
+            continue
+        if rid in parents and (projects.get(rid) or {}).get("parent"):
+            continue
+        # Критик-фикс: запись без вида, но с явной связью ребёнком в проекте —
+        # подзадача (раньше ingest при открытии подзадачи заводил её как корень).
+        if (projects.get(rid) or {}).get("parent"):
+            continue
+        out.append(rec)
+    return out
+
+
+_GRAPH_CACHE: dict = {}
+_GRAPH_CACHE_MAX = 128
+
+
+def _graph_mark(cfg, room_id: str, board: str) -> tuple:
+    """Дешёвый отпечаток входов графа: доска + файлы состояния комнаты (stat)."""
+    out: list = [room_id, board]
+    try:
+        db = Path(cfg.kanban_db(board))
+    except Exception:  # noqa: BLE001 - конфиг без доски
+        db = None
+    paths = []
+    if db is not None:
+        paths += [db, Path(str(db) + "-wal")]
+    base = Path(getattr(cfg, "state_dir", "") or "") / str(room_id or "_")
+    paths += [base / PROJECTS_FILE, base / "requests.json",
+              Path(getattr(cfg, "data_dir", "") or ".") / "rooms.json"]
+    for path in paths:
+        try:
+            info = path.stat()
+            out.append((str(path), int(info.st_mtime_ns), int(info.st_size)))
+        except OSError:
+            out.append((str(path), 0, 0))
+    return tuple(out)
+
+
+_GRAPH_INPUTS_CACHE: dict = {}
+
+
+def _graph_inputs(cfg, room, mark=None) -> dict:
+    """Одни и те же входы графа для всех корней комнаты (один проход по task_links)."""
+    room = room if isinstance(room, dict) else {"id": str(room or "")}
+    room_id = _room_id(room)
+    board = _board(room)
+    tenant = _tenant(room)
+    mark = mark if mark is not None else _graph_mark(cfg, room_id, board)
+    key = (room_id, board, tenant)
+    hit = _GRAPH_INPUTS_CACHE.get(key)
+    if isinstance(hit, tuple) and len(hit) == 2 and hit[0] == mark:
+        return hit[1]
+    records = _room_records(cfg, room_id)
+    tasks: dict = {}
+    try:
+        for task in _reader().tasks_of_tenant(cfg, board, tenant, limit=1000) or []:
+            if isinstance(task, dict) and task.get("id"):
+                tasks[str(task["id"])] = task
+    except Exception:  # noqa: BLE001 - доска без карточек => связей реестра достаточно
+        tasks = {}
+    try:
+        links = _reader().board_links(cfg, board, ids=list(tasks) or None) or []
+    except Exception:  # noqa: BLE001
+        links = []
+    projects = load_projects(cfg, room_id)
+    rec_by_id = {str(r.get("root_id") or ""): r for r in records if isinstance(r, dict)}
+    service = _service_task_ids(records, tasks)
+    nodes: dict = {}
+    for tid, task in tasks.items():
+        nodes[tid] = dict(task)
+    for rid, rec in rec_by_id.items():
+        if rid and rid not in nodes:
+            nodes[rid] = {"id": rid, "title": rec.get("title") or "", "body": rec.get("text") or "",
+                          "assignee": (room.get("orchestrator") if _rec_kind(rec) == "root" else ""),
+                          "status": "", "created_by": "", "created_at": int(rec.get("created_at") or 0),
+                          "completed_at": None, "tenant": tenant, "workspace_path": "",
+                          "idempotency_key": "", "block_kind": "", "last_failure_error": ""}
+    for rid, rec in rec_by_id.items():
+        if _rec_kind(rec) == "service":
+            service.add(rid)
+    base = {"records": records, "tasks": tasks, "links": links, "projects": projects,
+            "rec_by_id": rec_by_id, "service": service, "nodes": nodes}
+    _GRAPH_INPUTS_CACHE[key] = (mark, base)
+    while len(_GRAPH_INPUTS_CACHE) > 32:
+        try:
+            _GRAPH_INPUTS_CACHE.pop(next(iter(_GRAPH_INPUTS_CACHE)))
+        except (StopIteration, KeyError):
+            break
+    return base
+
+
+def _graph(cfg, room, root_id: str, base: dict | None = None, mark: tuple | None = None) -> dict:
+    """Граф подзадач проекта (K2): projects.json + task_links + сироты (вычислением).
+
+    Ничего не пишет. Возвращает ``{root_id, nodes, tasks, records, service, parents,
+    children, orphans, single_root}``; ``children`` — только рабочие подзадачи.
+    Результат кэшируется по дешёвому отпечатку доски/файлов состояния комнаты:
+    на доске из 20 корней входы (tasks/task_links) читаются один раз, а не N раз.
+    """
+    room = room if isinstance(room, dict) else {"id": str(room or "")}
+    room_id = _room_id(room)
+    board = _board(room)
+    root_id = str(root_id or "")
+    mark = mark if mark is not None else _graph_mark(cfg, room_id, board)
+    cache_key = (room_id, board, _tenant(room), root_id)
+    hit = _GRAPH_CACHE.get(cache_key)
+    if isinstance(hit, tuple) and len(hit) == 2 and hit[0] == mark:
+        return copy.deepcopy(hit[1])
+    if not isinstance(base, dict):
+        base = _graph_inputs(cfg, room, mark=mark)
+    records = base.get("records") or []
+    tasks = base.get("tasks") or {}
+    links = base.get("links") or []
+    projects = base.get("projects") or {}
+    rec_by_id = base.get("rec_by_id") or {}
+    service = set(base.get("service") or ())
+    nodes = {tid: dict(task) for tid, task in (base.get("nodes") or {}).items()}
+    for rid, rec in rec_by_id.items():
+        if rid in service:
+            continue
+        if _rec_kind(rec) == "service":
+            service.add(rid)
+        elif _rec_kind(rec) == "subtask":
+            # Подзадача из реестра — не корень; остаётся в графе как рабочий узел.
+            pass
+    # Родители: projects.json — главный, затем task_links (только рабочие).
+    parents: dict = {}
+    for parent, node in projects.items():
+        parent = str(parent)
+        for child in node.get("children") or []:
+            child = str(child)
+            if child and child not in service:
+                parents[child] = parent
+    link_edges: list = []
+    for edge in links:
+        parent, child = str(edge.get("parent") or ""), str(edge.get("child") or "")
+        if not parent or not child or child in service or parent in service:
+            continue
+        link_edges.append((parent, child))
+    # W38 крит-фикс: старые доски хранят task_links в обратном порядке (child→root,
+    # как в демо-фикстурах cafe/fn): тогда корень выглядел подзадачей, а его дети
+    # терялись. Ориентируем связи от известных корней (реестр + projects.json) по
+    # неориентированному дереву; компоненты без корня оставляем как записаны.
+    adj: dict = {}
+    for parent, child in link_edges:
+        adj.setdefault(parent, set()).add(child)
+        adj.setdefault(child, set()).add(parent)
+    for parent, node in projects.items():
+        parent = str(parent)
+        for child in node.get("children") or []:
+            child = str(child)
+            if child and child not in service and parent not in service:
+                adj.setdefault(parent, set()).add(child)
+                adj.setdefault(child, set()).add(parent)
+    seeds: list = []
+    for rid, rec in rec_by_id.items():
+        if rid and _rec_kind(rec) == "root" and rid in adj and rid not in seeds:
+            seeds.append(rid)
+    for parent, node in projects.items():
+        parent = str(parent)
+        if parent in adj and not node.get("parent") and parent not in seeds:
+            seeds.append(parent)
+    oriented: dict = {}
+    seen = set(seeds)
+    queue = list(seeds)
+    head = 0
+    while head < len(queue):
+        cur = queue[head]
+        head += 1
+        for nei in sorted(adj.get(cur) or ()):
+            if nei in seen:
+                continue
+            seen.add(nei)
+            oriented[nei] = cur
+            queue.append(nei)
+    for parent, child in link_edges:
+        if child in seeds:
+            continue                 # корень не может быть ребёнком
+        if child in oriented:
+            parent = oriented[child]
+        if parent not in nodes and parent not in projects:
+            continue
+        if child not in parents:
+            parents[child] = parent
+    root_records = _root_records(room_id, records, projects, links)
+    single_root = len(root_records) == 1 and (not root_records or str(root_records[0].get("root_id")) == root_id)
+    # Сироты (K2): рабочие карточки комнаты без привязки к корню.
+    orphans: list = []
+    root_task = nodes.get(root_id) or {}
+    root_rec = rec_by_id.get(root_id) or {}
+    root_created = int(root_task.get("created_at") or root_rec.get("created_at") or 0)
+    creators = {str(root_task.get("assignee") or rec_by_id.get(root_id, {}).get("assignee") or ""),
+                str(room.get("orchestrator") or ""),
+                str(root_rec.get("author") or "")}
+    creators.discard("")
+    root_text = " ".join([str(root_task.get("title") or ""), str(root_task.get("body") or ""),
+                          str(root_rec.get("title") or ""), str(root_rec.get("text") or "")])
+    label_tokens = _tokens(root_text)
+    # Достижимые из корня по уже известным связям (без сирот).
+    reachable: set = set()
+    if root_id:
+        kids_by_parent: dict = {}
+        for child, parent in parents.items():
+            kids_by_parent.setdefault(parent, []).append(child)
+        stack = [root_id]
+        while stack:
+            cur = stack.pop()
+            if cur in reachable:
+                continue
+            reachable.add(cur)
+            for child in kids_by_parent.get(cur, []):
+                if child not in reachable:
+                    stack.append(child)
+            for child in projects.get(cur, {}).get("children") or []:
+                if str(child) not in reachable:
+                    stack.append(str(child))
+    orphan_roots: set = set()
+    for tid, task in sorted(nodes.items(), key=lambda pair: int((pair[1] or {}).get("created_at") or 0)):
+        if not tid or tid == root_id or tid in service or tid in reachable:
+            continue
+        if str(task.get("status") or "") == "archived":
+            continue
+        created = int(task.get("created_at") or 0)
+        if root_created and created and created < root_created:
+            continue
+        creator = str(task.get("created_by") or "")
+        if creators and creator and creator not in creators:
+            continue
+        body = " ".join([str(task.get("title") or ""), str(task.get("body") or ""),
+                         str(task.get("workspace_path") or "")])
+        explicit = bool(root_id and root_id in body)
+        labelled = bool(label_tokens and (_tokens(body) & label_tokens))
+        if not (explicit or labelled or single_root):
+            continue
+        # Чужая подзадача (уже в проекте другого родителя) — не сирота.
+        if (projects.get(tid) or {}).get("parent") not in (None, root_id):
+            continue
+        orphans.append(tid)
+        existing = parents.get(tid)
+        if existing and str(existing) != str(root_id):
+            # Критик-фикс: связь на доске уже есть (подзадача внутри потерянной
+            # ветки) — иерархию НЕ сплющиваем на корень: ветка приедет целиком
+            # через своего родителя, когда он привязан к корню. В отчёт «сирот»
+            # карточка попадает (Д116), но отдельную связь ей не пишем.
+            continue
+        parents[tid] = root_id
+        orphan_roots.add(tid)
+    # Дети (только рабочие, без служебных).
+    children: dict = {}
+    for tid, task in nodes.items():
+        if tid in service or not tid:
+            continue
+        parent = parents.get(tid)
+        if not parent or parent in service:
+            continue
+        children.setdefault(parent, []).append(tid)
+    for parent, kids in children.items():
+        kids.sort(key=lambda i: (int((nodes.get(i) or {}).get("created_at") or 0), str(i)))
+    result = {"root_id": root_id, "room_id": room_id, "board": board, "nodes": nodes,
+              "records": records, "rec_by_id": rec_by_id, "service": service,
+              "parents": parents, "children": children, "orphans": orphans,
+              "orphan_roots": orphan_roots, "single_root": single_root, "projects": projects}
+    _GRAPH_CACHE[cache_key] = (mark, copy.deepcopy(result))
+    while len(_GRAPH_CACHE) > _GRAPH_CACHE_MAX:
+        try:
+            _GRAPH_CACHE.pop(next(iter(_GRAPH_CACHE)))
+        except (StopIteration, KeyError):
+            break
+    return result
+
+
+def orphan_candidates(cfg, room, root_id: str, graph: dict | None = None) -> list[dict]:
+    """Список «сирот» (K2/Д116) с причиной привязки — только чтение."""
+    g = graph if isinstance(graph, dict) else _graph(cfg, room, root_id)
+    out = []
+    roots = set(str(x) for x in (g.get("orphan_roots") or []))
+    for tid in g.get("orphans") or []:
+        task = (g.get("nodes") or {}).get(tid) or {}
+        out.append({"id": tid, "title": str(task.get("title") or tid),
+                    "assignee": task.get("assignee") or "", "status": task.get("status") or "",
+                    "created_by": task.get("created_by") or "",
+                    "created_at": int(task.get("created_at") or 0),
+                    "parent_id": root_id,
+                    "attach": tid in roots,
+                    "reason": ("ссылается на задачу" if str(root_id) in
+                               " ".join([str(task.get("title") or ""), str(task.get("body") or ""),
+                                         str(task.get("workspace_path") or "")])
+                               else ("единственный корень комнаты" if g.get("single_root")
+                                     else "метка проекта совпадает"))})
+    return out
+
+
+def adopt_orphans(cfg, room, root_id: str, dry_run: bool = True) -> dict:
+    """Найти (и при --apply записать в projects.json) потерянные подзадачи (K2/Д116).
+
+    ``dry_run=True`` (по умолчанию) — только список, ничего не пишет. Запись — только
+    связи «родитель → подзадача» в ``data/state/<room>/projects.json``; доска не
+    меняется. Повторный запуск идемпотентен.
+    """
+    room = room if isinstance(room, dict) else {"id": str(room or "")}
+    room_id = _room_id(room)
+    if not room_id or not root_id:
+        raise ProjectError("Не передана комната или задача для привязки подзадач.",
+                           "bad_request", 400, {"room": room_id, "root_id": root_id})
+    g = _graph(cfg, room, root_id)
+    candidates = orphan_candidates(cfg, room, root_id, graph=g)
+    adopted = []
+    if not dry_run:
+        for item in candidates:
+            if not item.get("attach", True):
+                continue
+            try:
+                link_child(cfg, room_id, root_id, str(item["id"]))
+                adopted.append(str(item["id"]))
+            except Exception:  # noqa: BLE001 - одна карточка не отменяет остальные
+                continue
+    return {"root_id": root_id, "dry_run": bool(dry_run), "count": len(candidates),
+            "candidates": candidates, "adopted": adopted,
+            "message": ("Найдено сирот: %d. Для записи связей запустите с --apply." % len(candidates))
+            if dry_run else ("Привязано подзадач: %d." % len(adopted))}
+
+
+def _fact_short(fact: dict) -> tuple:
+    """(result_short, file, commit) из лёгких фактов карточки."""
+    fact = fact if isinstance(fact, dict) else {}
+    meta = fact.get("metadata") if isinstance(fact.get("metadata"), dict) else {}
+    svod = meta.get("svod") if isinstance(meta.get("svod"), dict) else {}
+    if not svod and isinstance(meta.get("extra"), dict):
+        svod = meta["extra"].get("svod") if isinstance(meta["extra"].get("svod"), dict) else {}
+    text = _one_line(svod.get("short") or svod.get("headline"), 200)
+    if not text:
+        summary = str(fact.get("summary") or "").strip()
+        for line in summary.splitlines():
+            line = _one_line(line.strip("# ").strip(), 200)
+            if line:
+                text = line
+                break
+    file_path = ""
+    artifacts = meta.get("artifacts")
+    if not isinstance(artifacts, list) and isinstance(meta.get("extra"), dict):
+        artifacts = meta["extra"].get("artifacts")
+    for art in artifacts or []:
+        path = art.get("path") if isinstance(art, dict) else art
+        if isinstance(path, str) and path.strip():
+            file_path = path.strip()
+            break
+    commit = ""
+    raw = str(fact.get("summary") or "") + "\n" + text
+    match = re.search(r"\b(?:commit|коммит)\s*[:№]?\s*([0-9a-f]{7,40})\b", raw, re.I)
+    if not match:
+        match = re.search(r"\b([0-9a-f]{40})\b", raw)
+    if match:
+        commit = match.group(1)
+    return text, file_path, commit
+
+
+def _subtask_entry(g: dict, tid: str, facts: dict, *, for_exec: bool = False) -> dict:
+    task = (g.get("nodes") or {}).get(tid) or {}
+    fact = (facts or {}).get(tid) or {}
+    status = str(fact.get("status") or task.get("status") or "")
+    short, file_path, commit = _fact_short(fact)
+    blocked = None
+    if status == "blocked":
+        kind = str(fact.get("block_kind") or task.get("block_kind") or "needs_input")
+        low = kind.lower()
+        reason = str(fact.get("last_failure_error") or "")
+        if not reason:
+            reason = "ждёт вашего ответа" if ("input" in low or "human" in low or not low) else "остановлена"
+        who = "owner" if ("input" in low or "human" in low or not low) else "agent"
+        blocked = {"kind": kind or "needs_input", "reason": reason[:200], "who_unblocks": who}
+    updated = max([int(fact.get(k) or 0) for k in ("completed_at", "started_at", "created_at")]
+                  + [int(task.get(k) or 0) for k in ("completed_at", "started_at", "created_at")])
+    deps = []
+    node = (g.get("projects") or {}).get(tid) or {}
+    if isinstance(node.get("deps"), list):
+        deps = [str(d) for d in node["deps"] if d]
+    entry = {"id": tid, "title": _one_line(fact.get("title") or task.get("title") or tid, 120),
+             "assignee": fact.get("assignee") or task.get("assignee") or "",
+             "status": status, "stage": _SUB_STAGE.get(status, "new"),
+             "result_short": short,
+             "blocked": blocked, "updated_at": updated, "deps": deps,
+             "parent_id": (g.get("parents") or {}).get(tid),
+             # Критик-фикс: файл/коммит нужны экрану «Проект целиком» (Д100) не
+             # только в execution, но и в списке подзадач; плюс лёгкие признаки
+             # остановки по лимиту для K5 (без чтения дерева).
+             "file": file_path or None, "commit": commit or None,
+             "last_error": str(fact.get("last_failure_error") or "")[:200],
+             "run_status": str(fact.get("last_run_status") or ""),
+             "run_outcome": str(fact.get("last_run_outcome") or ""),
+             "run_error": str(fact.get("last_run_error") or "")[:200],
+             "provider": str(fact.get("provider_override") or ""),
+             "model": str(fact.get("model_override") or "")}
+    if for_exec:
+        entry["for_exec"] = True
+    return entry
+
+
+def _descendants(g: dict, root_id: str) -> list:
+    out: list = []
+    seen: set = set()
+    stack = list(g.get("children", {}).get(str(root_id)) or [])
+    while stack:
+        tid = str(stack.pop(0))
+        if not tid or tid in seen:
+            continue
+        seen.add(tid)
+        out.append(tid)
+        stack.extend(g.get("children", {}).get(tid) or [])
+    return out
+
+
+def subtasks_for(cfg, room, root_id: str, *, graph: dict | None = None,
+                 facts: dict | None = None) -> list[dict]:
+    """Подзадачи задачи (K2/Д115): все рабочие потомки проекта, по времени создания."""
+    root_id = str(root_id or "")
+    if not root_id:
+        return []
+    g = graph if isinstance(graph, dict) else _graph(cfg, room, root_id)
+    ids = _descendants(g, root_id)
+    if not ids:
+        return []
+    if facts is None:
+        try:
+            facts = _reader().task_facts(cfg, g.get("board") or _board(room), ids) or {}
+        except Exception:  # noqa: BLE001 - подзадачи без итогов лучше пустого списка
+            facts = {}
+    out = [_subtask_entry(g, tid, facts) for tid in ids]
+    out.sort(key=lambda item: (int((g.get("nodes", {}).get(item["id"]) or {}).get("created_at") or 0),
+                               item["id"]))
+    return out
+
+
+def subtasks_summary(subtasks: list) -> dict:
+    """``{total,done,working,blocked,new}`` по списку подзадач (K2)."""
+    out = {"total": 0, "done": 0, "working": 0, "blocked": 0, "new": 0}
+    for item in subtasks or []:
+        if not isinstance(item, dict):
+            continue
+        out["total"] += 1
+        status = str(item.get("status") or "")
+        if status in ("done", "archived"):
+            out["done"] += 1
+        elif status == "blocked":
+            out["blocked"] += 1
+        elif str(item.get("stage") or "") == "new" and status in ("triage", "queued", "todo", "scheduled", ""):
+            out["new"] += 1
+        else:
+            out["working"] += 1
+    return out
+
+
+def execution_for(cfg, room, root_id: str, *, graph: dict | None = None,
+                  facts: dict | None = None) -> dict:
+    """K7: свод из карточек исполнения ``{total,done,working,blocked,items}``."""
+    root_id = str(root_id or "")
+    g = graph if isinstance(graph, dict) else _graph(cfg, room, root_id)
+    ids = _descendants(g, root_id)
+    if facts is None and ids:
+        try:
+            facts = _reader().task_facts(cfg, g.get("board") or _board(room), ids) or {}
+        except Exception:  # noqa: BLE001
+            facts = {}
+    items = [_subtask_entry(g, tid, facts or {}, for_exec=True) for tid in ids]
+    items.sort(key=lambda item: (int((g.get("nodes", {}).get(item["id"]) or {}).get("created_at") or 0),
+                                 item["id"]))
+    summary = subtasks_summary(items)
+    return {"total": summary["total"], "done": summary["done"],
+            "working": summary["working"], "blocked": summary["blocked"],
+            "items": [{"id": item["id"], "title": item["title"], "assignee": item["assignee"],
+                       "status": item["status"], "result_short": item["result_short"],
+                       "commit": item.get("commit"), "file": item.get("file")} for item in items]}
+
+
+def lead_summary_for(subtasks: list) -> str:
+    """K7/Д117: «Руководитель: разбил на N подзадач, собрано M»."""
+    summary = subtasks_summary(subtasks)
+    total, done = summary["total"], summary["done"]
+    if not total:
+        return "Руководитель: подзадач нет"
+    return "Руководитель: разбил на %d подзадач, собрано %d" % (total, done)
+
+
+def parent_info(cfg, room, task_id: str, graph: dict | None = None) -> dict | None:
+    """Родитель подзадачи (K2): ``{id,title,status}`` или None."""
+    task_id = str(task_id or "")
+    if not task_id:
+        return None
+    if isinstance(graph, dict) and task_id in (graph.get("nodes") or {}):
+        parent = (graph.get("parents") or {}).get(task_id)
+        if not parent:
+            return None
+        node = (graph.get("nodes") or {}).get(str(parent)) or {}
+        return {"id": str(parent), "title": str(node.get("title") or parent),
+                "status": str(node.get("status") or "")}
+    room = room if isinstance(room, dict) else {"id": str(room or "")}
+    room_id = _room_id(room)
+    records = _room_records(cfg, room_id)
+    roots = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        rid = str(rec.get("root_id") or "")
+        if rid and _rec_kind(rec) == "root":
+            roots.append(rid)
+    # Сначала ищем задачу в графе каждого корня (там же вычисляются сироты K2).
+    for root_id in roots:
+        if root_id == task_id:
+            continue
+        try:
+            g = _graph(cfg, room, root_id)
+        except Exception:  # noqa: BLE001
+            continue
+        parent = (g.get("parents") or {}).get(task_id)
+        if parent:
+            node = (g.get("nodes") or {}).get(str(parent)) or {}
+            return {"id": str(parent), "title": str(node.get("title") or parent),
+                    "status": str(node.get("status") or "")}
+    # Запасной путь: projects.json и task_links вверх от task_id.
+    g = _graph(cfg, room, task_id)
+    projects = g.get("projects") or {}
+    parent = (projects.get(task_id) or {}).get("parent")
+    if not parent:
+        for edge in _reader_links(cfg, g):
+            if str(edge.get("child") or "") == task_id:
+                parent = str(edge.get("parent") or "")
+                break
+    if not parent:
+        return None
+    task = (g.get("nodes") or {}).get(str(parent)) or {}
+    return {"id": str(parent), "title": str(task.get("title") or parent),
+            "status": str(task.get("status") or "")}
+
+
+def _reader_links(cfg, g: dict) -> list:
+    try:
+        return _reader().board_links(cfg, g.get("board") or "", ids=[str(i) for i in (g.get("nodes") or {})]) or []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def siblings_for(cfg, room, task_id: str, parent: dict | None = None,
+                 graph: dict | None = None) -> list:
+    """Соседи подзадачи по родителю (K2): ``[{id,title,status}]``."""
+    parent = parent if isinstance(parent, dict) else parent_info(cfg, room, task_id, graph=graph)
+    if not parent:
+        return []
+    pid = str(parent.get("id") or "")
+    if not pid:
+        return []
+    g = graph if isinstance(graph, dict) and pid in (graph.get("nodes") or {}) \
+        else _graph(cfg, room, pid)
+    ids = _descendants(g, pid)
+    if task_id not in ids and task_id not in ((g.get("children") or {}).get(pid) or []):
+        # родитель мог быть не корнем: дети из projects
+        ids = list((g.get("projects", {}).get(pid) or {}).get("children") or [])
+    out = []
+    for tid in ids:
+        if str(tid) == str(task_id):
+            continue
+        task = (g.get("nodes") or {}).get(str(tid)) or {}
+        out.append({"id": str(tid), "title": str(task.get("title") or tid),
+                    "status": str(task.get("status") or "")})
+    return out
+
+
+def _owner_graph(cfg, room, task_id: str) -> tuple:
+    """(корень проекта, граф) для задачи: подзадача ищется в графе своего корня.
+
+    Критик-фикс: раньше `attach` строил граф от id самой подзадачи, и все чужие
+    сироты комнаты становились её «подзадачами» (у E-1 показывалось 14 подзадач).
+    """
+    room = room if isinstance(room, dict) else {"id": str(room or "")}
+    room_id = _room_id(room)
+    records = _room_records(cfg, room_id)
+    roots: list = []
+    for rec in records:
+        if not isinstance(rec, dict) or _rec_kind(rec) != "root":
+            continue
+        rid = str(rec.get("root_id") or "")
+        if rid and rid not in roots:
+            roots.append(rid)
+    if task_id in roots:
+        return task_id, _graph(cfg, room, task_id)
+    base = _graph_inputs(cfg, room)
+    mark = _graph_mark(cfg, room_id, _board(room))
+    for rid in roots:
+        if rid == task_id:
+            continue
+        try:
+            g = _graph(cfg, room, rid, base=base, mark=mark)
+        except Exception:  # noqa: BLE001
+            continue
+        if task_id in (g.get("parents") or {}) or task_id in _descendants(g, rid):
+            return rid, g
+    return task_id, _graph(cfg, room, task_id, base=base, mark=mark)
+
+
 def attach(cfg, room, rec: dict, detail: dict, thread=None) -> None:
-    """Добавить в детали задачи `proposal` и `project` (W30 §2). Сбой страницу не роняет."""
+    """Добавить в детали задачи `proposal`, `project`, `subtasks`, `execution` (W30 §2, W38 K2/K7). Сбой страницу не роняет."""
     if not isinstance(detail, dict):
         return
     root_id = str(detail.get("id") or (rec or {}).get("root_id") or "")
@@ -860,9 +1559,77 @@ def attach(cfg, room, rec: dict, detail: dict, thread=None) -> None:
         detail["project"] = view(cfg, room, root_id)
     except Exception:                       # noqa: BLE001
         detail["project"] = {"parent_id": None, "children": []}
+    # W38 K2/K7: подзадачи, исполнение, строка руководителя (одно чтение графа).
+    try:
+        owner_root, g = _owner_graph(cfg, room, root_id)
+        facts = {}
+        ids = _descendants(g, root_id)
+        if ids:
+            try:
+                facts = _reader().task_facts(cfg, g.get("board") or _board(room), ids) or {}
+            except Exception:  # noqa: BLE001
+                facts = {}
+        subtasks = subtasks_for(cfg, room, root_id, graph=g, facts=facts)
+        detail["subtasks"] = subtasks
+        detail["subtasks_summary"] = subtasks_summary(subtasks)
+        detail["execution"] = execution_for(cfg, room, root_id, graph=g, facts=facts)
+        detail["lead_summary"] = lead_summary_for(subtasks)
+        detail["kind"] = ("subtask" if (g.get("parents") or {}).get(root_id)
+                          or _rec_kind(rec or {}) == "subtask" else "root")
+        parent = (parent_info(cfg, room, root_id, graph=g)
+                  if detail["kind"] == "subtask" else None)
+        detail["parent"] = parent
+        detail["siblings"] = (siblings_for(cfg, room, root_id, parent=parent, graph=g)
+                              if parent else [])
+        detail["parent_id"] = str((parent or {}).get("id") or "") or None
+        syn = detail.get("synthesis")
+        if isinstance(syn, dict):
+            syn["execution"] = detail["execution"]
+            syn["lead_summary"] = detail["lead_summary"]
+    except Exception:  # noqa: BLE001 - подзадачи вторичны для страницы
+        detail.setdefault("subtasks", [])
+        detail.setdefault("subtasks_summary", {"total": 0, "done": 0, "working": 0, "blocked": 0, "new": 0})
+        detail.setdefault("execution", {"total": 0, "done": 0, "working": 0, "blocked": 0, "items": []})
+        detail.setdefault("lead_summary", "Руководитель: подзадач нет")
+        detail.setdefault("parent", None)
+        detail.setdefault("siblings", [])
 
 
-# ---------------------------------------------------------------- итоги подзадач (свод)
+def task_board_entries(cfg, room, root_ids) -> dict:
+    """Для доски задач (K2): рабочие карточки комнаты, включая сирот.
+
+    ``{root_id: {"subtasks": [...], "execution": {...}, "lead_summary": ...}}`` и
+    ``orphans`` — id карточек, которых нет в реестре (их строки доски строятся по
+    фактам доски). Только чтение.
+    """
+    room = room if isinstance(room, dict) else {"id": str(room or "")}
+    out = {"roots": {}, "nodes": {}, "orphans": []}
+    base = _graph_inputs(cfg, room)
+    mark = _graph_mark(cfg, _room_id(room), _board(room))
+    for root_id in [str(r) for r in (root_ids or []) if r]:
+        try:
+            g = _graph(cfg, room, root_id, base=base, mark=mark)
+        except Exception:  # noqa: BLE001
+            continue
+        ids = _descendants(g, root_id)
+        facts = {}
+        if ids:
+            try:
+                facts = _reader().task_facts(cfg, g.get("board") or _board(room), ids) or {}
+            except Exception:  # noqa: BLE001
+                facts = {}
+        out["roots"][root_id] = {"execution": execution_for(cfg, room, root_id, graph=g, facts=facts),
+                                 "subtasks": subtasks_for(cfg, room, root_id, graph=g, facts=facts)}
+        for tid in ids:
+            if tid not in out["nodes"]:
+                task = (g.get("nodes") or {}).get(tid) or {}
+                out["nodes"][tid] = dict(task, parent_id=(g.get("parents") or {}).get(tid))
+        for tid in g.get("orphans") or []:
+            if tid not in out["orphans"]:
+                out["orphans"].append(tid)
+    return out
+
+
 def _one_line(value, limit: int = 160) -> str:
     return _text(value, limit)
 
@@ -886,20 +1653,39 @@ def _child_result(cfg, room, board: str, child_id: str) -> dict:
 
 
 def child_results_text(cfg, room, root_id: str) -> str:
-    """«Итоги подзадач» для контекста пересборки свода родителя (по строке на ветку)."""
+    """«Итоги подзадач» для контекста пересборки свода родителя (по строке на ветку).
+
+    W38 K2/K7: подзадачи берутся из графа проекта (projects.json + task_links +
+    вычисленные сироты), а итог — из карточек исполнения, а не только из переписки.
+    """
     room_id = _room_id(room)
     children = project_of(cfg, room_id, root_id).get("children") or []
-    if not children:
+    subtasks = []
+    try:
+        subtasks = subtasks_for(cfg, room, root_id) or []
+    except Exception:  # noqa: BLE001 - запасные связи projects.json
+        subtasks = []
+    if not subtasks and not children:
         return ""
     board = _board(room)
     lines = ["ИТОГИ ПОДЗАДАЧ (проект: %s):" % (root_id)]
-    for child_id in children[:8]:
-        entry = _child_result(cfg, room, board, child_id)
-        status = STATUS_RU.get(entry["status"], entry["status"] or "неизвестно")
-        line = "- «%s» — %s" % (entry["title"], status)
-        if entry["text"]:
-            line += ": %s" % entry["text"]
-        lines.append(line)
+    if subtasks:
+        for entry in subtasks[:8]:
+            status = STATUS_RU.get(str(entry.get("status") or ""),
+                                   str(entry.get("status") or "неизвестно"))
+            line = "- «%s» — %s" % (entry.get("title") or entry.get("id"), status)
+            text = _one_line(entry.get("result_short"), 200)
+            if text:
+                line += ": %s" % text
+            lines.append(line)
+    else:
+        for child_id in children[:8]:
+            entry = _child_result(cfg, room, board, child_id)
+            status = STATUS_RU.get(entry["status"], entry["status"] or "неизвестно")
+            line = "- «%s» — %s" % (entry["title"], status)
+            if entry["text"]:
+                line += ": %s" % entry["text"]
+            lines.append(line)
     text = "\n".join(lines)
     return text[:1200]
 
@@ -980,4 +1766,7 @@ __all__ = ["ProjectError", "KINDS", "STATE_RU", "RESOLVE_ACTIONS", "proposals_di
            "proposal_path", "projects_path", "load_proposal", "save_proposal", "load_projects",
            "save_projects", "link_child", "project_of", "children_ids", "parse_comment", "sync", "get", "ready",
            "decide", "resolve", "stage_of", "view", "attach", "child_results_text", "split",
-           "STATUS_RU"]
+           "STATUS_RU", "SERVICE_KINDS", "SERVICE_TITLE_PREFIXES", "SERVICE_KEY_PREFIXES",
+           "orphan_candidates", "adopt_orphans", "subtasks_for", "subtasks_summary",
+           "execution_for", "lead_summary_for", "parent_info", "siblings_for",
+           "task_board_entries"]

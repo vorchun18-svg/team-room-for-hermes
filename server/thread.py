@@ -899,16 +899,50 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False, anchor
     if anchor:
         comment = anchor_comment(anchor) + "\n" + comment   # «[к пункту: …]» — первой строкой
     comment_id = _comment(cfg, board, root, comment)   # 1) сразу видно в диалоге
-    note = _open_note(cfg, board, root, _tenant(room))  # 2) пакетирование
-    if note:                                                 #    открытая — дописываем
-        card_id = assert_task_id(str(note["id"]), "task_id")
-        _comment(cfg, board, card_id, comment)
-        merged = True
-    else:                                                    #    иначе — новая карточка
-        card_id = _create_note(cfg, room, board, root, row, value, attach, lead, urgent)
-        merged = False
-    result = {"routed_to": lead, "merged": merged, "task_id": card_id,
+    # W38 K6: «замри» — в «На проверке»/«Готово»/«Архиве» автокарточка не создаётся
+    # (комментарий в корне остаётся, работу никто не будит).
+    policy_mod, policy_ok, policy_why = None, True, "ok"
+    try:
+        from . import autorun_policy as _policy
+        policy_ok, policy_why = _policy.may_autorun(
+            cfg, room, root, "clarification",
+            detail={"id": root, "status": str(row.get("status") or "")},
+            now=int(time.time()))
+        policy_mod = _policy
+    except Exception:  # noqa: BLE001 - политика не должна ронять сообщение
+        policy_ok, policy_why = True, "ok"
+    blocked_reason = ""
+    if not policy_ok:
+        card_id, merged, blocked_reason = "", False, policy_why
+    else:
+        note = _open_note(cfg, board, root, _tenant(room))  # 2) пакетирование
+        if note:                                                 #    открытая — дописываем
+            card_id = assert_task_id(str(note["id"]), "task_id")
+            _comment(cfg, board, card_id, comment)
+            merged = True
+        else:                                                    #    иначе — новая карточка
+            card_id = _create_note(cfg, room, board, root, row, value, attach, lead, urgent)
+            merged = False
+            if policy_mod is not None:
+                try:
+                    policy_mod.record(cfg, room, root, "clarification",
+                                      detail={"id": root, "status": str(row.get("status") or ""),
+                                              "thread": [{"author_kind": "mikhail", "id": "c%d" % int(comment_id or 0),
+                                                          "at": int(time.time()), "text": value}]},
+                                      now=int(time.time()))
+                except Exception:  # noqa: BLE001
+                    pass
+    result = {"routed_to": lead, "merged": merged, "task_id": card_id or None,
               "status": str(row.get("status") or ""), "anchor": anchor}
+    if blocked_reason:
+        result["policy_blocked"] = blocked_reason
+        result["warning"] = ("Карточка руководителю не создана: задача замерла "
+                             "(«На проверке»/«Готово»/«Архив»). Верните её в работу.")
+        result["message"] = _last_comment_text(cfg, board, root) or {
+            "id": "c0", "at": int(time.time()), "author_kind": "mikhail", "author": "mikhail",
+            "author_label": _owner_name(cfg), "text": comment, "task_id": root, "kind": "message"}
+        result["thread"] = get_thread(cfg, root, room=room, board=board)
+        return result
     # W34-C1 (Д77 б): журнал доставки — что и сколько знаков реально ушло.
     try:
         try:
@@ -931,6 +965,22 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False, anchor
     if anchor and isinstance(message, dict):
         message["anchor"] = anchor          # K4: метка видна и в ответе, и в ленте
     result["message"], result["thread"] = message, thread
+    # W38-P2 (K3, Д119): сообщение владельца — событие для переоценки открытых
+    # вопросов (авто-закрытие/подсказка «похоже, ответ уже дан»). Без моделей.
+    try:
+        try:
+            from . import question_gate as gate_mod
+        except ImportError:                     # pragma: no cover - плоский импорт
+            import question_gate as gate_mod    # type: ignore
+        re = gate_mod.reassess(cfg, room, rid,
+                               {"kind": "message", "message_id": str((message or {}).get("id") or ""),
+                                "text": value, "at": int((message or {}).get("at") or time.time()),
+                                "author": "mikhail"})
+        for entry in (re or {}).get("closed") or []:
+            gate_mod.deliver_answer(cfg, room, rid, str(entry.get("id") or ""), value,
+                                    at=(message or {}).get("at"))
+    except Exception:                           # noqa: BLE001 - переоценка вторична
+        pass
     _sync_vault(cfg, room, root)
     return result
 

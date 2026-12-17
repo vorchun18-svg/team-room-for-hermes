@@ -384,17 +384,25 @@ def decorate_detail(cfg, room, detail: dict) -> dict:
     except ImportError:  # pragma: no cover
         import tasks_board as board_mod  # type: ignore
     try:
+        lc = board_mod.lifecycle(
+            cfg, room, root_id, status=detail.get("status"), accepted=bool(detail["accepted"]),
+            archived=bool(detail.get("archived")), detail=detail,
+            work_mark=root_id in board_mod.work_marks(cfg, _room_id(room)),
+            review_mark=root_id in board_mod.review_marks(cfg, _room_id(room)))
+        detail["board_stage"] = lc.get("column") or "working"
+        detail["stage_reason"] = lc.get("stage_reason") or ""
+    except Exception:  # noqa: BLE001 - стадия вторична
         detail["board_stage"] = board_mod.stage_of(
             detail.get("status"), accepted=detail["accepted"],
             archived=bool(detail.get("archived")))
-    except Exception:  # noqa: BLE001 - стадия вторична
-        detail["board_stage"] = None
+        detail.setdefault("stage_reason", "")
     # W31-A1: колонка доски и допустимые перемещения — клиент строит кнопки
     # «Принять / Вернуть на доработку / Вернуть в работу» по ним, без догадок.
     try:
         detail["board_column"] = board_mod.column_for(
             cfg, room, root_id, status=detail.get("status"),
-            accepted=bool(detail["accepted"]), archived=bool(detail.get("archived")))
+            accepted=bool(detail["accepted"]), archived=bool(detail.get("archived")),
+            detail=detail)
     except Exception:  # noqa: BLE001 - колонка вторична
         detail["board_column"] = detail.get("board_stage")
     try:

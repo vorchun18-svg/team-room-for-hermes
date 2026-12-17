@@ -839,7 +839,22 @@ def run_step(cfg, room: dict, record: dict, detail: dict) -> list[dict]:
         record["critic_rounds"] = history
         _registry_update(cfg, room_id, root_id, {"critic_rounds": history})
 
-    for action in plan(room, record, detail, now):
+    actions = plan(room, record, detail, now)
+    # W38 K6: автозапуски — через политику «замри» (K1/K6). Проверяем, только если
+    # план реально создаёт служебную карточку; ручные кнопки политику не спрашивают.
+    if any(str(a.get("kind") or "") in ("create_critic", "create_revision", "retry_card")
+           for a in actions):
+        try:
+            from . import autorun_policy as policy_mod
+            allowed, why = policy_mod.may_autorun(cfg, room, root_id, "critic_round",
+                                                  detail=detail, now=now)
+        except Exception:  # noqa: BLE001
+            policy_mod, allowed, why = None, True, "ok"
+        if not allowed:
+            return [{"action": "none", "reason": "policy_" + str(why), "policy": str(why)}]
+    else:
+        policy_mod = None
+    for action in actions:
         kind = action.get("kind")
         entry = {"kind": kind, "ok": False}
         try:
@@ -857,6 +872,12 @@ def run_step(cfg, room: dict, record: dict, detail: dict) -> list[dict]:
                                     int(action.get("round", 1)))
                 entry.update(made)
                 entry["kind"] = "create_critic"
+                if policy_mod is not None:
+                    try:
+                        policy_mod.record(cfg, room, root_id, "critic_round",
+                                          detail=detail, now=now)
+                    except Exception:  # noqa: BLE001
+                        pass
                 _journal(cfg, room_id, "Критик проверяет ответ (раунд %d%s)." % (
                     made["round"], ", до полного одобрения" if action.get("mode") == MODE_UNTIL_APPROVED else ""),
                     kind="critic_review")
@@ -867,6 +888,12 @@ def run_step(cfg, room: dict, record: dict, detail: dict) -> list[dict]:
                                           parent_id=action.get("parent_id"),
                                           issues=action.get("issues")),
                              kind="create_revision")
+                if policy_mod is not None:
+                    try:
+                        policy_mod.record(cfg, room, root_id, "critic_round",
+                                          detail=detail, now=now)
+                    except Exception:  # noqa: BLE001
+                        pass
                 _journal(cfg, room_id, "Критик вернул ответ на доработку (раунд %s)."
                          % action.get("round"), kind="revision_created")
             elif kind == "mark_ingest":

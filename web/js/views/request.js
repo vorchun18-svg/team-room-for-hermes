@@ -41,7 +41,7 @@ import { requestStoreFor } from './request-store.js';
 import { withTimeout, locked, lockTimeout } from '../store.js';
 import { mountThread } from './request-thread.js';
 import { mountWorklog } from './request-worklog.js';
-import { createSection, sectionDefaults } from './section-collapse.js';
+import { createSection, sectionDefaults, setAllSections } from './section-collapse.js';
 // W31-B2 (дефекты 25, 30): независимая прокрутка колонок и блок статуса в шапке.
 import { installColumnScroll } from './column-scroll.js';
 // W33-X2 (Д63): точечное обновление — у каждого блока свой отпечаток данных.
@@ -62,6 +62,12 @@ import { renderAgentResults } from './agent-results.js';
 // W36-P1: метка «к этому пункту» живёт в памяти страницы — при входе в задачу
 // её нет, при уходе она тоже не должна переехать в следующую задачу.
 import { clearAnchor } from './message-point.js';
+// Волна 38 (пакет P3): вопросы в основном поле, проект целиком, прерванная работа.
+import { buildQuestionsBlock } from './w38-questions.js';
+import { fetchInterrupted, buildInterruptedBanner } from './w38-interrupted.js';
+import { newQuestionIds, waitingCountAll, projectModel } from './w38-model.js';
+import { reactionQuestionsCard } from './w36-reaction.js';
+import { notifyQuestion } from '../shell-features.js';
 
 const FINAL = new Set(['done', 'failed']);
 // WAVE17-P4: опрос реже, чем раньше (было 2 с): 304 по ETag дешёвый, но и он
@@ -89,6 +95,8 @@ export async function mount(el, ctx) {
   await ensureCss('css/view-thread.css');
   // Проектный режим: плашка «Предложенная карта», крошка брифа, кнопка папки.
   await ensureCss('css/plan-req.css');
+  // Волна 38 (P3): вопросы в основном поле, проект целиком, плашки лимитов.
+  await ensureCss('css/w38.css');
 
   const rid = String(ctx.route?.id || ctx.params?.id || '');
   let roomId = String(ctx.route?.roomId || ctx.room?.id || '');
@@ -118,6 +126,10 @@ export async function mount(el, ctx) {
   let planAt = 0;
   let launching = false; // идёт «Запустить всё»
   let briefTitle = ''; // название брифа — для крошки под-задачи
+  // Волна 38 (Д113): прерванная работа комнаты и уведомление о новом вопросе.
+  let interrupted = null;
+  const seenQuestionIds = new Set();
+  let questionsInit = false;
   // Волна 34 (K3): настройку имени владельца спрашиваем один раз за визит.
   let ownerSynced = false;
 
@@ -374,6 +386,19 @@ export async function mount(el, ctx) {
     lastSig = sig;
     const prev = detail;
     detail = res;
+    // Волна 38 (Д110): новый вопрос — всплывающее уведомление (если разрешено).
+    try {
+      const qModel = newQuestionIds(Array.from(seenQuestionIds), Array.isArray(detail.questions_open) ? detail.questions_open : []);
+      for (const id of qModel.ids) seenQuestionIds.add(id);
+      if (questionsInit && qModel.fresh.length) {
+        const first = qModel.fresh[0] || {};
+        notifyQuestion(
+          'Новый вопрос по задаче',
+          (detail.title_short || detail.title || 'Задача') + ': '
+            + String(first.text || 'Нужен ваш ответ').slice(0, 140));
+      }
+      questionsInit = true;
+    } catch { /* уведомление не критично */ }
     // W26-D2: сервер — единственный источник истины; стор получает ту же деталь,
     // что и страница (без лишнего события: страница и так перерисовывается).
     try { store.setDetail(res, { source: 'page', quiet: true, force: false }); } catch { /* старый ответ */ }
@@ -391,6 +416,13 @@ export async function mount(el, ctx) {
     if (initial || force) {
       await loadBacklog();
       await loadRoom();
+      // Волна 38 (Д113): прерванная работа комнаты — фоном, страница не ждёт.
+      Promise.resolve(fetchInterrupted(ctx.api, roomId)).then((inter) => {
+        if (disposed) return;
+        const changed = JSON.stringify(inter) !== JSON.stringify(interrupted);
+        interrupted = inter;
+        if (changed && inter && Number(inter.count) > 0) render({ deferIfEditing: true });
+      }).catch(() => {});
       // WAVE13 §11: подписи участников в дереве и чипах — из общего справочника
       // (один запрос на страницу, из памяти; без него покажем роль, как раньше).
       await ensureProfileDirectory(ctx.api);
@@ -617,18 +649,49 @@ export async function mount(el, ctx) {
     const p = detail.progress || {};
     const total = Number(p.total || 0);
     const done = Number(p.done || 0);
-    const open = final ? Boolean(state.pipeOpen) : true;
+    // Волна 38 (Д111): «Этапы» — тот же сворачиваемый блок с памятью состояния.
+    const sec = createSection({
+      key: 'pipeline',
+      requestId: rid,
+      title: 'Этапы',
+      hint: 'Путь задачи: разбор → работа → критик → сводка → готово',
+      defaultOpen: !final,
+      card: false,
+      className: 'req-fold req-fold--pipeline',
+      attrs: { 'data-fold': 'pipeline', 'data-key': 'blk-fold-pipeline' },
+      summary: total ? [{ text: fromCount(done, total, ['этап', 'этапа', 'этапов']), tone: done >= total ? 'ok' : 'muted' }] : [],
+      content: () => [card],
+    });
+    sections.set('pipeline', sec);
+    return sec.element;
+  }
 
-    const det = h('details', { class: 'req-pipe' + (final ? ' req-pipe--quiet' : ''), open: open ? true : null });
-    det.addEventListener('toggle', () => { state.pipeOpen = det.open; });
-    det.append(
-      h('summary', { class: 'req-pipe__summary' },
-        icon('chevron-right', { size: 12, className: 'req-pipe__chev' }),
-        h('span', { class: 'req-pipe__title' }, 'Этапы'),
-        total ? h('span', { class: 'req-pipe__count tnum' }, fromCount(done, total, ['этап', 'этапа', 'этапов'])) : null),
-      h('div', { class: 'req-pipe__body' }, card),
-    );
-    return det;
+  /** Кнопки «Свернуть всё / Развернуть всё» — один общий механизм (Д111). */
+  function foldControls() {
+    const collapse = h('button', {
+      class: 'btn btn--ghost btn--sm', type: 'button', 'data-action': 'collapse-all',
+      title: 'Свернуть все блоки задачи — состояние запомнится',
+    }, icon('chevron-up', { size: 12 }), 'Свернуть всё');
+    const expand = h('button', {
+      class: 'btn btn--ghost btn--sm', type: 'button', 'data-action': 'expand-all',
+      title: 'Развернуть все блоки задачи — состояние запомнится',
+    }, icon('chevron-down', { size: 12 }), 'Развернуть всё');
+    collapse.addEventListener('click', () => { setAllSections(false, { requestId: rid }); });
+    expand.addEventListener('click', () => { setAllSections(true, { requestId: rid }); });
+    return h('div', { class: 'w38-folds', role: 'group', 'aria-label': 'Сворачивание блоков задачи' },
+      h('span', { class: 'w38-folds__label' }, 'Блоки задачи'), collapse, expand);
+  }
+
+  /** Проблемы «Контроля модели»: есть ли что чинить (Д111 — без проблем свёрнут). */
+  function modelGuardFacts(d) {
+    const events = Array.isArray(d && d.model_guard) ? d.model_guard.filter(Boolean) : [];
+    const bad = events.filter((ev) => !['fixed', 'resumed', 'model_changed'].includes(String(ev && ev.kind || '')));
+    const fixed = events.filter((ev) => String(ev && ev.kind || '') === 'fixed').length;
+    const chips = [];
+    if (bad.length) chips.push({ text: 'требует внимания: ' + bad.length, tone: 'warn' });
+    else if (events.length) chips.push({ text: 'без проблем', tone: 'ok' });
+    if (fixed) chips.push({ text: 'исправлено: ' + fixed, tone: 'muted' });
+    return { events, problems: bad.length, chips };
   }
 
   /**
@@ -870,8 +933,10 @@ export async function mount(el, ctx) {
     if (svodBar) page.append(svodBar);
     // W25-L2 (R5 §7.4): тонкая строка «Фокуса» — видна только при `data-focus="on"`.
     const focusBar = buildFocusBar({
-      total: (Array.isArray(detail.open_questions) ? detail.open_questions : [])
-        .filter((q) => q && !q.answered && !q.dismissed).length,
+      total: Array.isArray(detail.questions_open)
+        ? detail.questions_open.filter((q) => q && typeof q === 'object').length
+        : (Array.isArray(detail.open_questions) ? detail.open_questions : [])
+          .filter((q) => q && !q.answered && !q.dismissed && !q.gate_hidden).length,
       onExit: () => { focus.off(); },
     });
     if (focusBar) page.append(focusBar);
@@ -880,13 +945,47 @@ export async function mount(el, ctx) {
     if (pipeline) page.append(pipeline);
     const warnings = safePart('renderWarnings', parts?.renderWarnings, detail);
     if (warnings) page.append(warnings);
+    // Волна 38 (Д113): «Работа прервалась: N» — над основным полем, заметно.
+    if (interrupted && Number(interrupted.count) > 0) {
+      const banner = buildInterruptedBanner({
+        payload: interrupted,
+        requestId: rid,
+        api: ctx.api,
+        toast: ctx.toast,
+        refresh: (opts) => refresh(opts || { force: true }),
+      });
+      if (banner) page.append(banner);
+    }
 
    
     const main = h('div', { class: 'req__main', 'data-scroll-key': 'request-main' });
+    // Волна 38 (Д111): «Свернуть всё / Развернуть всё» — одна строка над блоками.
+    main.append(foldControls());
+    // Волна 38 (Д101/Д110): вопросы и «что ждёт вас» — В ОСНОВНОМ поле, вверху,
+    // крупно: вопрос, пояснение, варианты, рекомендация, кнопка. Автозакрытые —
+    // отдельной строкой с «Вернуть»; лимиты и действия владельцу — плашками.
+    const w38Top = block('w38-top', sliceSig([
+      'questions_open', 'questions_closed_auto', 'questions_summary',
+      'needs_you_items', 'needs_you_count', 'needs_you_blocked', 'blocked_waiting', 'limits', 'title',
+    ]), () => buildQuestionsBlock(detail, {
+      requestId: rid, roomId, api: ctx.api, toast: ctx.toast, refresh, keepValues, room,
+    }));
+    if (w38Top) main.append(w38Top);
+    // W36-P3: вопросы руководителя из реакции на сообщения — тоже в основном поле.
+    if (Array.isArray(detail.questions_open)) {
+      const reactionQs = reactionQuestionsCard(detail);
+      if (reactionQs) main.append(reactionQs);
+    }
     const ask = block('ask', detail.text, askBlock);
     if (ask) main.append(ask);
     // W30-C: «Часть проекта: <родитель>» — сначала где мы, потом решение.
-    const parentNote = buildParentNote({ project: detail.project, roomId });
+    const parentNote = buildParentNote({
+      project: detail.project,
+      parent_id: detail.parent_id,
+      parent: detail.parent,
+      parentTitle: (detail.parent && detail.parent.title) || detail.parent_title || '',
+      roomId,
+    });
     if (parentNote) main.append(parentNote);
     // W30-C: «Предложение руководителя» — решение человека до всего остального:
     // разовая задача («Согласен / Не согласен / Свой вариант») или ветки-подзадачи
@@ -911,10 +1010,26 @@ export async function mount(el, ctx) {
       rooms: (ctx && ctx.store && typeof ctx.store.get === 'function' && ctx.store.get('rooms')) || [],
     }));
     if (taskPlan) main.append(taskPlan);
-    // W30-C: у родителя — блок «Подзадачи» (название, стадия, ссылка).
-    const projectBlock = block('project', detail.project,
-      () => buildProjectBlock({ project: detail.project, roomId }));
-    if (projectBlock) main.append(projectBlock);
+    // W30-C: у родителя — блок «Подзадачи» (название, стадия, исполнитель,
+    // результат, ссылка). Волна 38 (Д115): источник K2 — `detail.subtasks`.
+    const projectBlock = block('project', [detail.project, detail.subtasks, detail.subtasks_summary],
+      () => buildProjectBlock({
+        project: detail.project, subtasks: detail.subtasks,
+        subtasksSummary: detail.subtasks_summary, roomId, requestId: rid,
+      }));
+    if (projectBlock) {
+      // Волна 38 (Д111): блок «Подзадачи» тоже сворачивается общим компонентом;
+      // внутренняя шапка прячется CSS (ссылка «Проект целиком» есть в шапке задачи).
+      const subN = Array.isArray(detail.subtasks) ? detail.subtasks.length : 0;
+      const subDone = (detail.subtasks_summary && Number(detail.subtasks_summary.done)) || 0;
+      const folded = foldBlock(projectBlock, {
+        key: 'project', title: 'Подзадачи',
+        hint: 'Задачи проекта: статус, исполнитель, результат и блокировки',
+        defaultOpen: true,
+        summary: subN ? [{ text: 'собрано ' + subDone + ' из ' + subN, tone: 'muted' }] : [],
+      });
+      main.append(folded || projectBlock);
+    }
     // Бриф: карта направлений сразу под запросом, до ответа руководителя.
     const planCard = block('brief-plan', [plan, (planError && planError.message) || '', launching,
       planAt ? 1 : 0], planBlock);
@@ -969,8 +1084,19 @@ export async function mount(el, ctx) {
       // W23-MG2: «Контроль моделей» — что сторож остановил или исправил по этой
       // карточке. Ставим сразу после разрешений: оба блока про вмешательство
       // приложения в работу команды, и оба видны до диалога.
-      const guardFeed = safePart('renderModelGuard', parts?.renderModelGuard, detail, ctx);
-      if (guardFeed) main.append(guardFeed);
+      // Волна 38 (Д111): тот же сворачиваемый блок; без проблем — свёрнут.
+      const guardFeed = block('model-guard', sliceSig(['model_guard']),
+        () => safePart('renderModelGuard', parts?.renderModelGuard, detail, ctx));
+      if (guardFeed) {
+        const g = modelGuardFacts(detail);
+        const folded = foldBlock(guardFeed, {
+          key: 'model-guard', title: 'Контроль модели',
+          hint: 'Что сторож остановил или исправил по этой задаче',
+          defaultOpen: g.problems > 0,
+          summary: g.chips,
+        });
+        main.append(folded || guardFeed);
+      }
 
       // Диалог по запросу — прямо под ответом: уточнить, пока команда работает,
       // или спросить после ответа. W20-C1 (B-40): блок монтируется ОДИН раз (см.
@@ -1015,24 +1141,46 @@ export async function mount(el, ctx) {
       });
       main.append(folded || mapCard);
     }
+    // Волна 38 (Д111): «Интерактивный отчёт» сворачивается тем же компонентом.
     const report = block('report', [detail.id, detail.report],
       () => safePart('renderReportEmbed', reportEmbed?.renderReportEmbed, detail, ctx));
-    if (report) main.append(report);
+    if (report) {
+      const folded = foldBlock(report, {
+        key: 'report', title: 'Интерактивный отчёт',
+        hint: 'Отчёт по результату задачи: собран из файла, ТЗ или свода',
+        defaultOpen: false,
+        summary: detail.report && (detail.report.title || detail.report.key)
+          ? [{ text: 'отчёт есть', tone: 'ok' }] : [],
+      });
+      main.append(folded || report);
+    }
     const tree = block('tree', detail.tree,
       () => safePart('renderTree', parts?.renderTree, detail, ctx, { onChanged: () => refresh({ force: true }) }));
     if (tree) main.append(tree);
     const artifacts = block('artifacts', [detail.artifacts, (room && room.project_dir) || ''],
       () => safePart('renderArtifacts', parts?.renderArtifacts, detail, ctx, { projectDir: (room && room.project_dir) || '' }));
     if (artifacts) main.append(artifacts);
+    // Волна 38 (Д111): «Хронология» тоже сворачивается, счётчик — в заголовке.
     const timeline = block('timeline', detail.timeline,
       () => safePart('renderTimeline', parts?.renderTimeline, detail));
-    if (timeline) main.append(timeline);
+    if (timeline) {
+      const nEvents = Array.isArray(detail.timeline) ? detail.timeline.length : 0;
+      const folded = foldBlock(timeline, {
+        key: 'timeline', title: 'Хронология',
+        hint: 'Что происходило по задаче: ответы, карточки, файлы, решения',
+        defaultOpen: false,
+        summary: nEvents ? [{ text: 'событий: ' + nEvents, tone: 'muted' }] : [],
+      });
+      main.append(folded || timeline);
+    }
 
   
     // W33-X2: колонка «От вас нужно» пересобирается только когда меняются её
     // данные (вопросы, решения, ответы, шаги), а не на каждое событие ленты.
     const aside = block('aside', sliceSig(['answers', 'decisions', 'future_questions', 'id',
       'needs_you_blocked', 'next_steps', 'open_questions', 'questions_summary', 'reaction',
+      'questions_open', 'questions_closed_auto', 'questions_summary',
+      'needs_you_items', 'blocked_waiting', 'limits',
       // Волна 36 (K1): новый ответ руководителя меняет блок «Нужно ваше решение».
       'last_reaction_at',
       'stage', 'synthesis', 'status', 'archived', 'usage', 'wrong_model']), buildAside);

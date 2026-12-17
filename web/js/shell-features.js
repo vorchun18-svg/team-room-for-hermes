@@ -177,6 +177,24 @@ function notifyNow(title, body) {
   }
 }
 
+/**
+ * Волна 38 (Д110): всплывающее уведомление о новом вопросе — только если
+ * человек включил уведомления и браузер/хозяин разрешил их показ.
+ * @returns {boolean} показано ли
+ */
+export function notifyQuestion(title, body) {
+  try {
+    if (!notifyEnabled()) return false;
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+    new Notification(String(title || 'Новый вопрос по задаче'), {
+      body: String(body || 'Нужен ваш ответ'),
+      tag: 'teamroom-question',
+      lang: 'ru',
+    });
+    return true;
+  } catch { return false; }
+}
+
 let seenCounts = null;
 
 function snapshotCounts(list) {

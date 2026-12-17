@@ -37,8 +37,9 @@ ROOM = {"id": ROOM_ID, "board": "team", "orchestrator": "team-director"}
 #: Поля строки доски — контракт W31 (старое `needs_you` оставлено для клиентов).
 ROW_FIELDS = {"id", "title", "column", "stage", "status", "assignee", "steps_done",
               "steps_total", "waiting_you", "waiting_count", "waiting_blocking",
-              "needs_you", "accepted", "parent_id", "children_count", "updated_at",
-              "summary_short"}
+              "needs_you", "accepted", "parent_id", "children_count",
+              "children_done", "children_blocked", "kind", "stage_reason",
+              "lead_summary", "updated_at", "summary_short"}
 
 
 class StageTest(unittest.TestCase):
@@ -293,8 +294,10 @@ class SandboxBoardTest(unittest.TestCase):
         self.assertGreaterEqual(payload["counts"]["total"], 4)
         columns = {row["column"] for row in payload["tasks"]}
         self.assertIn("working", columns)
-        self.assertIn("review", columns)
         self.assertIn("new", columns)
+        # W38 K1: «На проверке» только у полностью выполненной задачи (ТЗ согласовано,
+        # нет открытых пунктов и подзадач не-done), поэтому у старых фикстур её нет.
+        self.assertTrue(columns <= set(board_mod.COLUMNS + [board_mod.ARCHIVED]))
         for row in payload["tasks"]:
             self.assertEqual(set(row), ROW_FIELDS, row)
             self.assertIn(row["column"], board_mod.COLUMNS + [board_mod.ARCHIVED])
@@ -387,6 +390,8 @@ class MoveActionTest(unittest.TestCase):
         passports.invalidate()
         board_mod.clear_working(self.cfg, ROOM_ID, self.ids["done_modern"])
         board_mod.clear_working(self.cfg, ROOM_ID, self.ids["queued"])
+        board_mod.clear_review(self.cfg, ROOM_ID, self.ids["done_modern"])
+        board_mod.clear_review(self.cfg, ROOM_ID, self.ids["queued"])
 
     def _move(self, rid, to, **body):
         return self.app.h_request_actions({}, dict(body, action="move", to=to), rid)
@@ -394,15 +399,36 @@ class MoveActionTest(unittest.TestCase):
     def test_review_to_done_asks_confirm_then_accepts(self):
         """Открытые вопросы: сначала «принять и закрыть?», потом принятие."""
         from server.http_util import ApiError
+        # W38 K3: старые вопросы фикстуры done_modern без «why» привратник
+        # возвращает руководителю как непонятные (Д119). Для проверки подтверждения
+        # при принятии заводим отдельную задачу с понятным вопросом (есть «why»).
+        from tests.helpers import SimAgents
+        sa = SimAgents(self.sb)
+        rid = sa.card("Задача: приёмка с вопросом", "team-director", status="done",
+                      tenant="room:" + ROOM_ID)
+        from server import registry
+        registry.add_request(self.cfg, ROOM_ID, {
+            "root_id": rid, "title": "Задача: приёмка с вопросом",
+            "text": "нейтральный пример: химчистка", "created_at": 1793000000,
+            "kind": "root", "answers": {}})
+        sa.finish(rid, "Готово, жду ответа", {
+            "open_questions": [{"text": "Доставка на старте: самовывоз или курьер по городу?",
+                                "why": "От этого зависит цена доставки в прайсе.",
+                                "blocking": True}],
+            "next_steps": [], "stage": {"phases": []}})
+        cache_mod.invalidate()
+        status, moved, _headers = self._move(rid, "review")
+        self.assertEqual(status, 200, moved)
+        self.assertEqual(moved["board_column"], "review")
         with self.assertRaises(ApiError) as ctx:
-            self._move(self.ids["done_modern"], "done")
+            self._move(rid, "done")
         self.assertEqual(ctx.exception.status, 409)
         body = ctx.exception.payload()
         dump = json.dumps(body, ensure_ascii=False)
         self.assertIn("needs_confirm", dump)
         self.assertIn("open_questions", dump)
         self.assertRegex(dump, r'"open_questions"[^0-9]{0,8}[1-9]')
-        status, payload, _headers = self._move(self.ids["done_modern"], "done", confirm=True)
+        status, payload, _headers = self._move(rid, "done", confirm=True)
         self.assertGreaterEqual(int(payload.get("closed_questions") or 0), 1,
                                 "принятие закрывает вопросы этой задачи")
         self.assertEqual(status, 200, payload)
@@ -412,14 +438,16 @@ class MoveActionTest(unittest.TestCase):
         self.assertEqual(payload["allowed_moves"], ["working"])
         self.assertTrue(payload["accepted"])
         from server import passports
-        self.assertTrue(passports.is_accepted(self.cfg, ROOM, self.ids["done_modern"]))
+        self.assertTrue(passports.is_accepted(self.cfg, ROOM, rid))
         # у принятой задачи открытых пунктов нет — страница задачи это подтверждает
-        _status, detail, _headers = self.app.h_request_get({}, {}, self.ids["done_modern"])
+        _status, detail, _headers = self.app.h_request_get({}, {}, rid)
         self.assertEqual(detail["board_column"], "done")
         self.assertEqual(detail["allowed_moves"], ["working"])
         self.assertEqual(detail["needs_you_count"]["total"], 0)
+        self.assertEqual(detail["questions_open"], [])
 
     def test_done_to_working_returns_to_work(self):
+        self._move(self.ids["done_modern"], "review")
         self._move(self.ids["done_modern"], "done", confirm=True)
         status, payload, _headers = self._move(self.ids["done_modern"], "working")
         self.assertEqual(status, 200, payload)

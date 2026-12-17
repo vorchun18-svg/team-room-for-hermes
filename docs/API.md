@@ -8829,3 +8829,188 @@ bad_request` с русским текстом «Метка «к пункту»: 
 
 Тесты: `python -m unittest tests.test_w36_reaction tests.test_w36_spec_changes
 tests.test_w36_capabilities tests.test_w36_api -v`.
+
+### Волна 38, пакет P2 (K3, Д119 + Д101) — привратник вопросов
+
+Всё считается БЕЗ вызова LLM: нормализация текста (регистр, `ё→е`, пунктуация,
+стоп-слова), лёгкий русский стемминг, множество значимых основ, Жаккар и косинус
+по символьным триграммам. Порог настраивается: `settings` в
+`data/state/<room>/question_gate.json` (или `set_settings`) либо переменные среды
+`TEAMROOM_QUESTION_GATE_THRESHOLD`, `TEAMROOM_QUESTION_GATE_SUGGEST`,
+`TEAMROOM_QUESTION_GATE_CONFIDENT`, `TEAMROOM_QUESTION_GATE_MIN_TEXT`. Причины
+каждого решения дописываются в `data/state/<room>/question_gate_log.jsonl`.
+
+`GET /api/requests/{rid}` дополняется полями (старые `open_questions` и
+`questions_repeat` остаются для совместимости):
+
+```json
+{
+ "questions_open": [{
+   "id": "q_9fa8aecd", "text": "…", "why": "…",
+   "options": [{"id": "o1", "label": "…", "consequence": "…", "recommended": true}],
+   "recommendation": "…", "from": "team-director", "asked_at": 1797520000,
+   "linked": [{"agent": "team-coder", "card_id": "t_…"}],
+   "source": "card", "asks_count": 2, "clear": true, "clear_issues": [],
+   "blocking": true, "card_id": "t_…",
+   "suggest_close": {"message_id": "c1909", "at": 1797520360, "excerpt": "…"}
+ }],
+ "questions_closed_auto": [{
+   "id": "q_…", "text": "…",
+   "closed_by": {"message_id": "c1909", "at": 1797520360, "excerpt": "…"},
+   "reason": "answer_in_message"
+ }],
+ "questions_returned": [{
+   "id": "q_…", "text": "…", "clear": false, "clear_issues": ["…"],
+   "comment": "Вопрос непонятен: …", "returned_to_author": true,
+   "delivered": false, "agent": "team-director", "card_id": "t_…"
+ }],
+ "questions_summary": {"open": 1, "blocking": 1, "auto_closed": 1,
+                        "linked_duplicates": 0, "returned_unclear": 1,
+                        "suggested_close": 0, "hidden_duplicates": 25}
+}
+```
+
+* `questions_open` — только понятные, не дубли, не закрытые автоматически; сортировка:
+  блокирующие первыми. `asks_count = 1 + len(linked)`.
+* `clear=false` (суть короче `min_text` по умолчанию 20 знаков, нет «зачем» в `why`
+  или фразе, есть отсылка «см. свод/выше/как в п.») — вопрос в `questions_open`
+  не попадает, а возвращается автору комментарием «Вопрос непонятен: …»
+  (`questions_returned`). Доставка комментария включается вне песочницы; в
+  песочнице — `TEAMROOM_GATE_DELIVER=1` (по умолчанию выключена, чтобы чтение
+  не дёргало CLI). Повторный GET комментарий не дублирует.
+* Дубль (совпадение с открытым или уже отвеченным вопросом задачи/проекта):
+  новый вопрос не создаётся; у основного растут `linked[]` и `asks_count`,
+  счётчик `questions_summary.linked_duplicates`. Ответ владельца уходит каждой
+  привязанной карточке комментарием `[Привратник · ответ на общий вопрос <id>] …`
+  (штатный `engine_write.act(..., "comment")`, один раз на ответ).
+* `questions_closed_auto` — уверенно закрытые переоценкой (`reason`:
+  `answer_in_message`, `answer_in_answer`, `answer_in_spec`, `answer_in_svod`,
+  `already_answered`, `confirmed_close`; в `closed_by` — `message_id` или
+  `answer_id`, `at`, `excerpt`). Сомнительное совпадение даёт `suggest_close` у
+  вопроса (одна строка «похоже, ответ уже дан — закрыть?»).
+* `POST /api/requests/{rid}/questions/{qid}/reopen` — «вернуть»: снимает
+  авто-закрытие/подсказку; то же событие больше не закрывает вопрос (`200
+  {ok, action:"reopen", question_id, reopened, closed_by, message}`).
+* `POST /api/requests/{rid}/questions/{qid}/confirm-close` — подтвердить
+  подсказку (`200 {ok, action:"confirm_close", question_id, confirmed, closed,
+  message}`; можно передать `message_id`/`answer_id`/`excerpt`).
+* Переоценка вызывается после сообщения владельца (`thread.post_message`),
+  ответа (`POST …/actions {action:"answer"…}`), новой версии ТЗ/свода (по
+  изменению `spec.version` / `synthesis.version` при чтении детали). «Не знаю»
+  ответом не считается. Ручные «Не актуально / Отложить» продолжают работать.
+
+Модуль: `server/question_gate.py` (`assess`, `reassess`, `reassess_detail`,
+`reopen`, `confirm_close`, `attach`, `deliver_answer`, `on_answer`); маршруты —
+`server/routes_question_gate.py`, регистрация — `server/app.py`. Состояние —
+`data/state/<room>/question_gate.json` (связи, авто-закрытия, подсказки,
+возвращённые вопросы, номера версий ТЗ/свода); доска не переписывается.
+
+Тесты: `python -m unittest tests.test_w38_questions -v`.
+
+---
+
+## Волна 38, пакет P1 — жизненный цикл, подзадачи, «замри», прерванное (K1, K2, K4–K7)
+
+Правила автозапусков — `docs/AUTORUN.md`; модуль политики — `server/autorun_policy.py`.
+
+### K1. Жизненный цикл (`stage` / `board_column`)
+
+* Колонки: `new` («Новая») | `working` («В работе») | `review` («На проверке») |
+  `done` («Готово» — только принято человеком) | `archived`.
+* `review` — ТОЛЬКО если одновременно: корневая карточка `done`, ТЗ согласовано
+  (`detail.spec.state == "approved"`), нет открытых вопросов/решений/шагов/
+  согласований/лимитов, нет подзадач или карточек проекта в статусах не-`done`,
+  ИЛИ владелец сам перевёл `working → review` (`POST …/actions {action:"move", to:"review"}`).
+  Иначе — `working`.
+* В `review`/`done`/`archived` комната замирает: автокарточки (свод, критика,
+  сверка, уточнение) не создаются (K6).
+* Миграция — вычислением: старый `done` без согласованного ТЗ/подзадач сам
+  показывается «В работе».
+* Поля в строке `GET /api/rooms/{room}/tasks` и в `RequestDetail`:
+  `stage`, `stage_reason` (русская строка: «ждёт вашего ответа: 2»,
+  «в работе 3 из 14 подзадач», «ТЗ не согласовано»), `board_column`,
+  `board_stage`, `allowed_moves`, `project_status`, `project_status_label`.
+
+### K2. Подзадачи как в CRM (Д99, Д115, Д116)
+
+* Источник связей — объединение `data/state/<room>/projects.json` + `task_links`
+  доски (родитель→ребёнок) + «сироты» (вычислением при чтении, доска не пишется):
+  рабочая карточка комнаты, не служебная, созданная профилем руководителя /
+  `assignee` корня после старта корня; в комнате с единственным корнем — все
+  такие карточки, в комнате с несколькими корнями — только со ссылкой на
+  `root_id` в теле/workspace или совпадением метки проекта. Служебные карточки
+  («Критика ответа…», «Доработка ответа…», «Обновление свода…», «Итоговая сверка…»,
+  «Уточнение от…») — `kind:"service"`, не подзадачи и не строки доски.
+* `GET /api/rooms/{room}/tasks` — у каждой задачи: `parent_id`, `children_count`,
+  `children_done`, `children_blocked`, `kind` (`root|subtask`), `lead_summary`.
+  Рабочие подзадачи (в т.ч. сироты) — полноценные строки доски.
+* `GET /api/requests/{root}` добавляет:
+  `subtasks: [{id,title,assignee,status,stage,result_short,blocked:{kind,reason,who_unblocks}|null,updated_at,deps:[id],parent_id}]`,
+  `subtasks_summary: {total,done,working,blocked,new}`;
+  у подзадачи — `parent: {id,title,status}`, `siblings: [{id,title,status}]`,
+  `kind: "subtask"`; подзадача открывается своим `GET /api/requests/{id}`.
+* Авто-привязка: `projects.adopt_orphans(cfg, room, root_id, dry_run=True)` —
+  по умолчанию только список; инструмент
+  `python tools/adopt_orphans.py --room <room> [--root t_…] [--dry-run|--apply]`
+  (`--apply` пишет ТОЛЬКО `projects.json`, доска не меняется, идемпотентно).
+  `POST /api/requests/{rid}/messages` тоже учитывает сирот при чтении.
+
+### K4. Прерванная работа (Д113)
+
+* `GET /api/rooms/{room}/interrupted` → 
+  `{count, tasks, items:[{root_id,title,cards:[{id,title,assignee,status,reason,last_heartbeat_at,pid_dead}],since}],room,at}`
+  — только чтение доски (`mode=ro`): `running`/`claimed` с мёртвым `worker_pid`
+  или heartbeat старше 15 минут / истёкшим `claim_expires`, и `ready` с ошибкой
+  воркера (`worker_lost`, `EOFError`, «обрыв»). `count` = число карточек.
+* `POST /api/requests/{rid}/resume` → `{ok, action:"resume", root_id, resumed:[id], failed:[{id,error}], count, message}`
+  — только по кнопке; возвращает прерванные карточки в очередь штатным путём
+  `engine_write` (`card_reclaim` для running/claimed, `retry` для ready) с
+  пометкой «возобновление», идемпотентно; запись в журнал доставки
+  (`kind:"resume"`, `cards`, `note`). Завершённые карточки не трогаются.
+* При старте сервера и в тике сторожа — уведомление «Работа прервалась: N»
+  (`notify`, вид канала `error`), работу не запускает.
+
+### K5. Что ждёт человека (Д103, Д104, Д108)
+
+* `needs_you_count` (форма прежняя: `{questions,decisions,approvals,steps,blocked,total}`)
+  включает всё: лимиты входят в `blocked`; `detail["limits"]` и
+  `detail["needs_you_limits"]`.
+* Блокировка `blocked + block_kind=needs_input` → пункт
+  `{kind:"action", id, card_id, title, text, instruction, who:"owner", done_button:true, block_kind, blocking:true}`;
+  в `detail["blocked_waiting"]` те же поля; в «Сегодня» (`waiting_items`) — `kind:"action"`.
+* Остановка по лимиту/биллингу (`rate_limited`, `exit_code 75`, `HTTP 402`,
+  `Billing or credits exhausted`, `quota wall`, `Prompt tokens limit exceeded`…) →
+  `detail["limits"]` и «Сегодня»: `{kind:"limit", id:"limit:<card>", card_id, title:"<Профиль> остановлен: кончился лимит провайдера <провайдер>", text, instruction, who:"owner", profile, model, provider, change_model:true, blocking:true}`.
+* Внешние действия (`push`, установка, удаление) — только с видимым «да»
+  владельца (`autorun_policy.EXTERNAL_ACTION_RULE`, `docs/AUTORUN.md`).
+* `waiting_you: N` — в `RequestDetail` (число), в `RoomSummary` (число), в строке
+  доски — `waiting_you` (bool) + `waiting_count` (N).
+
+### K6. «Замри» и автозапуски (Д105, Д118)
+
+* `autorun_policy.may_autorun(cfg, room, rid, kind)` → `(bool, reason)`,
+  `kind ∈ {svod_update, critic_round, final_check, clarification, summary}`.
+  Причины отказа: `frozen_review`, `frozen_done`, `frozen_archived`,
+  `waiting_answer_no_new_material`, `no_new_material`, `no_spec_or_svod_change`,
+  `min_gap`, `reply_limit`, `unknown_kind`.
+* Политику спрашивают `svod_live.tick`, `critic_loop.run_step`,
+  `final_check.tick`, `thread.post_message`. Ручные кнопки («Обновить сейчас»,
+  «Проверить ответ», «На доработку») политику не спрашивают.
+* `GET /api/autorun` → `{rules:[{kind,title,min_gap_s,when}], external_action_rule, min_gap_s, max_per_reply, kinds}`;
+  `GET /api/rooms/{room}/autorun` → `{room, rules, external_action_rule, roots, updated_at, at}`
+  (read-only для экрана «Диагностика»). Состояние — `data/state/<room>/autorun.json`.
+
+### K7. Свод из карточек исполнения (Д102, Д106, Д117)
+
+* `GET /api/requests/{rid}` → `execution: {total, done, working, blocked, items:[{id,title,assignee,status,result_short,commit,file}]}`
+  (читается из подзадач K2 и их карточек/итогов, а не из переписки корня);
+  то же в `synthesis.execution` и в `picture.execution` (в т.ч. `GET …/picture`).
+* `lead_summary: "Руководитель: разбил на N подзадач, собрано M"` — в детали
+  корня и в строке доски; `project_status`/`board_column` — статус проекта по K1
+  («в работе» при незавершённых подзадачах), причина — `stage_reason`.
+* Итоги подзадач для пересборки свода (`projects.child_results_text`) берутся из
+  того же графа и результатов карточек.
+
+Тесты P1: `tests/test_w38_k1_lifecycle.py`, `test_w38_k2_subtasks.py`,
+`test_w38_k4_interrupted.py`, `test_w38_k5_needs_you.py`,
+`test_w38_k6_autorun.py`, `test_w38_k7_execution.py`.

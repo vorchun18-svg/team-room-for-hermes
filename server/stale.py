@@ -125,6 +125,10 @@ def question_state(item: dict) -> str:
         return "open"
     if item.get("dismissed"):
         return "dismissed"
+    if item.get("gate_hidden"):
+        # W38 K3: вопрос скрыт привратником (непонятен — возвращён автору, дубль
+        # привязан, ответ уже дан) — владельцу он не показывается и не ждёт его.
+        return "dismissed"
     answer = str(item.get("answer_state") or item.get("status") or "").strip().lower()
     if answer == "dismissed":
         return "dismissed"
@@ -303,7 +307,18 @@ def counts(detail: dict) -> dict:
     for item in (detail or {}).get("approvals") or []:
         if isinstance(item, dict) and item.get("needs_you"):
             out["approvals"] += 1
-    out["blocked"] = len(blocked_waiting(detail))
+    blocked_ids = set()
+    lim_items = [] if (detail or {}).get("accepted") or (detail or {}).get("archived") \
+        else [x for x in ((detail or {}).get("limits") or []) if isinstance(x, dict)]
+    for item in blocked_waiting(detail):
+        bid = str(item.get("card_id") or item.get("id") or "")
+        if bid:
+            blocked_ids.add(bid)
+    for item in lim_items:
+        bid = str(item.get("card_id") or item.get("id") or "")
+        if bid:
+            blocked_ids.add(bid)
+    out["blocked"] = len(blocked_ids)
     out["total"] = (out["questions"] + out["decisions"] + out["approvals"]
                     + out["steps"] + out["blocked"])
     return out
@@ -412,6 +427,21 @@ def decorate(detail: dict, request_status=None, auto_close=None) -> dict:
             _apply("approval", item, close, archived, accepted)
             if item.get("auto_closed"):
                 auto_closed += 1
+    # W38 фикс «без тупиков»: у принятой/архивной задачи (заморожена) ни один
+    # заблокированный узел дерева не «ждёт вас» — ни флага, ни кнопок. Иначе
+    # клиент рисовал «Сделано», а сервер отвечал 409 request_accepted, и счётчик
+    # (0) расходился с деревом (1).
+    if archived or accepted:
+        detail["needs_you"] = False
+        for node in detail.get("tree") or []:
+            if not isinstance(node, dict):
+                continue
+            if str(node.get("status") or "") != "blocked":
+                continue
+            node["needs_you"] = False
+            node["actions"] = []
+        if isinstance(detail.get("limits"), list):
+            detail["limits"] = []
     counter = counts(detail)
     detail["needs_you_count"] = counter
     # W29-P2 п.5 / W31-FIX4: число и список заблокированных карточек — один источник.
@@ -553,18 +583,60 @@ def blocked_waiting(detail) -> list:
     """Заблокированные карточки, которые правда ждут человека (без пауз сторожа).
 
     Один источник числа и списка «ждёт вашего решения» по запросу: карточка без
-    системной паузы. Возвращает ``[{id, title, assignee, actions}]``.
+    системной паузы. Возвращает ``[{id, title, assignee, actions, kind, card_id,
+    instruction, who, done_button}]`` (W38 K5а — поля действия владельцу).
     """
     out = []
+    if (detail or {}).get("accepted") or (detail or {}).get("archived"):
+        return out                      # K1: принятая/архивная задача заморожена
+    seen: set = set()
+    limit_ids = {str(x.get("card_id") or "") for x in (detail or {}).get("limits") or []
+                 if isinstance(x, dict) and x.get("card_id")}
     for node in (detail or {}).get("tree") or []:
         if not isinstance(node, dict):
             continue
         if str(node.get("status") or "") != "blocked" or is_system_pause(node):
             continue
-        out.append({"id": str(node.get("id") or ""), "title": str(node.get("title") or ""),
+        cid = str(node.get("id") or "")
+        if cid and cid in limit_ids:
+            continue                      # по этой карточке уже есть плашка лимита
+        if cid:
+            seen.add(cid)
+        reason = str(node.get("last_failure_error") or "").strip()
+        block_kind = str(node.get("block_kind") or "needs_input")
+        instruction = reason or ("Ответьте, что делать дальше — карточка продолжится." if
+                                 ("input" in block_kind.lower() or "human" in block_kind.lower())
+                                 else "Карточка остановлена — скажите, продолжать ли и что сделать.")
+        out.append({"id": cid, "title": str(node.get("title") or ""),
                     "assignee": str(node.get("assignee") or ""),
                     "actions": [str((a or {}).get("id") or "") for a in (node.get("actions") or [])
-                                if isinstance(a, dict)]})
+                                if isinstance(a, dict)],
+                    "kind": "action", "card_id": cid,
+                    "instruction": instruction, "who": "owner", "done_button": True,
+                    "block_kind": block_kind})
+    # W38 крит-фикс: подзадачи проекта K2 (в т.ч. сироты) не входят в detail.tree,
+    # но их блокировка тоже ждёт человека (иначе UAC/«да» на карточке проекта не видны).
+    for item in (detail or {}).get("subtasks") or []:
+        if not isinstance(item, dict):
+            continue
+        blocked = item.get("blocked")
+        if not isinstance(blocked, dict):
+            continue
+        cid = str(item.get("id") or "")
+        if not cid or cid in seen or cid in limit_ids:
+            continue
+        seen.add(cid)
+        block_kind = str(blocked.get("kind") or "needs_input")
+        reason = str(blocked.get("reason") or "").strip()
+        instruction = reason or ("Ответьте, что делать дальше — карточка продолжится." if
+                                 ("input" in block_kind.lower() or "human" in block_kind.lower())
+                                 else "Карточка остановлена — скажите, продолжать ли и что сделать.")
+        out.append({"id": cid, "title": str(item.get("title") or ""),
+                    "assignee": str(item.get("assignee") or ""),
+                    "actions": ["resume"],
+                    "kind": "action", "card_id": cid,
+                    "instruction": instruction, "who": "owner", "done_button": True,
+                    "block_kind": block_kind})
     return out
 
 

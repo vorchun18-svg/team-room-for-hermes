@@ -60,6 +60,9 @@ ROUTES = [
     ("request-svod", "#/room/cafe/request/t_5d0c11a2"),
     ("request-v30", "#/room/cafe/request/t_7a30b1c9"),
     ("request-long", "#/room/cafe/request/t_10e9f0a1"),
+    # Волна 38 (P3): стенд новых блоков задачи и экран «Проект целиком».
+    ("request-w38", "#/room/cafe/request/t_b38a0001"),
+    ("project-w38", "#/room/cafe/project/t_b38a0001"),
 ]
 
 WIDTHS = (360, 768, 1440)

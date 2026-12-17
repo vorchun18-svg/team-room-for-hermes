@@ -452,6 +452,8 @@ def _tree(ctx: dict, room, extra_cards: list, cfg=None, board=None) -> list:
                 "finished_at": task.get("completed_at"), "summary_md": summary,
                 "metadata": raw_meta, "comments": ctx["comments"].get(tid, []),
                 "runs": runs, "needs_human": _needs_human_node(task, ctx, tid), "error": _node_error(runs),
+                "block_kind": task.get("block_kind") or "",
+                "last_failure_error": task.get("last_failure_error") or "",
                 "model_label": _model_label(task),
                 "model_sent": _model_sent(cfg, room, task, runs, board),
                 "outside_room": bool(allowed) and bool(task.get("assignee")) and task.get("assignee") not in allowed}

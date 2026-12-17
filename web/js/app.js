@@ -9,6 +9,7 @@
 import { h } from './util.js';
 import { icon } from './icons.js';
 import { api, poll } from './api.js';
+import { ensureCss } from './ui.js';
 import { createRouter, TABS, TAB_IDS, buildHash, parseHash, tabTitle } from './router.js';
 import {
   createRouteMemory, parseRouteHash, isBareHash, planStart,
@@ -558,6 +559,8 @@ function renderTopbar(route) {
     room && room.title, roomPhase(room), room && room.project_dir,
     waitingOf(room).text,
     room && room.counts && room.counts.working,
+    room && room.counts && room.counts.needs_you,
+    room && room.waiting_you,
     room && Array.isArray(room.members) ? room.members.length : 0,
     health.get('ok'), health.get('error'), dispatcherRunning(health.get('data')),
     pick(health.get('data'), 'engine.schema_ok'), navIsOpen(), chipSignature(),
@@ -627,6 +630,16 @@ function renderTopbar(route) {
     });
     const switcher = scopeSwitcher(scope);
     if (switcher) meta.push(switcher);
+    // Волна 38 (Д110): бейдж «Ждёт вас: N» в шапке комнаты/задачи.
+    const waitN = Math.max(0, Number(room && room.counts && room.counts.needs_you)
+      || Number(room && room.waiting_you) || 0);
+    if (waitN > 0) {
+      ensureCss('css/w38.css');
+      meta.push(h('span', {
+        class: 'chip chip--warn w38-wait-badge topbar__wait', 'data-wait-badge': String(waitN),
+        title: 'Сколько вопросов, действий и лимитов ждёт вашего участия в комнате',
+      }, icon('person', { size: 11 }), 'Ждёт вас: ' + waitN));
+    }
 
     // Д2 + W10: на всех вкладках комнаты (и на странице запроса) место в шапке
     // занято всегда — «Настройки комнаты» и папка проекта. Путь задан → «Открыть

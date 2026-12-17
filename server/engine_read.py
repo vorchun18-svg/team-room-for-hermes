@@ -65,7 +65,136 @@ __all__ = [
     "EngineError", "health", "dispatcher_status", "list_roots", "list_candidates",
     "request_summary", "request_detail", "card_metadata", "request_states", "team_state", "needs_human", "task_events",
     "is_decomposed", "root_assignee_status", "today_states", "waiting_candidates",
+    "tasks_of_tenant", "board_links", "task_facts",
 ]
+
+
+def tasks_of_tenant(cfg, board, tenant, *, limit: int = 500,
+                    include_archived: bool = False) -> list[dict]:
+    """Карточки комнаты одним чтением (W38 K2/K4/K5): ``mode=ro``, без моделей.
+
+    Нужны связям «проект → подзадачи» (сироты), прерванной работе и остановкам
+    по лимитам: всё это живёт в ``tasks`` доски, а не только в реестре комнаты.
+    Поля — плоский словарь; отсутствующие в старой схеме колонки — ``None``.
+    """
+    tenant = str(tenant or "")
+    if not tenant:
+        return []
+    fields = ("id", "title", "body", "assignee", "status", "tenant", "created_by",
+              "created_at", "started_at", "completed_at", "workspace_path", "idempotency_key",
+              "last_failure_error", "consecutive_failures", "max_retries", "block_kind",
+              "model_override", "provider_override", "reasoning_effort")
+    extra = ("worker_pid", "last_heartbeat_at", "claim_expires")
+    try:
+        with _conn(cfg, board) as con:
+            _require_tables(con, "tasks")
+            have = _cols(con, "tasks")
+            if "tenant" not in have:
+                return []
+            wanted = [name for name in fields + extra if name in have]
+            where = "COALESCE(tenant,'') = ?"
+            if not include_archived:
+                where += " AND COALESCE(status,'') <> 'archived'"
+            rows = con.execute(
+                "SELECT %s FROM tasks WHERE %s ORDER BY created_at, id LIMIT ?"
+                % (", ".join(wanted), where),
+                (tenant, max(1, min(int(limit or 500), 2000)))).fetchall()
+            out = []
+            for row in rows:
+                data = {name: row[name] for name in wanted}
+                data["id"] = str(data.get("id") or "")
+                data.setdefault("body", "")
+                data.setdefault("workspace_path", "")
+                data.setdefault("created_by", "")
+                data.setdefault("idempotency_key", "")
+                data.setdefault("block_kind", "")
+                data.setdefault("last_failure_error", "")
+                out.append(data)
+            return out
+    except EngineError:
+        raise
+    except sqlite3.Error:
+        return []
+
+
+def board_links(cfg, board, ids=None) -> list[dict]:
+    """Связи ``task_links`` доски (W38 K2): ``[{parent, child}]``, только чтение."""
+    ids = [str(i) for i in _as_list(ids) if i]
+    try:
+        with _conn(cfg, board) as con:
+            if not _cols(con, "task_links"):
+                return []
+            rows = con.execute("SELECT parent_id, child_id FROM task_links").fetchall()
+    except EngineError:
+        return []
+    except sqlite3.Error:
+        return []
+    wanted = set(ids) if ids else None
+    out = []
+    for row in rows:
+        parent, child = str(row["parent_id"] or ""), str(row["child_id"] or "")
+        if not parent or not child:
+            continue
+        if wanted is not None and parent not in wanted and child not in wanted:
+            continue
+        out.append({"parent": parent, "child": child})
+    return out
+
+
+def task_facts(cfg, board, ids) -> dict:
+    """Лёгкие факты карточек для подзадач/исполнения (W38 K2/K7): без дерева.
+
+    ``{task_id: {id,title,status,assignee,created_at,started_at,completed_at,
+    summary,metadata,artifacts}}`` — последние непустые ``summary``/``metadata``
+    запусков одним проходом по ``task_runs``. Сбой чтения — пустой словарь.
+    """
+    ids = [str(i) for i in _as_list(ids) if i]
+    if not ids:
+        return {}
+    out: dict = {}
+    try:
+        with _conn(cfg, board) as con:
+            _require_tables(con, "tasks")
+            for chunk in _chunks(ids):
+                for tid, row in _task_rows(con, chunk).items():
+                    out[tid] = {"id": tid, "title": row.get("title") or "",
+                                "status": row.get("status") or "",
+                                "assignee": row.get("assignee") or "",
+                                "created_at": row.get("created_at"),
+                                "started_at": row.get("started_at"),
+                                "completed_at": row.get("completed_at"),
+                                "block_kind": row.get("block_kind") or "",
+                                "last_failure_error": row.get("last_failure_error") or "",
+                                "model_override": row.get("model_override") or "",
+                                "provider_override": row.get("provider_override") or "",
+                                "last_run_status": "", "last_run_outcome": "",
+                                "last_run_error": "", "summary": "", "metadata": {}}
+                    ph = ", ".join("?" * len(chunk))
+                    try:
+                        rows = con.execute(
+                            "SELECT task_id, status, outcome, error, summary, metadata FROM task_runs "
+                            "WHERE task_id IN (%s) ORDER BY COALESCE(ended_at, started_at, 0), id"
+                            % ph, chunk).fetchall()
+                    except sqlite3.Error:
+                        rows = []
+                    for r in rows:
+                        tid = str(r["task_id"] or "")
+                        if tid not in out:
+                            continue
+                        text = str(r["summary"] or "")
+                        if text.strip():
+                            out[tid]["summary"] = text
+                        out[tid]["last_run_status"] = str(r["status"] or "")
+                        out[tid]["last_run_outcome"] = str(r["outcome"] or "")
+                        out[tid]["last_run_error"] = str(r["error"] or "")
+                        meta = _json(r["metadata"])
+                        if isinstance(meta, dict) and meta:
+                            out[tid]["metadata"] = meta
+    except EngineError:
+        return {}
+    except sqlite3.Error:
+        return {}
+    return out
 
 
 # «metadata → UI» живёт в read_view.py; имена оставлены как были — на них
@@ -335,6 +464,60 @@ def _load(cfg, board, root_id, room=None, extra_cards=None, enabled=None, answer
         superseded = _answers.superseded_decisions(versions) if versions else {}
         critic = _critic_block(nodes, extra, room_dict, ctx, enabled)
         status, reason = _status(ctx["tasks"][root_id], nodes, questions, critic)
+        # W38 K1: сколько открытых пунктов у задачи (вопросы/решения/шаги) —
+        # для колонки «На проверке» без сборки полной детали на доске.
+        # W38 фикс критика: считаем ТОЛЬКО реально ждущие вопросы — состояние
+        # ответа живёт в `answer_state` (а не `state`), плюс привратник K3 мог
+        # вернуть вопрос автору / закрыть ответом / привязать дублем (эти id
+        # лежат в состоянии комнаты `question_gate.json`). Иначе доска считала
+        # отвеченные вопросы открытыми («ждёт вашего ответа: 26» при 0 видимых).
+        open_counts = {"questions": 0, "decisions": 0, "steps": 0}
+        gate_hidden: set = set()
+        gate_mod = None
+        try:
+            from . import question_gate as gate_mod  # noqa: F401
+            room_id = str((room_dict or {}).get("id") or "")
+            if not room_id:
+                tenant = str(((ctx.get("tasks") or {}).get(root_id) or {}).get("tenant") or "")
+                room_id = tenant[5:] if tenant.startswith("room:") else ""
+            if cfg is not None and room_id:
+                state = gate_mod.read_state(cfg, room_id)
+                req_state = ((state.get("requests") or {}).get(str(root_id)) or {})
+                for pool_key in ("returned", "closed_auto", "duplicates"):
+                    pool = req_state.get(pool_key)
+                    if isinstance(pool, dict):
+                        gate_hidden.update(str(qid) for qid in pool.keys())
+        except Exception:  # noqa: BLE001 - привратник вторичен для счётчика
+            gate_hidden = set()
+        closed_answers = ("answered", "sent", "received", "applied", "no_change",
+                          "replied_text", "dismissed", "postponed")
+        for q in questions:
+            if not isinstance(q, dict) or q.get("answered") or q.get("dismissed") \
+                    or q.get("auto_closed"):
+                continue
+            answer_state = str(q.get("answer_state") or "").strip().lower()
+            state_value = str(q.get("state") or "").strip().lower()
+            if answer_state in closed_answers or state_value in (
+                    "answered", "dismissed", "closed", "postponed"):
+                continue
+            qid = str(q.get("id") or "")
+            if qid and qid in gate_hidden:
+                continue
+            if gate_mod is not None:
+                try:
+                    clear, _issues = gate_mod.clear_check(q)
+                    if not clear:
+                        continue
+                except Exception:  # noqa: BLE001
+                    pass
+            open_counts["questions"] += 1
+        for d in _decisions(canon, root_id, int((synth or {}).get("at") or 0) if isinstance(synth, dict) else 0):
+            if isinstance(d, dict) and str(d.get("status") or "proposed") not in (
+                    "accepted", "rejected", "dismissed", "superseded"):
+                open_counts["decisions"] += 1
+        for s in _steps(canon):
+            if isinstance(s, dict) and str(s.get("state") or "open") not in ("done", "cancelled", "dismissed"):
+                open_counts["steps"] += 1
         # `needs_you` — флаг «нужен человек»: статус needs_you ИЛИ заблокированная карточка,
         # ИЛИ неотвечённый вопрос Михаилу в последней версии ответа (решение контракта:
         # у завершённого запроса вопрос не перебивает `done`, но флаг и счётчик растут).
@@ -345,11 +528,12 @@ def _load(cfg, board, root_id, room=None, extra_cards=None, enabled=None, answer
     return {"ctx": ctx, "nodes": nodes, "synth": synth, "canon": canon, "warnings": warns,
             "questions": questions, "critic": critic, "status": status, "reason": reason,
             "needs_you": needs_you, "timeline": timeline, "room": room_dict,
-            "hidden_questions": hidden_questions, "versions": versions, "superseded": superseded}
+            "hidden_questions": hidden_questions, "versions": versions, "superseded": superseded,
+            "open_counts": open_counts}
 
 
 def _summary_fields(ctx, nodes, status, reason, extra, critic=None, room=None, needs_you=None,
-                    canon=None) -> dict:
+                    canon=None, open_counts=None) -> dict:
     root, runs = ctx["tasks"][ctx["root_id"]], ctx["runs"].get(ctx["root_id"], [])
     last = _last_ok(runs) or (runs[-1] if runs else None)
     started = root.get("started_at") or (last or {}).get("started_at")
@@ -385,7 +569,8 @@ def _summary_fields(ctx, nodes, status, reason, extra, critic=None, room=None, n
             "started_at": started, "finished_at": finished, "duration_s": duration,
             "progress": _progress(nodes, status), "assignee": assignee,
             "needs_you": bool(needs_you), "preview": _preview(visible_text(root.get("body") or "")),
-            "archived": root.get("status") == "archived"}
+            "archived": root.get("status") == "archived",
+            "open_counts": dict(open_counts or {"questions": 0, "decisions": 0, "steps": 0})}
 
 
 def request_summary(cfg, board, root_id, extra_cards=None, room=None, critic=None, answers=None) -> dict:
@@ -394,7 +579,7 @@ def request_summary(cfg, board, root_id, extra_cards=None, room=None, critic=Non
     data = _load(cfg, board, root_id, room, extra, critic, answers)
     return _summary_fields(data["ctx"], data["nodes"], data["status"], data["reason"], extra,
                            data["critic"], room=data["room"], needs_you=data["needs_you"],
-                           canon=data["canon"])
+                           canon=data["canon"], open_counts=data.get("open_counts"))
 
 
 def _slim_runs(nodes: list) -> None:

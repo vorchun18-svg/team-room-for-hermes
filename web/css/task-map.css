@@ -88,7 +88,7 @@
   border: 1px solid var(--ui-stroke-secondary);
   background: var(--ui-bg-editor);
   overflow: hidden;
-  overscroll-behavior: contain;
+  overscroll-behavior: auto;
   touch-action: none;
 }
 

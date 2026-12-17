@@ -105,6 +105,39 @@ def tree_ids(cfg, board: str, root_id: str, limit: int = 400) -> set[str]:
     return ids
 
 
+def _project_owned(cfg, board: str, root_id: str, task_id: str) -> bool:
+    """Карточка — подзадача проекта этого запроса по графу K2 (сироты вне task_links).
+
+    W38 крит-фикс: `tree_ids` читает только task_links; подзадачи-сироты
+    (K2/Д116) в них не связаны с корнем, и `unblock`/«Сделано» отвечал 404.
+    """
+    try:
+        try:
+            from . import rooms as rooms_mod
+            from . import projects as projects_mod
+        except ImportError:  # pragma: no cover
+            import rooms as rooms_mod            # type: ignore
+            import projects as projects_mod      # type: ignore
+        for room in rooms_mod.list_rooms(cfg, include_archived=True) or []:
+            if not isinstance(room, dict):
+                continue
+            rb = str(room.get("board") or "")
+            if rb and board and rb != str(board):
+                continue
+            try:
+                g = projects_mod._graph(cfg, room, root_id)
+            except Exception:  # noqa: BLE001
+                continue
+            if root_id not in (g.get("nodes") or {}):
+                continue
+            if task_id in (g.get("parents") or {}) or task_id in (g.get("children") or {}).get(root_id, []) \
+                    or task_id in projects_mod._descendants(g, root_id):
+                return True
+    except Exception:  # noqa: BLE001 - проверка вторична, отказ безопаснее
+        return False
+    return False
+
+
 def assert_owned(cfg, board: str, root_id: str, task_id, extra_ids=None) -> str:
     """task_id обязан входить в дерево ИМЕННО этого запроса (иначе not_found)."""
     text = assert_task_id(task_id)
@@ -116,7 +149,7 @@ def assert_owned(cfg, board: str, root_id: str, task_id, extra_ids=None) -> str:
             value = item
         if value:
             allowed.add(str(value))
-    if text not in allowed:
+    if text not in allowed and not _project_owned(cfg, board, str(root_id), text):
         raise EngineWriteError("not_found", "Карточка не принадлежит этому запросу.",
                                detail={"reason": "foreign_task", "task_id": text,
                                        "rid": str(root_id)})

@@ -889,6 +889,18 @@ class WriteRoutes:
             updated[qid] = record
             answers = updated
             self._save_answers(room, rid, answers)
+            # W38-P2 (K3, Д119): ответ владельца — доставка привязанным дублям и
+            # переоценка остальных открытых вопросов (без моделей).
+            if not need_explanation and not unknown:
+                try:
+                    try:
+                        from . import question_gate as gate_mod
+                    except ImportError:         # pragma: no cover - плоский импорт
+                        import question_gate as gate_mod  # type: ignore
+                    gate_mod.on_answer(self.cfg, room, rid, qid, user_text, at=at,
+                                       question=question, answer_id=qid)
+                except Exception as exc:        # noqa: BLE001 - ответ важнее переоценки
+                    self.log.warning("привратник вопросов после ответа %s: %s" % (rid, exc))
             # Волна 34 (A2): ответ «Продолжить» на вопрос о потолке стоимости возвращает
             # остановленную ПО ЛИМИТУ карточку в работу (штатный `card_resume`, свой
             # реестр остановленных по лимиту; ручные остановки не трогаем).
@@ -2194,9 +2206,25 @@ class WriteRoutes:
         except Exception as exc:  # noqa: BLE001
             self.log.warning("дерево %s не прочиталось: %s" % (rid, exc))
             return None
+        # W38 K2/критик-фикс: подзадачи проекта (сироты вне task_links) — тоже
+        # карточки этой задачи; без attach их id не попадали в белый список.
+        try:
+            view = getattr(self, "_project_view", None)
+            if callable(view):
+                view(room, rid, rec, detail)
+        except Exception:  # noqa: BLE001 - проверка владения ниже всё равно строгая
+            pass
         for node in detail.get("tree") or []:
             if isinstance(node, dict) and node.get("id"):
                 allowed.add(str(node["id"]))
+        # W38 K2/критик-фикс: подзадачи проекта (в т.ч. сироты вне task_links)
+        # — полноценные карточки этой задачи; кнопка «Сделано» → unblock по ним.
+        for sub in detail.get("subtasks") or []:
+            if isinstance(sub, dict) and sub.get("id"):
+                allowed.add(str(sub["id"]))
+        parent = detail.get("parent")
+        if isinstance(parent, dict) and parent.get("id"):
+            allowed.add(str(parent["id"]))
         return allowed
 
     def _room_profiles(self, room: dict) -> set:
@@ -2713,7 +2741,8 @@ class WriteRoutes:
                     room, rid, rec.get("text") or "", rec.get("title") or "",
                     bool(rec.get("critic")), rec.get("mode") or "auto", rec.get("answers"))
                 return 200, payload, {"Cache-Control": "no-store"}
-            if blocking:
+            confirm = isinstance(body, dict) and body.get("confirm") is True
+            if blocking and not confirm:
                 raise err(409, "Работа ещё ждёт вашего ответа: %d вопрос(а) блокируют "
                                "задачу. Ответьте — и её можно будет принять"
                           % len(blocking), code="needs_answer", rid=rid,
@@ -2794,10 +2823,13 @@ class WriteRoutes:
         confirm = body.get("confirm") is True
         board = room.get("board") or self.board
         status = ""
+        board_status = ""
         try:
             states = self.call("engine_read", "today_states", ((self.cfg, board, [rid]), {})) or {}
-            status = str((states.get(rid) or {}).get("status") or "")
+            board_status = str((states.get(rid) or {}).get("status") or "")
+            status = board_status
         except Exception:  # noqa: BLE001 — статус узнаем из сводки
+            board_status = ""
             status = ""
         status = self._request_status(room, rid, rec) or status
         try:
@@ -2815,7 +2847,8 @@ class WriteRoutes:
                          if allowed else "переносить вручную нечего — работой управляет система"),
                       code="bad_move", rid=rid, from_column=column,
                       allowed_moves=allowed)
-        # открытые вопросы: принятие при них — только с подтверждением
+        # открытые пункты (вопросы/заблокированные карточки/лимиты): принятие при
+        # них — только с подтверждением человека (K1/Д114).
         open_questions = 0
         if to == "done":
             try:
@@ -2827,14 +2860,14 @@ class WriteRoutes:
             except Exception:  # noqa: BLE001 — вопросы вторичны
                 items = []
             open_questions = len([i for i in items if isinstance(i, dict)
-                                  and str(i.get("kind") or "") == "question"])
+                                  and bool(i.get("blocking") or str(i.get("kind") or "") == "question")])
             if open_questions and not confirm:
                 raise err(409, "У задачи %d открытых вопрос(а). Принять и закрыть их?"
                           % open_questions, code="needs_confirm", rid=rid,
                           needs_confirm=True, open_questions=open_questions)
         if to == "done":
             status_code, payload, headers = self._accept_action(
-                room, rec, rid, {"note": comment}, "accept")
+                room, rec, rid, {"note": comment, "confirm": confirm}, "accept")
             if isinstance(payload, dict):
                 payload["action"] = "move"
                 payload["to"] = "done"
@@ -2842,26 +2875,44 @@ class WriteRoutes:
                 payload["board_column"] = "done"
                 payload["allowed_moves"] = board_mod.allowed_moves("done")
                 payload["closed_questions"] = open_questions
-            try:
-                board_mod.clear_working(self.cfg, room.get("id"), rid)
-            except Exception:  # noqa: BLE001 — метка вторична
-                pass
+            for clear in (board_mod.clear_working, board_mod.clear_review):
+                try:
+                    clear(self.cfg, room.get("id"), rid)
+                except Exception:  # noqa: BLE001 — метка вторична
+                    pass
             return status_code, payload, headers
         # --- возврат в работу: done→working и review→working
         warnings = []
         if accepted:
             passports_mod.reopen(self.cfg, room, rid, by=AUTHOR_MAXIM)
         if to == "review":
-            board_action = "request_review"
-        elif str(status or "") in ("review", "reviewing", "synthesizing", "done"):
+            board_status = str(board_status or status or "")
+            if board_status in ("done", "archived"):
+                # Корневая карточка уже done/в архиве — двигать на доске нечего:
+                # ручное «На проверке» держит метка комнаты (K1/Д114), без ложного
+                # предупреждения «доска не переставлена».
+                board_action = ""
+                try:
+                    board_mod.clear_working(self.cfg, room.get("id"), rid)
+                    board_mod.mark_review(self.cfg, room.get("id"), rid, note=comment)
+                except Exception as exc:  # noqa: BLE001 — метка вторична
+                    self.log.warning("перенос %s: метка «на проверке»: %s" % (rid, exc))
+            else:
+                board_action = "request_review"
+                try:
+                    board_mod.clear_working(self.cfg, room.get("id"), rid)
+                    board_mod.mark_review(self.cfg, room.get("id"), rid, note=comment)
+                except Exception as exc:  # noqa: BLE001 — метка вторична
+                    self.log.warning("перенос %s: метка «на проверке»: %s" % (rid, exc))
+        elif str(board_status or status or "") in ("review", "reviewing", "synthesizing"):
             board_action = "rework"
         else:
-            board_action = ""       # карточка уже в очереди/работе — доску не трогаем
+            board_action = ""       # карточка уже в очереди/работе/done — доску не трогаем
         if board_action:
             try:
                 self.call("engine_write", "act",
                           ((self.cfg, board, rid, board_action),
-                           {"task_id": rid, "text": comment}))
+                           {"task_id": rid, "text": comment or "Возвращена в работу из проверки"}))
             except Exception as exc:  # noqa: BLE001 — метка важнее доски
                 self.log.warning("перенос %s: доска не переставлена: %s" % (rid, exc))
                 warnings.append({"code": "board_not_moved",
@@ -2870,6 +2921,7 @@ class WriteRoutes:
                                             "на доске оно обновится следующим проходом."})
         if to == "working":
             try:
+                board_mod.clear_review(self.cfg, room.get("id"), rid)
                 board_mod.mark_working(self.cfg, room.get("id"), rid, note=comment)
             except Exception as exc:  # noqa: BLE001
                 self.log.warning("перенос %s: метка «в работе»: %s" % (rid, exc))

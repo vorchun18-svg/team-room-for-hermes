@@ -660,6 +660,27 @@ class Watcher:
                                   "error": detail.get("error") or rec.get("last_error") or "",
                                   "title": detail.get("title_short") or detail.get("title") or "",
                                   "needs_you": needs_you})
+                    # W38 K1/K6: «замри» — в «На проверке»/«Готово»/«Архиве» ни одной
+                    # автокарточки и ни одного вызова модели; ingest версии (без модели)
+                    # всё же догоняем, чтобы шаги попали в бэклог.
+                    frozen_col = ""
+                    try:
+                        frozen_col = str(self.app.fn("tasks_board", "column_for")(
+                            self.cfg, room, root_id, status=status,
+                            accepted=bool(detail.get("accepted")),
+                            archived=bool(detail.get("archived")), detail=detail) or "")
+                    except Exception:  # noqa: BLE001 - колонка вторична
+                        frozen_col = ""
+                    if frozen_col in ("review", "done", "archived"):
+                        stats["frozen"] = int(stats.get("frozen") or 0) + 1
+                        try:
+                            if not self._delivery_hold(room, rec, detail) and \
+                                    self._ingest(room, root_id, rec, detail):
+                                stats["ingested"] += 1
+                                changed = True
+                        except Exception:  # noqa: BLE001 - ingest вторичен
+                            pass
+                        continue
                     if needs_you:
                         need_roots.append(str(root_id))
                     # 1) цикл критика — ДЛЯ ВСЕХ запросов (иначе пост-синтезный критик
@@ -747,6 +768,20 @@ class Watcher:
                 facts.append({"kind": "waiting", "room": room_id, "room_name": room.get("name") or "",
                               "count": int(counters["needs_you"]), "roots": need_roots,
                               "title": ""})
+            # W38 K4: прерванная работа комнаты — уведомление «Работа прервалась: N»
+            # (только чтение доски, работу не запускает; кнопка — в задаче).
+            try:
+                intr = self.app.fn("interrupted", "collect")(self.cfg, room) or {}
+                if int(intr.get("count") or 0) > 0:
+                    stats["interrupted"] = int(stats.get("interrupted") or 0) + int(intr["count"])
+                    facts.append({"kind": "interrupted", "room": room_id,
+                                  "room_name": room.get("name") or room_id,
+                                  "count": int(intr["count"]),
+                                  "roots": [i.get("root_id") for i in (intr.get("items") or [])][:5]})
+            except Exception as exc:  # noqa: BLE001 - уведомление вторично
+                if not _module_missing(exc):
+                    stats["errors"] += 1
+                    self._fail("прерванная работа %s" % room_id, exc)
             # 4) карта проекта (WAVE 9): очередь направлений — одна строка, ошибки не валят тик
             try:
                 self.app.call("plan", "tick", ((self.cfg, room_id), {"room": room}))

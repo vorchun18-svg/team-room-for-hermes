@@ -433,6 +433,35 @@ export function expandAllSections() {
   return n;
 }
 
+/**
+ * Свернуть или развернуть ВСЕ живые блоки страницы (кнопки «Свернуть всё /
+ * Развернуть всё», Д111). В отличие от печати, выбор человека запоминается:
+ * блоки остаются в выбранном состоянии и после перерисовки страницы.
+ *
+ * @param {boolean} open true — развернуть, false — свернуть
+ * @param {{requestId?:string, persist?:boolean}} [opts]
+ * @returns {number} сколько блоков переключено
+ */
+export function setAllSections(open, opts = {}) {
+  const o = opts || {};
+  const rid = String(o.requestId || '');
+  let n = 0;
+  for (const [id, ctl] of Array.from(LIVE)) {
+    try {
+      if (ctl.element && ctl.element.isConnected === false) { LIVE.delete(id); continue; }
+      if (rid && String(ctl.requestId || '') !== rid) continue;
+      ctl.setOpen(open === true, { persist: o.persist !== false });
+      n += 1;
+    } catch (err) { console.warn('[section] setAll:', err); }
+  }
+  return n;
+}
+
+/** Свернуть все блоки страницы (Д111). */
+export function collapseAllSections(opts = {}) {
+  return setAllSections(false, opts);
+}
+
 /** Сколько живых блоков (тесты, отчёт). */
 export function liveSections() {
   return Array.from(LIVE.values()).map((ctl) => ({ key: ctl.key, requestId: ctl.requestId, open: ctl.isOpen() }));
@@ -464,5 +493,6 @@ function hookPrint() {
 
 export default {
   createSection, sectionDefaults, pendingApprovals, treeSummaryChips, artifactsSummaryChips,
-  treeProblems, artifactsSummary, expandAllSections, liveSections, COLLAPSE_CSS,
+  treeProblems, artifactsSummary, expandAllSections, collapseAllSections, setAllSections,
+  liveSections, COLLAPSE_CSS,
 };

@@ -399,6 +399,21 @@ def _candidates(facts, state: dict, now: int, port=None) -> list[dict]:
                 "%s · %s" % (room_name, _clean(fact.get("title"), 120) or "изменения"),
                 request_url(port, room, ""),
                 "duty:%s:%s:%s" % (room, job, run), now))
+        elif kind == "interrupted":
+            # W38 K4: «Работа прервалась: N» — уведомление без запуска работы.
+            try:
+                count = max(0, int(fact.get("count") or 0))
+            except (TypeError, ValueError):
+                count = 0
+            if count > 0:
+                roots = sorted({_safe_id(one) for one in (fact.get("roots") or []) if _safe_id(one)})
+                single = roots[0] if len(roots) == 1 else ""
+                out.append(_candidate(
+                    "error", room, room_name, single,
+                    "Работа прервалась: %d" % count,
+                    "%s · работа оборвалась — откройте задачу и нажмите «Продолжить работу»" % room_name,
+                    request_url(port, room, single),
+                    "interrupted:%s:%d:%s" % (room, count, _short_hash(",".join(roots))), now))
     return out
 
 

@@ -223,12 +223,38 @@ def _state_problems(detail: dict, rid: str) -> list[dict]:
     return problems
 
 
+def _is_frozen(detail: dict) -> bool:
+    """Задача заморожена (принята/в архиве) — её пункты ждать некому (W30-D1)."""
+    return bool((detail or {}).get("accepted") or (detail or {}).get("archived"))
+
+
+def _blocked_subtasks(detail: dict) -> list[dict]:
+    """Записи ``subtasks[]`` с блокировкой (W38 K2: сироты вне ``tree``)."""
+    out: list[dict] = []
+    for item in (detail or {}).get("subtasks") or []:
+        if isinstance(item, dict) and isinstance(item.get("blocked"), dict) \
+                and str(item.get("id") or ""):
+            out.append(item)
+    return out
+
+
+def _limit_items(detail: dict) -> list[dict]:
+    """Пункты остановки по лимиту (W38 K5, ``kind: limit``)."""
+    return [item for item in (detail or {}).get("limits") or [] if isinstance(item, dict)]
+
+
+def _limit_card_ids(detail: dict) -> set:
+    """id карточек, по которым уже есть плашка лимита (их не дублирует blocked)."""
+    return {str(item.get("card_id") or "") for item in _limit_items(detail)
+            if item.get("card_id")}
+
+
 def _counter_problems(detail: dict, rid: str) -> list[dict]:
     """`needs_you_count` должен совпадать с числом пунктов, которые правда ждут (§1).
 
     W31-FIX4: в наборе — и заблокированные карточки (`blocked`), тот же список, что
-    в правой колонке и на доске. Раньше они считались в статусе «нужен ваш ответ» и
-    в «Сегодня», но не в счётчике задачи: человек видел «ждёт вас» и ноль в блоке.
+    в правой колонке и на доске. W38: тот же набор — из дерева, подзадач проекта
+    (K2, в т.ч. сироты) и плашек лимитов (K5); у принятой/архивной задачи — 0.
     """
     counter = detail.get("needs_you_count")
     if not isinstance(counter, dict):
@@ -255,10 +281,26 @@ def _counter_problems(detail: dict, rid: str) -> list[dict]:
     for item in detail.get("approvals") or []:
         if isinstance(item, dict) and item.get("needs_you"):
             actual["approvals"] += 1
-    # Заблокированные карточки: ждут человека все, кроме системных пауз сторожа,
-    # и только те, у которых есть кнопка (иначе это скажет check_blocked_cards).
-    actual["blocked"] = len([node for node in _blocked_cards(detail)
-                             if not is_system_pause(node) and _actions(node)])
+    # Заблокированные карточки — один набор из дерева, подзадач проекта и лимитов
+    # (W38 K2/K5). Системные паузы сторожа не ждут человека; у замороженной
+    # задачи (принята/архив) не ждёт ни одна.
+    if not _is_frozen(detail):
+        blocked_ids: set = set()
+        for node in _blocked_cards(detail):
+            if is_system_pause(node):
+                continue
+            ident = str(node.get("id") or "")
+            if ident:
+                blocked_ids.add(ident)
+        for sub in _blocked_subtasks(detail):
+            ident = str(sub.get("id") or "")
+            if ident:
+                blocked_ids.add(ident)
+        for item in _limit_items(detail):
+            ident = str(item.get("card_id") or item.get("id") or "")
+            if ident:
+                blocked_ids.add(ident)
+        actual["blocked"] = len(blocked_ids)
     for key in ("questions", "decisions", "approvals", "steps"):
         if counter.get(key) != actual[key]:
             problems.append({"request_id": rid, "kind": "counter", "id": "", "card_state": "",
@@ -304,19 +346,62 @@ def check_blocked_cards(detail: dict, request_id: str = "") -> list[dict]:
     карточка — такой же пункт: раньше она считалась в «1 задача ждёт вашего решения»,
     но не показывалась нигде, а в правой колонке была ссылка на пустую вкладку.
 
+    W38 K2/K5: тот же пункт бывает подзадачей проекта (сиротой вне `tree`) и
+    плашкой лимита (`kind: limit`). Их списки — `blocked_waiting[]` и `limits[]`.
+
     Что проверяется:
 
-    * у узла `status == "blocked"` есть непустой `actions[]`;
+    * у узла `status == "blocked"` (дерево, не системная пауза) есть непустой `actions[]`;
     * у обычной карточки среди кнопок есть «дать указание» (`instruct`) — без неё
       человек не может сказать, что делать дальше;
     * у системной паузы сторожа есть «снять сейчас» (`resume`);
+    * у заблокированной подзадачи проекта (вне `tree`) есть рабочее действие
+      «Сделано» (`done_button` + `card_id`) в `blocked_waiting[]`;
+    * у пункта лимита (`limits[]`) есть карточка и действие «Сменить модель»
+      (`change_model`);
     * `needs_you_blocked` (серверное число) равно числу карточек без системной паузы;
-    * `blocked_waiting[]`, если он есть, совпадает с этими карточками по id.
+    * `blocked_waiting[]`, если он есть, совпадает с этими карточками по id;
+    * у замороженной задачи (принята/в архиве) заблокированные карточки не ждут
+      человека: ни флага/кнопок, ни списка, ни счётчика.
     """
     rid = str(request_id or (detail or {}).get("id") or "")
     problems: list[dict] = []
-    cards = _blocked_cards(detail if isinstance(detail, dict) else {})
-    waiting = [node for node in cards if not is_system_pause(node)]
+    if not isinstance(detail, dict):
+        return problems
+    cards = _blocked_cards(detail)
+    subs = _blocked_subtasks(detail)
+    limits = _limit_items(detail)
+    limit_ids = _limit_card_ids(detail)
+    listed = detail.get("blocked_waiting")
+    frozen = _is_frozen(detail)
+    if frozen:
+        for node in cards:
+            ident = str(node.get("id") or "")
+            if node.get("needs_you") or _actions(node):
+                problems.append({"request_id": rid, "kind": "blocked", "id": ident,
+                                 "card_state": "blocked",
+                                 "why": "задача принята или в архиве — заморожена, "
+                                        "а заблокированная карточка всё ещё предлагает действие",
+                                 "text": str(node.get("title") or "")[:160]})
+        for item in limits:
+            problems.append({"request_id": rid, "kind": "limit",
+                             "id": str(item.get("id") or ""), "card_state": "",
+                             "why": "у замороженной задачи пункт лимита не должен ждать",
+                             "text": str(item.get("title") or item.get("text") or "")[:160]})
+        counted = detail.get("needs_you_blocked")
+        if isinstance(counted, int) and counted != 0:
+            problems.append({"request_id": rid, "kind": "blocked-counter", "id": "",
+                             "card_state": "",
+                             "why": "число заблокированных карточек «%d», а задача заморожена (0)"
+                                    % (counted,), "text": ""})
+        if isinstance(listed, list) and listed:
+            problems.append({"request_id": rid, "kind": "blocked-counter", "id": "",
+                             "card_state": "",
+                             "why": "список «ждёт решения» (%d) у замороженной задачи должен быть пуст"
+                                    % (len(listed),), "text": ""})
+        return problems
+
+    # Дерево: у каждой blocked-карточки — кнопки (кроме системных пауз — у них resume).
     for node in cards:
         ident = str(node.get("id") or "")
         actions = [str((a or {}).get("id") or "") for a in (node.get("actions") or [])
@@ -324,31 +409,90 @@ def check_blocked_cards(detail: dict, request_id: str = "") -> list[dict]:
         actions = [a for a in actions if a]
         system = is_system_pause(node)
         if not actions:
-            problems.append({"request_id": rid, "kind": "blocked", "id": ident, "card_state": "blocked",
+            problems.append({"request_id": rid, "kind": "blocked", "id": ident,
+                             "card_state": "blocked",
                              "why": "заблокированная карточка без единой кнопки: тупик",
                              "text": str(node.get("title") or "")[:160]})
             continue
         if system and "resume" not in actions:
-            problems.append({"request_id": rid, "kind": "blocked", "id": ident, "card_state": "blocked",
+            problems.append({"request_id": rid, "kind": "blocked", "id": ident,
+                             "card_state": "blocked",
                              "why": "системная пауза сторожа без кнопки «Снять паузу сейчас»",
                              "text": str(node.get("title") or "")[:160]})
         if not system and "instruct" not in actions:
-            problems.append({"request_id": rid, "kind": "blocked", "id": ident, "card_state": "blocked",
+            problems.append({"request_id": rid, "kind": "blocked", "id": ident,
+                             "card_state": "blocked",
                              "why": "нет кнопки «Дать указание / ответить» — карточку нечем двинуть",
                              "text": str(node.get("title") or "")[:160]})
-    counted = detail.get("needs_you_blocked") if isinstance(detail, dict) else None
-    if isinstance(counted, int) and counted != len(waiting):
+
+    # Ожидающие blocked-карточки: дерево (без пауз) + подзадачи проекта (вне дерева),
+    # кроме карточек, уже показанных плашкой лимита.
+    tree_ids = {str(node.get("id") or "") for node in cards}
+    waiting_ids: list[str] = []
+    for node in cards:
+        ident = str(node.get("id") or "")
+        if is_system_pause(node) or ident in limit_ids:
+            continue
+        if ident not in waiting_ids:
+            waiting_ids.append(ident)
+    waiting_sub: list[str] = []
+    for sub in subs:
+        ident = str(sub.get("id") or "")
+        if not ident or ident in tree_ids or ident in limit_ids:
+            continue
+        if ident not in waiting_ids:
+            waiting_ids.append(ident)
+        waiting_sub.append(ident)
+
+    # Подзадача проекта (K2, сирота вне дерева): действие «Сделано» (unblock)
+    # приходит в `blocked_waiting[]` полями `done_button` и `card_id`.
+    listed_map: dict = {}
+    if isinstance(listed, list):
+        for card in listed:
+            if not isinstance(card, dict):
+                continue
+            cid = str(card.get("card_id") or card.get("id") or "")
+            if cid and cid not in listed_map:
+                listed_map[cid] = card
+    for ident in waiting_sub:
+        card = listed_map.get(ident)
+        has_action = bool(card) and (
+            card.get("done_button") is True or bool(_actions(card))
+        ) and str(card.get("card_id") or card.get("id") or "") == ident
+        if not has_action:
+            sub = next((s for s in subs if str(s.get("id") or "") == ident), {})
+            problems.append({"request_id": rid, "kind": "action", "id": ident,
+                             "card_state": "blocked",
+                             "why": "заблокированная подзадача без действия «Сделано»: тупик",
+                             "text": str(sub.get("title") or "")[:160]})
+
+    # Лимит (K5): обязательна плашка с карточкой и кнопкой «Сменить модель».
+    for item in limits:
+        ident = str(item.get("id") or "")
+        card_id = str(item.get("card_id") or "")
+        text = str(item.get("title") or item.get("text") or "")[:160]
+        if not card_id:
+            problems.append({"request_id": rid, "kind": "limit", "id": ident, "card_state": "",
+                             "why": "пункт лимита без карточки — «Сменить модель» нажать не на что",
+                             "text": text})
+            continue
+        if item.get("change_model") is not True and not _actions(item):
+            problems.append({"request_id": rid, "kind": "limit", "id": ident, "card_state": "",
+                             "why": "пункт лимита без действия «Сменить модель»: тупик",
+                             "text": text})
+
+    counted = detail.get("needs_you_blocked")
+    if isinstance(counted, int) and counted != len(waiting_ids):
         problems.append({"request_id": rid, "kind": "blocked-counter", "id": "", "card_state": "",
                          "why": "число заблокированных карточек «%d», а в списке %d"
-                                % (counted, len(waiting)), "text": ""})
-    listed = detail.get("blocked_waiting") if isinstance(detail, dict) else None
+                                % (counted, len(waiting_ids)), "text": ""})
     if isinstance(listed, list):
-        ids_list = [str((c or {}).get("id") or "") for c in listed if isinstance(c, dict)]
-        ids_tree = [str(n.get("id") or "") for n in waiting]
-        if ids_list != ids_tree:
+        ids_list = [str((c or {}).get("id") or (c or {}).get("card_id") or "")
+                    for c in listed if isinstance(c, dict)]
+        if ids_list != waiting_ids:
             problems.append({"request_id": rid, "kind": "blocked-counter", "id": "", "card_state": "",
-                             "why": "список «ждёт решения» (%d) не совпадает с деревом (%d)"
-                                    % (len(ids_list), len(ids_tree)), "text": ""})
+                             "why": "список «ждёт решения» (%d) не совпадает с заблокированными карточками (%d)"
+                                    % (len(ids_list), len(waiting_ids)), "text": ""})
     return problems
 
 
@@ -1055,6 +1199,53 @@ def selftest() -> list[str]:
                                         "steps": 0, "blocked": 0, "total": 0}}
     if not [p for p in check_detail(nothing_left, "t_e1") if "решать нечего" in p["why"]]:
         bad.append("не поймал «нужен ваш ответ» без единого пункта")
+    # W38: заблокированная подзадача проекта (K2, сирота вне дерева) и лимит (K5).
+    subtask_blocked = {"id": "t_s1", "status": "done",
+                       "subtasks": [{"id": "t_sub1", "title": "Сверить склад",
+                                     "status": "blocked", "blocked": {"kind": "needs_input",
+                                                                      "reason": "окно UAC",
+                                                                      "who_unblocks": "owner"}}],
+                       "blocked_waiting": [{"id": "t_sub1", "card_id": "t_sub1",
+                                            "kind": "action", "done_button": True,
+                                            "who": "owner"}],
+                       "needs_you_blocked": 1,
+                       "needs_you_count": {"questions": 0, "decisions": 0, "approvals": 0,
+                                           "steps": 0, "blocked": 1, "total": 1}}
+    if check_detail(subtask_blocked, "t_s1"):
+        bad.append("здоровая заблокированная подзадача дала ложную тревогу: %s"
+                   % check_detail(subtask_blocked, "t_s1"))
+    no_sub_action = dict(subtask_blocked, blocked_waiting=[])
+    if not [p for p in check_detail(no_sub_action, "t_s2")
+            if p["kind"] == "action" and "подзадача" in p["why"]]:
+        bad.append("не поймал заблокированную подзадачу без действия «Сделано»")
+    limit_ok = {"id": "t_l1", "status": "working",
+                "limits": [{"id": "limit:t_lim1", "card_id": "t_lim1", "kind": "limit",
+                            "title": "tester остановлен: кончился лимит провайдера OpenRouter",
+                            "change_model": True}],
+                "needs_you_count": {"questions": 0, "decisions": 0, "approvals": 0,
+                                    "steps": 0, "blocked": 1, "total": 1}}
+    if check_detail(limit_ok, "t_l1"):
+        bad.append("здоровый пункт лимита дал ложную тревогу: %s"
+                   % check_detail(limit_ok, "t_l1"))
+    limit_dead = dict(limit_ok, limits=[dict(limit_ok["limits"][0], change_model=False)])
+    if not [p for p in check_detail(limit_dead, "t_l2") if p["kind"] == "limit"]:
+        bad.append("не поймал пункт лимита без действия «Сменить модель»")
+    frozen_bad = {"id": "t_f1", "accepted": True,
+                  "tree": [dict(good_card, needs_you=True)],
+                  "needs_you_blocked": 1,
+                  "blocked_waiting": [{"id": "t_1"}],
+                  "needs_you_count": {"questions": 0, "decisions": 0, "approvals": 0,
+                                      "steps": 0, "blocked": 0, "total": 0}}
+    if not check_detail(frozen_bad, "t_f1"):
+        bad.append("не поймал замороженную задачу с «ждущей» заблокированной карточкой")
+    frozen_ok = {"id": "t_f2", "accepted": True,
+                 "tree": [dict(good_card, needs_you=False, actions=[])],
+                 "needs_you_blocked": 0, "blocked_waiting": [], "limits": [],
+                 "needs_you_count": {"questions": 0, "decisions": 0, "approvals": 0,
+                                     "steps": 0, "blocked": 0, "total": 0}}
+    if check_detail(frozen_ok, "t_f2"):
+        bad.append("здоровая замороженная задача дала ложную тревогу: %s"
+                   % check_detail(frozen_ok, "t_f2"))
     return bad
 
 

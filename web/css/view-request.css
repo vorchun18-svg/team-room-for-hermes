@@ -7,6 +7,8 @@
   flex-direction: column;
   gap: var(--space-5);
   min-width: 0;
+  /* W38 Д112: единое правило высот внутренних прокручиваемых блоков задачи. */
+  --req-scroll-max-h: min(56vh, 480px);
 }
 
 /* Правая колонка вопросов: ширина из ДОСТУПНОЙ ширины вида (W21-R1, уточнено W25-L1,
@@ -68,9 +70,8 @@
 /* ── W31-B2 (дефект 25): независимая прокрутка колонок ────────────────────────
    Дефект: колесо над правой колонкой («От вас нужно») крутило левую — у правой
    не было своей прокрутки, и колесо уходило на общий скролл страницы.
-   Теперь у КАЖДОЙ колонки свой `overflow` и `overscroll-behavior: contain`:
-   колесо и клавиши прокручивают колонку ПОД КУРСОРОМ, соседняя стоит; общая
-   полоса страницы двигает обе (колонки остаются в потоке и липнут при прокрутке).
+   Теперь у КАЖДОЙ колонки свой `overflow` и `overscroll-behavior: auto`:
+   колесо прокручивает колонку под курсором, а у её края передаётся окну (Д112).
    Высота колонок — по окну; на узком виде (одна колонка) правило не работает и
    страница прокручивается как обычно (683 px — без вложенного скролла).
    Стоит ПОСЛЕ правил `.req__aside`, иначе `overflow: visible` из базового
@@ -80,7 +81,7 @@
   .req__aside {
     max-height: var(--req-cols-max-h, calc(100dvh - 112px));
     overflow-y: auto;
-    overscroll-behavior: contain;
+    overscroll-behavior: auto;
     scrollbar-width: thin;
     scrollbar-gutter: stable;
     padding-right: var(--space-1);
@@ -308,7 +309,7 @@
   max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
-  overscroll-behavior-x: contain;
+  overscroll-behavior-x: auto;
   scrollbar-width: thin;
   border-radius: inherit;
 }
@@ -472,8 +473,9 @@
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-md);
   background: var(--ui-bg-editor);
-  max-height: 420px;
+  max-height: var(--req-scroll-max-h, 420px);
   overflow: auto;
+  overscroll-behavior: auto;
   font-size: var(--text-sm);
   line-height: 1.55;
 }
@@ -1227,7 +1229,7 @@
 .app[data-aside="sheet"].is-sheet-open .req__aside {
   height: 60dvh;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: auto;
   scrollbar-width: thin;
 }
 /* Ручка листа: одна строка, вся — цель нажатия (56 px по высоте). */

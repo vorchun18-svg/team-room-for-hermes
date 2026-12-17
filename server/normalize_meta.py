@@ -53,7 +53,9 @@ def _open_questions(raw: Any) -> list[dict]:
         # W30-A §1: поля вопроса есть у КАЖДОЙ формы (строка/словарь) — иначе
         # нормализация перестаёт быть идемпотентной (второй проход добавил бы их).
         extra: dict = {"why": None, "context": None, "blocking": False, "options": [],
-                       "explanation": None, "topic_key": None}
+                       "explanation": None, "topic_key": None,
+                       "recommendation": None, "from": None, "asked_at": None,
+                       "card_id": None}
         if isinstance(item, dict):
             text = _text(item.get("text") or item.get("question") or item.get("q"))
             target = _text(item.get("for") or item.get("for_") or item.get("to")
@@ -62,13 +64,23 @@ def _open_questions(raw: Any) -> list[dict]:
             # W30-A §1: вопрос человеку — с «зачем», «откуда взялось», вариантами
             # и пометкой «блокирует». Поля необязательные: старый формат работает
             # как раньше (why/context отсутствуют, plain_ok считает сервер).
+            asked_at = item.get("asked_at") if item.get("asked_at") is not None else item.get("at")
+            if isinstance(asked_at, bool) or not isinstance(asked_at, (int, float)):
+                asked_at = None
             extra = {"why": _text(item.get("why") or item.get("reason")) or None,
                      "context": _text(item.get("context") or item.get("background")
                                       or item.get("origin")) or None,
                      "blocking": bool(item.get("blocking")),
                      "options": _question_options(item.get("options")),
                      "explanation": _text(item.get("explanation")) or None,
-                     "topic_key": _text(item.get("topic_key")) or None}
+                     "topic_key": _text(item.get("topic_key")) or None,
+                     # W38-P2 (K3): рекомендация и происхождение вопроса
+                     "recommendation": _text(item.get("recommendation")
+                                             or item.get("recommended")) or None,
+                     "from": _text(item.get("from") or item.get("asked_by")
+                                   or item.get("agent")) or None,
+                     "asked_at": int(asked_at) if asked_at is not None else None,
+                     "card_id": _text(item.get("card_id") or item.get("task_id")) or None}
         elif isinstance(item, str):
             text, target, answered = _text(item), "mikhail", False
         else:
@@ -81,21 +93,24 @@ def _open_questions(raw: Any) -> list[dict]:
 
 
 def _question_options(raw: Any) -> list[dict]:
-    """Варианты ответа вопроса: ``[{id, label, consequence}]`` (контракт §1)."""
+    """Варианты ответа вопроса: ``[{id, label, consequence, recommended}]`` (контракт §1)."""
     out: list[dict] = []
     for index, item in enumerate(_items(raw)):
         if isinstance(item, str):
-            label, consequence = _text(item), ""
+            label, consequence, recommended = _text(item), "", False
         elif isinstance(item, dict):
             label = _text(item.get("label") or item.get("text") or item.get("title"))
             consequence = _text(item.get("consequence") or item.get("effect"))
+            recommended = bool(item.get("recommended") or item.get("is_recommended")
+                               or item.get("recommendation") is True
+                               or str(item.get("recommended") or "").lower() in ("true", "1", "yes"))
         else:
             continue
         if not label:
             continue
         ident = _text(item.get("id")) if isinstance(item, dict) else ""
         out.append({"id": ident or "o%d" % (index + 1), "label": label,
-                    "consequence": consequence})
+                    "consequence": consequence, "recommended": bool(recommended)})
     return out[:4]
 
 

@@ -27,6 +27,7 @@ import mock_w33spec      # W33-C1: замечание, согласование 
 import mock_w33svod      # W33-C2: обсуждение свода и «Собрать картину» (K2/K3)
 import mock_w33report    # W33-R: отчёт задачи — построить и превратить файл (K5)
 import mock_w34delivery  # W34-C1: имя владельца — действие set_owner_name (K3)
+import mock_w38          # Волна 38 (P3): resume, reopen/confirm-close, needs actions
 import mock_paths
 import mock_plan
 import mock_stt
@@ -694,6 +695,9 @@ class MockWrite:
                 "at": now()}
 
     def post(self, path: str, query: dict, body: dict) -> tuple:
+        hit = mock_w38.handle(self, "POST", path, query, body or {})
+        if hit is not None:                     # Волна 38 (P3): resume/reopen/confirm-close
+            return hit
         hit = mock_w34delivery.handle(self, "POST", path, query, body or {})
         if hit is not None:                     # W34-C1: set_owner_name (K3)
             return hit

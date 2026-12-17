@@ -44,6 +44,8 @@ export function normalizeRoom(raw) {
     members: Array.isArray(raw.members) ? raw.members : [],
     counters: c,
     counts: { working: c.working, needs_you: c.needs_you, done: c.done_today },
+    // Волна 38 (Д110): «Ждёт вас: N» — то же число, что в шапке и на доске.
+    waiting_you: c.needs_you,
     phase: raw.phase || null,
     archived: Boolean(raw.archived),
   });
@@ -102,6 +104,7 @@ export function isProjectMode(room) {
  */
 export async function mount(el, ctx) {
   await ensureCss('css/view-rooms.css');
+  await ensureCss('css/w38.css');
 
   const api = ctx.api;
   const toast = typeof ctx.toast === 'function' ? ctx.toast : () => {};
@@ -308,7 +311,10 @@ export async function mount(el, ctx) {
 
     const counts = h('div', { class: 'rooms-card__counts' });
     if (c.working) counts.appendChild(countChip('pulse', c.working, 'chip--info', 'Идёт работ: ' + c.working));
-    if (c.needs_you) counts.appendChild(countChip('person', c.needs_you, 'chip--warn', 'Ждёт вашего ответа: ' + c.needs_you));
+    if (c.needs_you) counts.appendChild(h('span', {
+      class: 'chip chip--warn w38-wait-badge', title: 'Ждёт вашего ответа: ' + c.needs_you,
+      'data-wait-badge': String(c.needs_you),
+    }, icon('person', { size: 11 }), 'Ждёт вас: ' + c.needs_you));
     if (c.done_today) counts.appendChild(countChip('check', c.done_today, 'chip--ok', 'Готово сегодня: ' + c.done_today));
     if (!counts.childNodes.length) counts.appendChild(h('span', { class: 'chip chip--muted' }, 'пока тихо'));
 

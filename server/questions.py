@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import re
 import time
+from functools import lru_cache
 
 try:  # пакетный и «плоский» импорт (python server/app.py)
     from . import statefiles as sf
@@ -87,9 +88,14 @@ _LATIN_SKIP = frozenset(("the", "and", "for", "with", "from", "www", "http", "ht
                          "org", "net", "pdf", "doc", "docx", "xls", "xlsx", "png", "jpg", "csv"))
 
 
+@lru_cache(maxsize=8192)
+def _norm_cached(text: str) -> str:
+    return " ".join(text.split())
+
+
 def norm(text) -> str:
     """Схлопнуть пробелы (``""`` для None) — как в остальном приложении."""
-    return " ".join(str(text or "").split())
+    return _norm_cached(str(text or ""))
 
 
 def clip(text, limit: int) -> str:
@@ -486,6 +492,7 @@ _RU_ENDINGS = ("иями", "ями", "ами", "ыми", "ими", "ого", "е
                "ом", "ем", "ум", "ю", "у", "а", "я", "о", "е", "ы", "и", "ь")
 
 
+@lru_cache(maxsize=8192)
 def _stem(word: str) -> str:
     """Грубая основа русского слова: «стирку»/«стирки» → «стирк», «обычной» → «обычн».
 
@@ -505,17 +512,22 @@ def _stem(word: str) -> str:
     return word
 
 
-def stems(text) -> set:
-    """Значимые основы слов: «доставка»/«доставки» → «доста»."""
+@lru_cache(maxsize=8192)
+def _stems_cached(text: str) -> frozenset:
     out: set = set()
-    for word in _WORD_RE.findall(norm(text).lower().replace("ё", "е")):
+    for word in _WORD_RE.findall(text.lower().replace("ё", "е")):
         if word in _STOP or len(word) < 4:
             continue
         out.add(_stem(word))
-    return out
+    return frozenset(out)
 
 
-def ids(text) -> set:
+def stems(text) -> set:
+    """Значимые основы слов: «доставка»/«доставки» → «доста»."""
+    return set(_stems_cached(norm(text)))
+
+
+def _ids_raw(text) -> set:
     """Идентификаторы темы: латинские слова/ники, внутренние коды, номера классификаторов.
 
     Числа-количества (``210``, ``42 000``) сюда НЕ входят: они встречаются в
@@ -534,6 +546,28 @@ def ids(text) -> set:
     return out
 
 
+@lru_cache(maxsize=8192)
+def _ids_cached(text: str) -> frozenset:
+    return frozenset(_ids_raw(text))
+
+
+def ids(text) -> set:
+    """Идентификаторы темы (с кэшем по тексту — сравнение вопросов идёт парами)."""
+    return set(_ids_cached(str(text or "")))
+
+
+def ids_cached(text) -> set:
+    """Прежнее имя кэшированного :func:`ids` (совместимость)."""
+    return ids(text)
+
+
+@lru_cache(maxsize=8192)
+def _strong_ids_cached(text: str) -> frozenset:
+    value = norm(text)
+    weak = {match.group(1).lower().strip("._-") for match in _ABBR_TOKEN_RE.finditer(value)}
+    return frozenset(item for item in ids(text) if item not in weak)
+
+
 def strong_ids(text) -> set:
     """Идентификаторы, которые НАЗЫВАЮТ объект: ник, бренд, код с цифрой, номер.
 
@@ -542,9 +576,7 @@ def strong_ids(text) -> set:
     подавать»), и склейка по нему прячет от человека живой вопрос. Такие слова
     остаются обычной темой и сравниваются по значимым словам.
     """
-    value = norm(text)
-    weak = {match.group(1).lower().strip("._-") for match in _ABBR_TOKEN_RE.finditer(value)}
-    return {item for item in ids(text) if item not in weak}
+    return set(_strong_ids_cached(str(text or "")))
 
 
 def signature(text) -> tuple[set, set]:
@@ -619,24 +651,25 @@ def _value_hit(token: str, value: str) -> bool:
     return token.startswith(value)
 
 
-def polarity(text) -> dict:
-    """Признаки, меняющие смысл вопроса: ``{группа: значения}``.
-
-    ``neg`` — есть отрицание (булево); ``numbers`` — числа вопроса; остальные
-    группы — значения признака (``cost``: free/paid, ``period``: январь/февраль…).
-    Пустой словарь — нейтральный вопрос.
-    """
-    value = norm(text).lower().replace("ё", "е")
+@lru_cache(maxsize=8192)
+def _polarity_cached(text: str) -> dict:
+    value = _norm_cached(text).lower().replace("ё", "е")
     # Внутренние коды (D19, Q3) — метка, а не содержание: их номер не должен
     # делать «D19: …» и «D20: …» разными вопросами (сам код сравнивает ids).
     value = _CODE_RE.sub(" ", value)
-    tokens = _RAW_TOKEN_RE.findall(value)
+    tokens = set(_RAW_TOKEN_RE.findall(value))
     out: dict = {}
     for group, options in _VALUE_GROUPS:
         found = set()
         for label, prefixes in options:
-            if any(_value_hit(token, prefix) for token in tokens for prefix in prefixes):
-                found.add(label)
+            for prefix in prefixes:
+                if len(prefix) <= 3:
+                    hit = prefix in tokens
+                else:
+                    hit = any(token.startswith(prefix) for token in tokens)
+                if hit:
+                    found.add(label)
+                    break
         if found:
             out[group] = frozenset(found)
     numbers = frozenset(_ANY_NUMBER_RE.findall(value))
@@ -645,6 +678,30 @@ def polarity(text) -> dict:
     if any(token in _NEG_WORDS for token in tokens):
         out["neg"] = frozenset(("neg",))
     return out
+
+
+def polarity(text) -> dict:
+    """Признаки, меняющие смысл вопроса: ``{группа: значения}``.
+
+    ``neg`` — есть отрицание (булево); ``numbers`` — числа вопроса; остальные
+    группы — значения признака (``cost``: free/paid, ``period``: январь/февраль…).
+    Пустой словарь — нейтральный вопрос. Значения — неизменяемые frozenset;
+    результат кэшируется по тексту (сравнение вопросов идёт парами).
+    """
+    return dict(_polarity_cached(str(text or "")))
+
+
+@lru_cache(maxsize=32768)
+def _polarity_conflict_cached(left: str, right: str) -> bool:
+    left_p, right_p = _polarity_cached(left), _polarity_cached(right)
+    if bool(left_p.get("neg")) != bool(right_p.get("neg")):
+        return True
+    for group in set(left_p) & set(right_p):
+        if group == "neg":
+            continue
+        if not (left_p[group] & right_p[group]):
+            return True
+    return False
 
 
 def polarity_conflict(left, right) -> bool:
@@ -659,15 +716,7 @@ def polarity_conflict(left, right) -> bool:
     """
     if not isinstance(left, str) or not isinstance(right, str):
         return False
-    left_p, right_p = polarity(left), polarity(right)
-    if bool(left_p.get("neg")) != bool(right_p.get("neg")):
-        return True
-    for group in set(left_p) & set(right_p):
-        if group == "neg":
-            continue
-        if not (left_p[group] & right_p[group]):
-            return True
-    return False
+    return _polarity_conflict_cached(left, right)
 
 
 #: тип вопроса: «когда/срок» (сроки) против «ли/есть/оформлен» (да-нет, статус).
@@ -679,13 +728,9 @@ _STATUS_RE = re.compile(r"\b(ли|оформлен[а-я]*|есть|нужен|�
                         re.IGNORECASE)
 
 
-def question_kind(text) -> frozenset:
-    """Тип вопроса: ``timing`` (сроки) и/или ``status`` (да-нет, состояние).
-
-    Скобки не участвуют: «Оформлен ли ИП (дата, ОКВЭД…)?» — вопрос о статусе,
-    а не о сроке.
-    """
-    value = re.sub(r"\([^()]*\)", " ", norm(text).lower().replace("ё", "е"))
+@lru_cache(maxsize=8192)
+def _question_kind_cached(text: str) -> frozenset:
+    value = re.sub(r"\([^()]*\)", " ", _norm_cached(text).lower().replace("ё", "е"))
     out = set()
     if _TIMING_RE.search(value):
         out.add("timing")
@@ -694,10 +739,27 @@ def question_kind(text) -> frozenset:
     return frozenset(out)
 
 
+def question_kind(text) -> frozenset:
+    """Тип вопроса: ``timing`` (сроки) и/или ``status`` (да-нет, состояние).
+
+    Скобки не участвуют: «Оформлен ли ИП (дата, ОКВЭД…)?» — вопрос о статусе,
+    а не о сроке.
+    """
+    return _question_kind_cached(str(text or ""))
+
+
+@lru_cache(maxsize=32768)
+def _question_kind_conflict_cached(left: str, right: str) -> bool:
+    left_kind, right_kind = _question_kind_cached(left), _question_kind_cached(right)
+    return bool(left_kind and right_kind and not (left_kind & right_kind))
+
+
 def question_kind_conflict(left, right) -> bool:
     """Типы вопросов названы и не пересекаются — склеивать нельзя."""
-    left_kind, right_kind = question_kind(left), question_kind(right)
-    return bool(left_kind and right_kind and not (left_kind & right_kind))
+    if not isinstance(left, str) or not isinstance(right, str):
+        left_kind, right_kind = question_kind(left), question_kind(right)
+        return bool(left_kind and right_kind and not (left_kind & right_kind))
+    return _question_kind_conflict_cached(left, right)
 
 
 def answer_is_unknown(text) -> bool:
@@ -715,16 +777,33 @@ def answer_is_unknown(text) -> bool:
     return bool(re.match(r"^(пока\s+)?не\s+зна(ю|ем)\b", value))
 
 
-def stems_in_order(text) -> list:
-    """Значимые основы в порядке появления (для выбора темы вопроса)."""
+@lru_cache(maxsize=8192)
+def _stems_in_order_cached(text: str) -> tuple:
     out: list = []
-    for word in _WORD_RE.findall(norm(text).lower().replace("ё", "е")):
+    for word in _WORD_RE.findall(_norm_cached(text).lower().replace("ё", "е")):
         if word in _STOP or len(word) < 4:
             continue
         stem = _stem(word)
         if stem not in out:
             out.append(stem)
-    return out
+    return tuple(out)
+
+
+def stems_in_order(text) -> list:
+    """Значимые основы в порядке появления (для выбора темы вопроса)."""
+    return list(_stems_in_order_cached(str(text or "")))
+
+
+@lru_cache(maxsize=8192)
+def _topic_key_cached(text: str) -> str:
+    word_ids, _words = signature(text)
+    if word_ids:
+        return sorted(word_ids, key=lambda item: (-len(item), item))[0][:24]
+    ordered = _stems_in_order_cached(text)
+    if ordered:
+        head = ordered[:3]
+        return max(head, key=len)[:24]
+    return ""
 
 
 def topic_key(text) -> str:
@@ -737,14 +816,7 @@ def topic_key(text) -> str:
     а не «городу» из хвоста. Пустой ключ — в вопросе нет значимых слов (тогда
     ключом станет id).
     """
-    word_ids, _words = signature(text)
-    if word_ids:
-        return sorted(word_ids, key=lambda item: (-len(item), item))[0][:24]
-    ordered = stems_in_order(text)
-    if ordered:
-        head = ordered[:3]
-        return max(head, key=len)[:24]
-    return ""
+    return _topic_key_cached(str(text or ""))
 
 
 def _head(text, count: int = 2) -> list:
@@ -1328,10 +1400,14 @@ def _norm_options(raw) -> list[dict]:
     out: list[dict] = []
     for index, item in enumerate(raw or []):
         if isinstance(item, str):
-            label, consequence = item, ""
+            label, consequence, recommended = item, "", False
         elif isinstance(item, dict):
             label = str(item.get("label") or item.get("text") or "").strip()
             consequence = norm(item.get("consequence") or item.get("effect") or "")
+            # K3 (волна 38): рекомендуемый вариант помечается в контракте
+            recommended = bool(item.get("recommended") or item.get("is_recommended")
+                               or item.get("recommendation") is True
+                               or str(item.get("recommended") or "").lower() in ("true", "1", "yes"))
         else:
             continue
         if not label:
@@ -1339,7 +1415,8 @@ def _norm_options(raw) -> list[dict]:
         out.append({"id": str((item or {}).get("id") or "o%d" % (index + 1))
                     if isinstance(item, dict) else "o%d" % (index + 1),
                     "label": clip(label, 120),
-                    "consequence": clip(consequence, MAX_CONSEQUENCE)})
+                    "consequence": clip(consequence, MAX_CONSEQUENCE),
+                    "recommended": bool(recommended)})
     return out[:MAX_OPTIONS]
 
 
@@ -1383,6 +1460,18 @@ def decorate(question, closed_topics=None, source=None) -> dict:
     question["why"] = why or None
     question["context"] = context or None
     question["options"] = options
+    recommendation = clip(question.get("recommendation"), 160)
+    if recommendation:
+        for option in options:
+            if str(option.get("id") or "") == recommendation \
+                    or norm(option.get("label")).lower() == recommendation.lower():
+                option["recommended"] = True
+                recommendation = str(option.get("label") or recommendation)
+                break
+    if not recommendation:
+        recommended = [option.get("label") for option in options if option.get("recommended")]
+        recommendation = recommended[0] if recommended else ""
+    question["recommendation"] = recommendation or None
     question["blocking"] = bool(question.get("blocking"))
     question.setdefault("topic_key", topic_key(raw_text or text) or ("q_" + str(question.get("id") or "")))
     question["plain_ok"] = plain_ok
@@ -1457,6 +1546,7 @@ def shape(detail: dict, room_id: str = "", cfg=None, stored=None) -> dict:
         detail["questions_summary"]["repeats"] = 0
         detail["questions_repeat"] = {"hidden_count": 0, "items": []}
         detail["stage_hint"] = ""
+        _attach_question_gate(detail, room_id, cfg, stored)
         return detail
     topics = read_topics(cfg, room_id) if (cfg is not None and room_id) else {}
     task_title = detail.get("title_short") or detail.get("title") or ""
@@ -1544,12 +1634,34 @@ def shape(detail: dict, room_id: str = "", cfg=None, stored=None) -> dict:
         detail["questions"] = visible
     detail["questions_summary"] = summary(visible, hidden, topics)
     detail["questions_summary"]["repeats"] = len(repeats)
+    _attach_question_gate(detail, room_id, cfg, stored)
     try:
         from . import stale as stale_mod
     except ImportError:  # pragma: no cover
         import stale as stale_mod  # type: ignore
     detail["stage_hint"] = stale_mod.stage_hint(detail)
     return detail
+
+
+def _attach_question_gate(detail: dict, room_id: str, cfg, stored) -> None:
+    """W38-P2 (K3, Д119): привратник вопросов — понятность, дубли, автозакрытие.
+
+    Модуль отдельный (``server/question_gate.py``), вызов безопасный: сбой
+    привратника не должен ронять страницу задачи; старые поля вопроса остаются.
+    """
+    try:
+        try:
+            from . import question_gate as gate_mod
+        except ImportError:  # pragma: no cover - «плоский» импорт
+            import question_gate as gate_mod  # type: ignore
+        gate_mod.attach(detail, room_id=room_id, cfg=cfg, stored=stored)
+    except Exception:  # noqa: BLE001 - привратник вторичен для чтения задачи
+        detail.setdefault("questions_open", [])
+        detail.setdefault("questions_closed_auto", [])
+        detail.setdefault("questions_returned", [])
+        if isinstance(detail.get("questions_summary"), dict):
+            detail["questions_summary"].setdefault("auto_closed", 0)
+            detail["questions_summary"].setdefault("linked_duplicates", 0)
 
 
 def option_answer(question: dict, option_id) -> str:

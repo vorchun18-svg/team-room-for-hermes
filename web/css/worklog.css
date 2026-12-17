@@ -202,7 +202,7 @@
   max-height: 44vh;
   min-height: 64px;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: auto;
   scrollbar-width: thin;
   /* Полоса прокрутки не должна наезжать на длинные пути — держим место заранее. */
   scrollbar-gutter: stable;

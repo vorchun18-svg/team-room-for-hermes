@@ -1,0 +1,290 @@
+{
+  "_comment": "Волна 38 (P3): стенд «Проект целиком» и новых блоков задачи. Темы вымышленные (кофейня): подзадачи, вопросы K3, лимит и действие владельцу K5, исполнение K7. Только для учебные-сервера.",
+  "id": "t_b38a0001",
+  "room": "cafe",
+  "title": "Запуск линии холодного кофе: проект целиком",
+  "title_short": "Запуск холодного кофе",
+  "status": "working",
+  "status_reason": "в работе 1 из 5 подзадач; ждёт вашего ответа: 1",
+  "board_column": "working",
+  "stage_reason": "в работе 1 из 5 подзадач; ждёт вашего ответа: 1",
+  "kind": "root",
+  "parent_id": null,
+  "assignee": "team-director",
+  "mode": "auto",
+  "created_at": 1796000000,
+  "started_at": 1796000030,
+  "finished_at": null,
+  "duration_s": null,
+  "progress": { "done": 2, "total": 5, "percent": 40 },
+  "needs_you": true,
+  "archived": false,
+  "text": "Запустить линию холодного кофе в кофейне «Лето»: выбрать рецепт, упаковку, поставщика зерна и посчитать себестоимость. Разбить на подзадачи и собрать итог.",
+  "critic": { "enabled": false, "round": 0, "max_rounds": 1, "state": "off", "verdict": null, "task_id": null, "issues": [] },
+  "synthesis": {
+    "state": "ready",
+    "version": 2,
+    "text_md": "## Что сделано\n\nРецепт и упаковка выбраны, поставщик зерна согласован; идёт расчёт себестоимости.\n\n## Что дальше\n\nДождаться ответа по способу оплаты и собрать итог проекта.",
+    "author": "team-director",
+    "at": 1796003600,
+    "source_task": "t_b38a0002",
+    "legacy": false,
+    "history": [
+      { "version": 1, "kind": "initial", "task_id": "t_b38a0002", "author": "team-director", "at": 1796001200, "verdict": null, "note": "Первый свод по проекту" },
+      { "version": 2, "kind": "revision", "task_id": "t_b38a0003", "author": "team-director", "at": 1796003600, "verdict": null, "note": "Учтены ответы и результаты карточек" }
+    ]
+  },
+  "open_questions": [
+    {
+      "id": "q_w38_01",
+      "text": "Как принимать оплату за холодный кофе: на кассе или через QR-код на стакане?",
+      "why": "От этого зависит, какую кассовую ленту и наклейки заказывать в типографии.",
+      "options": [
+        { "id": "opt_cash", "label": "Только на кассе — привычно, без новых расходов", "recommended": true },
+        { "id": "opt_qr", "label": "QR-код на стакане — быстрее, но нужна печать наклеек", "recommended": false }
+      ],
+      "recommendation": "Только на кассе — привычно, без новых расходов",
+      "blocking": true,
+      "source": "card",
+      "state": "open",
+      "answered": false,
+      "dismissed": false,
+      "for": "mikhail",
+      "from": "team-director",
+      "asked_at": 1796001800,
+      "linked": [
+        { "agent": "team-analyst", "card_id": "t_b38a0002" }
+      ],
+      "asks_count": 2,
+      "clear": true,
+      "clear_issues": []
+    },
+    {
+      "id": "q_w38_02",
+      "text": "Стакан 300 мл или 400 мл брать для линии холодного кофе?",
+      "why": "Объём стакана меняет цену упаковки и порцию льда.",
+      "options": [
+        { "id": "opt_300", "label": "300 мл — хватит для стандартной порции", "recommended": true },
+        { "id": "opt_400", "label": "400 мл — больше льда и выше цена", "recommended": false }
+      ],
+      "recommendation": "300 мл — хватит для стандартной порции",
+      "blocking": false,
+      "source": "comment",
+      "state": "open",
+      "answered": false,
+      "dismissed": false,
+      "for": "mikhail",
+      "from": "team-ops",
+      "asked_at": 1796002400,
+      "linked": [],
+      "asks_count": 1,
+      "clear": true,
+      "clear_issues": [],
+      "suggest_close": {
+        "message_id": "m_42",
+        "excerpt": "По стаканам берём 300 мл, 400 брать не будем"
+      }
+    }
+  ],
+  "questions_open": [
+    {
+      "id": "q_w38_01",
+      "text": "Как принимать оплату за холодный кофе: на кассе или через QR-код на стакане?",
+      "why": "От этого зависит, какую кассовую ленту и наклейки заказывать в типографии.",
+      "options": [
+        { "id": "opt_cash", "label": "Только на кассе — привычно, без новых расходов", "recommended": true },
+        { "id": "opt_qr", "label": "QR-код на стакане — быстрее, но нужна печать наклеек", "recommended": false }
+      ],
+      "recommendation": "Только на кассе — привычно, без новых расходов",
+      "blocking": true,
+      "source": "card",
+      "from": "team-director",
+      "asked_at": 1796001800,
+      "linked": [
+        { "agent": "team-analyst", "card_id": "t_b38a0002" }
+      ],
+      "asks_count": 2,
+      "clear": true,
+      "clear_issues": []
+    },
+    {
+      "id": "q_w38_02",
+      "text": "Стакан 300 мл или 400 мл брать для линии холодного кофе?",
+      "why": "Объём стакана меняет цену упаковки и порцию льда.",
+      "options": [
+        { "id": "opt_300", "label": "300 мл — хватит для стандартной порции", "recommended": true },
+        { "id": "opt_400", "label": "400 мл — больше льда и выше цена", "recommended": false }
+      ],
+      "recommendation": "300 мл — хватит для стандартной порции",
+      "blocking": false,
+      "source": "comment",
+      "from": "team-ops",
+      "asked_at": 1796002400,
+      "linked": [],
+      "asks_count": 1,
+      "clear": true,
+      "clear_issues": [],
+      "suggest_close": {
+        "message_id": "m_42",
+        "excerpt": "По стаканам берём 300 мл, 400 брать не будем"
+      }
+    }
+  ],
+  "questions_closed_auto": [
+    {
+      "id": "q_w38_old",
+      "text": "Делать ли отдельную витрину под холодный кофе?",
+      "reason": "ответ уже дан",
+      "closed_by": {
+        "message_id": "m_40",
+        "at": 1796001000,
+        "excerpt": "Витрину не ставим, хватит прилавка у кассы"
+      }
+    }
+  ],
+  "questions_summary": { "open": 2, "blocking": 1, "auto_closed": 1, "linked_duplicates": 2, "hidden_duplicates": 0 },
+  "needs_you_items": [
+    {
+      "id": "lim_w38_tester",
+      "kind": "limit",
+      "title": "Тестер остановлен: кончился лимит провайдера OpenRouter",
+      "profile": "team-tester",
+      "provider": "OpenRouter",
+      "model": "openai/gpt-4.1-mini",
+      "card_id": "t_b38a0005",
+      "change_model": true,
+      "who": "owner",
+      "instruction": ""
+    },
+    {
+      "id": "act_w38_uac",
+      "kind": "action",
+      "title": "Подтвердить установку драйвера принтера",
+      "instruction": "На компьютере откройте окно контроля учётных записей и нажмите «Да» — после этого карточка продолжится.",
+      "who": "owner",
+      "card_id": "t_b38a0003",
+      "done_button": true
+    }
+  ],
+  "subtasks_summary": { "total": 5, "done": 1, "working": 1, "blocked": 2, "new": 1 },
+  "subtasks": [
+    {
+      "id": "t_b38a0002",
+      "title": "Выбрать рецепт холодного кофе и пропорции",
+      "assignee": "team-analyst",
+      "status": "done",
+      "stage": "done",
+      "result_short": "Рецепт на 300 мл утверждён: 18 г кофе, 120 мл льда",
+      "file": "Рецепт_холодного_кофе.md",
+      "commit": "a1b2c3d",
+      "blocked": null,
+      "updated_at": 1796001000,
+      "deps": []
+    },
+    {
+      "id": "t_b38a0003",
+      "title": "Согласовать упаковку и наклейки",
+      "assignee": "team-ops",
+      "status": "blocked",
+      "stage": "blocked",
+      "result_short": "Макет готов, ждёт подтверждения окна установки",
+      "blocked": { "kind": "needs_input", "reason": "нужно подтвердить окно контроля учётных записей", "who_unblocks": "owner" },
+      "updated_at": 1796001500,
+      "deps": ["t_b38a0002"]
+    },
+    {
+      "id": "t_b38a0004",
+      "title": "Посчитать себестоимость порции",
+      "assignee": "team-cfo",
+      "status": "working",
+      "stage": "working",
+      "result_short": "Считает себестоимость по трём поставщикам",
+      "blocked": null,
+      "updated_at": 1796003200,
+      "deps": ["t_b38a0002"]
+    },
+    {
+      "id": "t_b38a0005",
+      "title": "Проверить лимиты провайдера у тестера",
+      "assignee": "team-tester",
+      "status": "blocked",
+      "stage": "blocked",
+      "result_short": "Остановлен: кончился лимит провайдера OpenRouter",
+      "blocked": { "kind": "limit", "reason": "HTTP 402: кончился лимит провайдера OpenRouter", "who_unblocks": "owner" },
+      "updated_at": 1796003300,
+      "deps": []
+    },
+    {
+      "id": "t_b38a0006",
+      "title": "Собрать итоговый свод проекта",
+      "assignee": "team-director",
+      "status": "new",
+      "stage": "new",
+      "result_short": "",
+      "blocked": null,
+      "updated_at": 1796003400,
+      "deps": ["t_b38a0004", "t_b38a0005"]
+    }
+  ],
+  "lead_summary": "Руководитель: разбил на 5 подзадач, собрано 1",
+  "execution": {
+    "total": 5,
+    "done": 1,
+    "working": 1,
+    "blocked": 2,
+    "items": [
+      { "id": "t_b38a0002", "title": "Выбрать рецепт холодного кофе и пропорции", "assignee": "team-analyst", "status": "done", "result_short": "Рецепт на 300 мл утверждён", "file": "Рецепт_холодного_кофе.md", "commit": "a1b2c3d" },
+      { "id": "t_b38a0003", "title": "Согласовать упаковку и наклейки", "assignee": "team-ops", "status": "blocked", "result_short": "Макет готов, ждёт подтверждения", "file": "" },
+      { "id": "t_b38a0004", "title": "Посчитать себестоимость порции", "assignee": "team-cfo", "status": "working", "result_short": "Считает по трём поставщикам" },
+      { "id": "t_b38a0005", "title": "Проверить лимиты провайдера у тестера", "assignee": "team-tester", "status": "blocked", "result_short": "Остановлен лимитом OpenRouter" },
+      { "id": "t_b38a0006", "title": "Собрать итоговый свод проекта", "assignee": "team-director", "status": "new", "result_short": "" }
+    ]
+  },
+  "project": {
+    "parent_id": null,
+    "children": [
+      { "id": "t_b38a0002", "title": "Выбрать рецепт холодного кофе и пропорции", "status": "done", "stage": "done", "assignee": "team-analyst" },
+      { "id": "t_b38a0003", "title": "Согласовать упаковку и наклейки", "status": "blocked", "stage": "blocked", "assignee": "team-ops" },
+      { "id": "t_b38a0004", "title": "Посчитать себестоимость порции", "status": "working", "stage": "working", "assignee": "team-cfo" },
+      { "id": "t_b38a0005", "title": "Проверить лимиты провайдера у тестера", "status": "blocked", "stage": "blocked", "assignee": "team-tester" },
+      { "id": "t_b38a0006", "title": "Собрать итоговый свод проекта", "status": "new", "stage": "new", "assignee": "team-director" }
+    ]
+  },
+  "stage": {
+    "current": "sales",
+    "phases": [
+      { "id": "idea", "title": "Идея и стратегия", "status": "done" },
+      { "id": "legal", "title": "Легализация", "status": "done" },
+      { "id": "brand", "title": "Бренд и товарный знак", "status": "done" },
+      { "id": "packaging", "title": "Упаковка", "status": "active" },
+      { "id": "production", "title": "Производство", "status": "next" },
+      { "id": "sales", "title": "Продажи", "status": "next" }
+    ]
+  },
+  "next_steps": [],
+  "decisions": [],
+  "future_questions": [
+    "Нужен ли отдельный холодильник под заготовки холодного кофе?",
+    "Делать ли сезонный вкус к осени?"
+  ],
+  "artifacts": [],
+  "report": null,
+  "timeline": [
+    { "event": { "id": "e1", "kind": "created", "at": 1796000000, "actor": "mikhail", "text": "Задача поставлена" } },
+    { "event": { "id": "e2", "kind": "message", "at": 1796001800, "actor": "team-director", "text": "Руководитель разбил проект на пять подзадач" } },
+    { "event": { "id": "e3", "kind": "done", "at": 1796003200, "actor": "team-analyst", "text": "Рецепт утверждён" } }
+  ],
+  "tree": [
+    { "id": "t_b38a0001", "title": "Запуск линии холодного кофе", "role": "root", "status": "done", "assignee": "team-director", "summary_md": "Проект разбит на 5 подзадач" },
+    { "id": "t_b38a0002", "title": "Выбрать рецепт холодного кофе и пропорции", "role": "worker", "status": "done", "assignee": "team-analyst", "summary_md": "Рецепт утверждён" },
+    { "id": "t_b38a0003", "title": "Согласовать упаковку и наклейки", "role": "worker", "status": "blocked", "assignee": "team-ops", "needs_human": true, "block_reason": "нужно подтвердить окно контроля учётных записей", "summary_md": "Макет готов" },
+    { "id": "t_b38a0004", "title": "Посчитать себестоимость порции", "role": "worker", "status": "running", "assignee": "team-cfo", "summary_md": "Считает себестоимость" },
+    { "id": "t_b38a0005", "title": "Проверить лимиты провайдера у тестера", "role": "worker", "status": "blocked", "assignee": "team-tester", "needs_human": true, "block_reason": "HTTP 402: кончился лимит провайдера OpenRouter", "summary_md": "Остановлен лимитом" },
+    { "id": "t_b38a0006", "title": "Собрать итоговый свод проекта", "role": "worker", "status": "queued", "assignee": "team-director", "summary_md": "Ждёт подзадач" }
+  ],
+  "model_guard": [],
+  "approvals": [],
+  "warnings": [],
+  "heartbeats": [],
+  "thread": []
+}

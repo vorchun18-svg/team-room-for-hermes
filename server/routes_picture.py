@@ -67,6 +67,12 @@ class PictureRoutes:
         picture = picture_mod.view(self.cfg, room, rid,
                                    meta=card_metadata(self, room, rid, rec))
         picture_mod.mark_key_files(self.cfg, room, picture)
+        # W38 K7: картина несёт исполнение из карточек (как и деталь задачи).
+        try:
+            projects_mod = self.mod("projects")
+            picture["execution"] = projects_mod.execution_for(self.cfg, room, rid)
+        except Exception:  # noqa: BLE001 - исполнение вторично для картины
+            pass
         return 200, {"picture": picture, "root_id": rid, "at": int(time.time())}, \
             {"Cache-Control": "no-store"}
 
@@ -85,6 +91,9 @@ class PictureRoutes:
             return
         try:
             picture_mod.attach(self.cfg, room, rec, detail)
+            # W38 K7: исполнение из карточек — и в данные картины.
+            if isinstance(detail.get("execution"), dict):
+                detail.setdefault("picture", {})["execution"] = detail["execution"]
         except Exception as exc:                # noqa: BLE001 - картина вторична для страницы
             self.log.warning("картина свода %s: %s" % (rid, exc))
             detail.setdefault("picture", picture_mod.empty_view())

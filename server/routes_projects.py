@@ -113,6 +113,46 @@ class ProjectRoutes:
             detail.setdefault("proposal", None)
             detail.setdefault("project", {"parent_id": None, "children": []})
 
+    # --- W38 K1/K2/K5/K7: финальный расчёт колонки и причин -----------------
+    def _w38_view(self, room: dict, rid: str, rec: dict, detail: dict) -> None:
+        """После всех блоков детали: колонка K1, причина, ``waiting_you``, статус проекта."""
+        if not isinstance(detail, dict):
+            return
+        try:
+            try:
+                from . import tasks_board as board_mod
+            except ImportError:  # pragma: no cover
+                import tasks_board as board_mod  # type: ignore
+            room_id = str(room.get("id") or "")
+            lc = board_mod.lifecycle(
+                self.cfg, room, rid, status=detail.get("status"),
+                accepted=bool(detail.get("accepted")), archived=bool(detail.get("archived")),
+                detail=detail,
+                work_mark=rid in board_mod.work_marks(self.cfg, room_id),
+                review_mark=rid in board_mod.review_marks(self.cfg, room_id),
+                kind=str(detail.get("kind") or "root"))
+            detail["board_stage"] = lc.get("column") or detail.get("board_column")
+            detail["board_column"] = lc.get("column") or detail.get("board_column")
+            detail["stage_reason"] = lc.get("stage_reason") or ""
+            detail["allowed_moves"] = board_mod.allowed_moves(detail.get("board_column"))
+            conds = lc.get("conditions") if isinstance(lc.get("conditions"), dict) else {}
+            if isinstance(conds.get("open"), dict):
+                detail["open_counts"] = dict(conds["open"])
+            # K5: «ждёт вас: N» на задаче — из того же счётчика (включая лимиты).
+            counter = detail.get("needs_you_count") if isinstance(detail.get("needs_you_count"), dict) else {}
+            detail["waiting_you"] = int(counter.get("total") or 0)
+            # Д106/K7: статус проекта «в работе» по K1 + строка руководителя.
+            detail["project_status"] = detail.get("board_column")
+            detail["project_status_label"] = board_mod.STAGE_RU.get(detail.get("board_column"),
+                                                                     detail.get("board_column"))
+            if not detail.get("lead_summary"):
+                try:
+                    projects_mod.attach(self.cfg, room, rec, detail)
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception as exc:  # noqa: BLE001 - расчёт вторичен для страницы
+            self.log.warning("W38 вид задачи %s: %s" % (rid, exc))
+
     # --- действие «Разбить на задачи» ------------------------------------
     def _split_action(self, room: dict, rec: dict, rid: str, body: dict):
         """`{action:"split_to_tasks"}` — карточка руководителю «предложи ветки».

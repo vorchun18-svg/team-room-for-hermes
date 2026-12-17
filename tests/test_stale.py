@@ -320,7 +320,8 @@ class _Base(unittest.TestCase):
                             tenant="room:" + self.room_id)
         child = self.sa.card("Проверка доступа", "worker-profile", status="running",
                              tenant="room:" + self.room_id, parent=root)
-        metadata = {"open_questions": [{"text": QUESTION, "for": "mikhail"}],
+        metadata = {"open_questions": [{"text": QUESTION, "for": "mikhail",
+                                        "why": "От ответа зависит, кто и когда привезёт упаковку."}],
                     "decisions": [{"text": DECISION, "why": "так короче", "status": "proposed"}],
                     "next_steps": [{"text": STEP, "owner": "mikhail", "due": DUE}]}
         self.sa.finish(child, "Проверил: нужен ваш ответ.", metadata)

@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time as _time
+from functools import lru_cache
 
 try:  # пакетный и «плоский» импорт (python server/app.py)
     from .normalize_meta import (DECISION_SIMILARITY, decision_compatible, decision_key,
@@ -131,9 +132,14 @@ _STOP = frozenset((
 ))
 
 
+@lru_cache(maxsize=8192)
+def _norm_cached(text: str) -> str:
+    return " ".join(text.split())
+
+
 def norm(text) -> str:
     """Схлопнуть пробелы ('' для None)."""
-    return " ".join(str(text or "").split())
+    return _norm_cached(str(text or ""))
 
 
 def short(text, limit: int = 120) -> str:
@@ -142,14 +148,19 @@ def short(text, limit: int = 120) -> str:
     return value if len(value) <= limit else value[: max(1, limit - 1)].rstrip() + "…"
 
 
-def stems(text) -> set:
-    """Значимые основы слов: «геолога»/«геологу» → «геолог» (для связки шаг↔вопрос)."""
+@lru_cache(maxsize=8192)
+def _stems_cached(text: str) -> frozenset:
     out = set()
-    for word in re.findall(r"[0-9a-zA-Zа-яёА-ЯЁ\-]{3,}", norm(text).lower()):
+    for word in re.findall(r"[0-9a-zA-Zа-яёА-ЯЁ\-]{3,}", text.lower()):
         if word in _STOP:
             continue
         out.add(word[:6] if len(word) > 6 else word)
-    return out
+    return frozenset(out)
+
+
+def stems(text) -> set:
+    """Значимые основы слов: «геолога»/«геологу» → «геолог» (для связки шаг↔вопрос)."""
+    return set(_stems_cached(_norm_cached(str(text or ""))))
 
 
 #: короткие подтверждения, которые НЕ меняют план (W29-Q9, п.3). Намеренно без «да/нет»:
@@ -497,6 +508,9 @@ def questions_from_thread(items, lead=None, dismissed=None) -> list:
                         "answered": False, "answer": None, "answered_at": None,
                         "kind": entry["kind"], "source": entry["source"],
                         "comment_id": comment_id, "at": at or None,
+                        "asked_at": at or None,
+                        "agent": str(item.get("author") or "") or None,
+                        "card_id": str(item.get("task_id") or "") or None,
                         "dismissed": bool(isinstance(record, dict)
                                           and (record.get("dismissed") or
                                                str(record.get("status") or "") == "dismissed")),
@@ -2287,7 +2301,7 @@ def is_service_question(text) -> bool:
     return "сколько" in flat and ("провер" in flat or "доработ" in flat)
 
 
-def text_key(text) -> str:
+def _text_key_raw(text) -> str:
     """Ключ вопроса для поиска близнецов: регистр, пробелы, знаки, префиксы, скобки.
 
     Только для сравнения — в интерфейсе показывается настоящий текст. Примеры из
@@ -2304,6 +2318,16 @@ def text_key(text) -> str:
     value = _PARENS.sub(" ", value)
     value = value.replace("ё", "е")
     return " ".join(_PUNCT.sub(" ", value).split())
+
+
+@lru_cache(maxsize=16384)
+def _text_key_cached(raw: str) -> str:
+    return _text_key_raw(raw)
+
+
+def text_key(text) -> str:
+    """Ключ вопроса (кэшируется: сравнение тем идёт парами и повторно)."""
+    return _text_key_cached(str(text or ""))
 
 
 def record_for(question: dict, records) -> dict | None:

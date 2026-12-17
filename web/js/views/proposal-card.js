@@ -30,6 +30,7 @@ import { h, timeAgo, shortId } from '../util.js';
 import { icon } from '../icons.js';
 import { ensureCss } from '../ui.js';
 import { personName, firstLine } from './request-util.js';
+import { normalizeSubtask, subtaskSummary, leadSummary, subtaskStageLabel } from './w38-model.js';
 
 /* ─────────────────────────────────────────────────────────── слова и статусы */
 
@@ -599,10 +600,40 @@ export function buildProposalCard(opts = {}) {
  */
 export function buildProjectBlock(opts = {}) {
   const o = opts || {};
-  const children = projectChildren(o.project);
-  if (!children.length) return null;
   ensureCss('css/view-proposal.css');
-  const n = children.length;
+  ensureCss('css/w38.css');
+  const raw = Array.isArray(o.subtasks) && o.subtasks.length
+    ? o.subtasks.filter((x) => x && typeof x === 'object').map((x, i) => normalizeSubtask(x, i))
+    : projectChildren(o.project);
+  if (!raw.length) return null;
+  const n = raw.length;
+  const done = raw.filter((x) => ['done', 'done_system', 'accepted', 'archived', 'done'].includes(String(x.stage || x.status || '').toLowerCase())
+    || x.status === 'done' || x.status === 'accepted').length;
+  const lead = o.requestId ? leadSummary(Object.assign({}, o, { subtasks: raw })) : null;
+  const projectHref = o.roomId && o.requestId
+    ? '#/room/' + encodeURIComponent(o.roomId) + '/project/' + encodeURIComponent(o.requestId) : '';
+  const list = h('ul', { class: 'proposal-project__list' });
+  for (const child of raw) {
+    list.appendChild(h('li', { class: 'proposal-project__item', 'data-child': child.id },
+      h('a', {
+        class: 'proposal-project__link', href: taskHref(o.roomId, child.id),
+        title: 'Открыть подзадачу',
+      }, child.title),
+      h('span', {
+        class: 'chip chip--muted proposal-project__stage', 'data-child-stage': child.stage || child.status,
+      }, subtaskStageLabel(child.stage, child.status) || stageLabel(child.stage, child.status)),
+      child.assignee ? h('span', {
+        class: 'proposal-project__who small muted', title: 'Исполнитель: ' + child.assignee,
+      }, personName(child.assignee) || child.assignee) : null,
+      child.result_short ? h('span', {
+        class: 'proposal-project__result small muted', title: child.result_short,
+      }, firstLine(child.result_short, 90)) : null,
+      child.blocked ? h('span', {
+        class: 'chip chip--warn proposal-project__blocked',
+        title: 'Стоит: ' + child.blocked.reason + ' · снимает: ' + child.blocked.who_unblocks,
+      }, 'стоит: ' + firstLine(child.blocked.reason, 60)) : null,
+      child.kind === 'service' ? h('span', { class: 'chip chip--muted' }, 'служебная') : null));
+  }
   return h('section', {
     class: 'card proposal-project', 'data-project-children': String(n), 'data-key': 'blk-project',
     'aria-label': 'Подзадачи проекта',
@@ -611,16 +642,14 @@ export function buildProjectBlock(opts = {}) {
     h('div', { class: 'proposal__title-row' },
       icon('type-hierarchy', { size: 14, className: 'proposal__icon' }),
       h('h2', { class: 'proposal__title' }, 'Подзадачи'),
-      h('span', { class: 'chip chip--muted tnum' }, String(n)))),
-  h('ul', { class: 'proposal-project__list' },
-    children.map((child) => h('li', { class: 'proposal-project__item', 'data-child': child.id },
-      h('a', {
-        class: 'proposal-project__link', href: taskHref(o.roomId, child.id),
-        title: 'Открыть подзадачу',
-      }, child.title),
-      h('span', {
-        class: 'chip chip--muted proposal-project__stage', 'data-child-stage': child.stage || child.status,
-      }, stageLabel(child.stage, child.status))))));
+      h('span', { class: 'chip chip--muted tnum' }, String(n)),
+      done ? h('span', { class: 'chip chip--ok tnum proposal-project__progress' }, 'собрано ' + done + ' из ' + n) : null,
+      projectHref ? h('a', {
+        class: 'btn btn--ghost btn--sm proposal-project__all', href: projectHref,
+        title: 'Открыть экран «Проект целиком»: дерево, статусы, результаты и блокировки',
+      }, icon('arrow-right', { size: 12 }), 'Проект целиком') : null)),
+  lead && lead.text ? h('div', { class: 'w38-proj__lead proposal-project__lead' }, lead.text) : null,
+  list);
 }
 
 /**
@@ -632,16 +661,21 @@ export function buildProjectBlock(opts = {}) {
  */
 export function buildParentNote(opts = {}) {
   const o = opts || {};
-  const parentId = txt(o.project && o.project.parent_id, 40);
+  const parentId = txt(o.project && o.project.parent_id, 40) || txt(o.parent_id, 40)
+    || txt(o.parent && o.parent.id, 40);
   if (!parentId) return null;
   ensureCss('css/view-proposal.css');
-  return h('div', { class: 'proposal-parent small muted', 'data-project-parent': parentId },
-    icon('type-hierarchy', { size: 11 }),
-    h('span', null, 'Часть проекта: '),
-    h('a', {
-      class: 'proposal-parent__link', href: taskHref(o.roomId, parentId),
-      title: 'Открыть родительскую задачу',
-    }, shortId(parentId)));
+  const parentTitle = txt(o.parentTitle || o.parent_title || (o.parent && o.parent.title), 200);
+  return h('nav', {
+    class: 'proposal-parent small muted', 'data-project-parent': parentId,
+    'aria-label': 'Подзадача проекта: путь к родителю',
+  },
+  icon('type-hierarchy', { size: 11 }),
+  h('span', null, 'Часть проекта: '),
+  h('a', {
+    class: 'proposal-parent__link', href: taskHref(o.roomId, parentId),
+    title: parentTitle ? 'Открыть родительскую задачу: ' + parentTitle : 'Открыть родительскую задачу',
+  }, parentTitle || shortId(parentId)));
 }
 
 /** Склонение внутри модуля (без импорта лишнего). */

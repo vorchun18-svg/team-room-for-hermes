@@ -470,6 +470,22 @@ class App(GuardRoutes, ReadRoutes, WriteRoutes, RoomOrderRoutes, SttRoutes):
             for rec in self._records(room.get("id"), quiet=True):
                 if rec.get("root_id") == rid:
                     return room, rec
+        # W38 K2: подзадача с доски (в т.ч. сирота, которой нет в реестре) — тоже
+        # полноценная задача комнаты: ищем карточку по tenant комнаты.
+        for room in self._rooms():
+            try:
+                tenant = str(room.get("tenant") or ("room:%s" % (room.get("id") or "")))
+                board = room.get("board") or self.board
+                for task in self.call("engine_read", "tasks_of_tenant",
+                                      ((self.cfg, board, tenant), {"limit": 1000})) or []:
+                    if str((task or {}).get("id") or "") == str(rid):
+                        return room, {"root_id": str(rid), "title": task.get("title") or "",
+                                      "text": task.get("body") or "", "kind": "subtask",
+                                      "created_at": int(task.get("created_at") or 0),
+                                      "extra_cards": [], "critic": False, "adopted": False,
+                                      "ingested": {}, "retargeted": False}
+            except Exception:  # noqa: BLE001 - поиск по доске вторичен
+                continue
         raise err(404, "Задача не найдена", reason="not_root", rid=rid)
 
     def _register(self, room: dict, record: dict) -> None:
@@ -526,6 +542,8 @@ class App(GuardRoutes, ReadRoutes, WriteRoutes, RoomOrderRoutes, SttRoutes):
                 "pinned": bool(room.get("pinned")),
                 "group": str(room.get("group") or ""),
                 "counters": counters,
+                # W38 K5: «ждёт вас» числом — в списке комнат (как на задаче).
+                "waiting_you": int(counters.get("needs_you") or 0),
                 "phase": phase,
                 "updated_at": int(cached.get("updated_at") or room.get("created_at") or 0)}
 
@@ -1137,6 +1155,21 @@ from server.routes_svod_feedback import install_svod_feedback_routes            
 install_svod_feedback_routes(App, ROUTES)
 
 
+# --- W38-P2: привратник вопросов (K3, Д119 + Д101) -----------------------------
+# ``POST /api/requests/{id}/questions/{qid}/reopen`` и ``…/confirm-close``;
+# поля ``questions_open``/``questions_closed_auto``/``questions_returned`` в
+# детали задачи — server/question_gate.py, server/routes_question_gate.py.
+from server.routes_question_gate import install_question_gate_routes                # noqa: E402
+
+install_question_gate_routes(App, ROUTES)
+
+
+# --- W38 P1: прерванная работа (K4) и диагностика автозапусков (K6) ------------
+from server.routes_interrupted import install_interrupted_routes                 # noqa: E402
+
+install_interrupted_routes(App, ROUTES)
+
+
 # --- сервер ----------------------------------------------------------------
 class TeamRoomServer(ThreadingHTTPServer):
     """ThreadingHTTPServer + приложение; shutdown останавливает watcher.
@@ -1264,6 +1297,11 @@ def create_app(cfg=None, start_watcher: bool = True, port: int | None = None) ->
         app.log.warning("rooms.seed_defaults недоступен: %s" % exc)
     server = TeamRoomServer((cfg.host or "127.0.0.1", port if port is not None else cfg.port), app)
     app.port = server.server_address[1]
+    # W38 K4: при старте сервера — уведомление «Работа прервалась: N» (без запуска работы).
+    try:
+        app.w38_startup_interrupted()
+    except Exception as exc:  # noqa: BLE001 - старт важнее уведомления
+        app.log.warning("уведомление о прерванной работе: %s" % exc)
     if start_watcher:
         app.start_watcher()
     return server

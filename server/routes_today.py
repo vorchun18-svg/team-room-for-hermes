@@ -69,8 +69,27 @@ def waiting_items(app, room: dict, rec: dict) -> list[dict]:
     rec = rec if isinstance(rec, dict) else {}
     detail = app._detail(room, rid, rec.get("extra_cards"), rec.get("critic"), rec.get("answers"))
     detail["thread"] = app._thread(room, rid)
+    # W38 фикс «без тупиков»: принятая/архивная задача заморожена — тот же признак,
+    # что на странице задачи (`_accepted_view`), до подсчёта пунктов.
+    try:
+        accepted_view = getattr(app, "_accepted_view", None)
+        if callable(accepted_view):
+            accepted_view(room, detail)
+    except Exception:  # noqa: BLE001 - отметка вторична
+        pass
+    # W38 крит-фикс: подзадачи K2 (в т.ч. сироты) и их блокировки/лимиты нужны и
+    # здесь — «От вас нужно», счётчик и доска берут пункты из этого расчёта.
+    try:
+        view = getattr(app, "_project_view", None)
+        if callable(view):
+            view(room, rid, rec, detail)
+    except Exception:  # noqa: BLE001 - подзадачи вторичны
+        pass
     app._answers_view(room, rec, detail)
+    app._limits_view(room, rec, detail)
     app._approvals_view(room, rec, detail)      # ставит needs_you и needs_you_count
+    if detail.get("accepted") or detail.get("archived"):
+        return []                                # заморожена — ждать некому
     out: list[dict] = []
     for key, kind in (("open_questions", "question"), ("decisions", "decision")):
         for item in detail.get(key) or []:
@@ -84,19 +103,60 @@ def waiting_items(app, room: dict, rec: dict) -> list[dict]:
                         "blocking": bool(item.get("blocking"))})
     # W28-F: заблокированная карточка — тоже «ждёт человека»: у неё есть действие
     # («Ответить, что делать дальше» → `action: unblock`), и вкладка «От вас нужно»
-    # считала её всегда, а «Сегодня» — нет. Одно число — один источник: теперь в обоих.
+    # считала её всегда, а «Сегодня» — нет. W38 K5(а): вид «action» с инструкцией
+    # и кнопкой «Сделано / да».
+    limit_ids = {str(x.get("card_id") or "") for x in detail.get("limits") or []
+                 if isinstance(x, dict) and x.get("card_id")}
+    seen_blocked: set = set()
     for node in detail.get("tree") or []:
         if not isinstance(node, dict) or str(node.get("status") or "") != "blocked":
             continue
-        # W29-P2 п.2: пауза сторожа моделей снимается сама — от человека ничего не
-        # требуется, поэтому в «ждёт вас» (и в число) она не входит.
         if isinstance(node.get("hold"), dict):
             continue
-        out.append({"kind": "blocked", "id": str(node.get("id") or ""),
+        cid = str(node.get("id") or "")
+        if cid and cid in limit_ids:
+            continue
+        if cid:
+            seen_blocked.add(cid)
+        reason = str(node.get("last_failure_error") or "").strip()
+        block_kind = str(node.get("block_kind") or "needs_input")
+        instruction = reason or ("Ответьте, что делать дальше — карточка продолжится." if
+                                 ("input" in block_kind.lower() or "human" in block_kind.lower())
+                                 else "Карточка остановлена — скажите, продолжать ли и что сделать.")
+        out.append({"kind": "action", "id": cid,
+                    "card_id": cid,
+                    "title": str(node.get("title") or "Заблокированная задача"),
                     "text": str(node.get("title") or "Заблокированная задача"),
-                    "since": _item_since(node, rec),
-                    # W30-D1: заблокированная карточка блокирует работу — да
+                    "instruction": instruction, "who": "owner", "done_button": True,
+                    "block_kind": block_kind,
+                    "since": _item_since(node, rec), "blocking": True})
+    # W38 крит-фикс: заблокированные подзадачи K2 (в т.ч. сироты) — тоже ждут вас.
+    for sub in detail.get("subtasks") or []:
+        if not isinstance(sub, dict) or not isinstance(sub.get("blocked"), dict):
+            continue
+        cid = str(sub.get("id") or "")
+        if not cid or cid in seen_blocked or cid in limit_ids:
+            continue
+        seen_blocked.add(cid)
+        blocked = sub.get("blocked") or {}
+        reason = str(blocked.get("reason") or "").strip()
+        block_kind = str(blocked.get("kind") or "needs_input")
+        instruction = reason or ("Ответьте, что делать дальше — карточка продолжится." if
+                                 ("input" in block_kind.lower() or "human" in block_kind.lower())
+                                 else "Карточка остановлена — скажите, продолжать ли и что сделать.")
+        out.append({"kind": "action", "id": cid, "card_id": cid,
+                    "title": str(sub.get("title") or "Заблокированная задача"),
+                    "text": str(sub.get("title") or "Заблокированная задача"),
+                    "instruction": instruction, "who": "owner", "done_button": True,
+                    "block_kind": block_kind,
+                    "since": int(sub.get("updated_at") or 0) or _item_since(sub, rec),
                     "blocking": True})
+    for item in detail.get("limits") or []:
+        if not isinstance(item, dict):
+            continue
+        out.append(dict(item, text=str(item.get("title") or item.get("text") or ""),
+                        since=int(item.get("since") or _item_since(item, rec)),
+                        blocking=True))
     return out
 
 
@@ -105,6 +165,126 @@ def _item_text(kind: str, item: dict) -> str:
     if kind == "approval":
         return str(item.get("description") or item.get("note") or "")
     return str(item.get("text") or "")
+
+
+#: W38 K5(б): признаки остановки по лимиту/биллингу провайдера.
+_LIMIT_MARKERS = (
+    "rate_limited", "rate limited", "rate-limit", "too many requests",
+    "exit_code 75", "exit code 75", "exit_code=75", "exit code: 75",
+    "http 402", "http error 402", "error 402", "статус 402",
+    "billing or credits exhausted", "credits exhausted", "credit exhausted",
+    "quota wall", "insufficient_quota", "exceeded your current quota",
+    "prompt tokens limit exceeded", "tokens limit exceeded",
+    "лимит провайдера", "кончился лимит", "превышен лимит",
+)
+_PROVIDER_LABEL = {
+    "openrouter": "OpenRouter", "anthropic": "Anthropic", "openai": "OpenAI",
+    "ollama-cloud": "Ollama Cloud", "ollamacloud": "Ollama Cloud",
+    "llamacpp": "llama.cpp", "google": "Google", "gemini": "Gemini",
+}
+
+
+def _limit_signal(node: dict) -> str:
+    """Текст ошибки карточки/попыток, если это остановка по лимиту (иначе '')."""
+    node = node if isinstance(node, dict) else {}
+    if str(node.get("status") or "") in ("done", "archived"):
+        return ""
+    chunks = []
+    error = node.get("error")
+    if isinstance(error, dict):
+        chunks += [str(error.get("message") or ""), str(error.get("code") or "")]
+    elif error:
+        chunks.append(str(error))
+    chunks.append(str(node.get("last_failure_error") or ""))
+    for run in node.get("runs") or []:
+        if not isinstance(run, dict):
+            continue
+        chunks += [str(run.get("error") or ""), str(run.get("outcome") or ""),
+                   str(run.get("summary") or "")]
+        meta = run.get("metadata")
+        if meta:
+            try:
+                import json as _json
+                chunks.append(_json.dumps(meta, ensure_ascii=False))
+            except Exception:  # noqa: BLE001
+                chunks.append(str(meta))
+    text = " \n ".join(chunks)
+    low = text.lower()
+    if not any(marker in low for marker in _LIMIT_MARKERS):
+        return ""
+    return text.strip()
+
+
+def _limit_model(node: dict, signal: str = "") -> tuple:
+    """(provider, model) остановки — из факта «ушло на» или подписи карточки."""
+    sent = node.get("model_sent") if isinstance(node.get("model_sent"), dict) else {}
+    provider = str(sent.get("provider") or node.get("provider") or "")
+    model = str(sent.get("model") or node.get("model") or "")
+    if not (provider or model):
+        parts = [p.strip() for p in str(node.get("model_label") or "").split("·") if p.strip()]
+        if parts:
+            provider = parts[0]
+        if len(parts) > 1:
+            model = parts[1]
+    if not provider and signal:
+        low_signal = str(signal).lower()
+        for key, label in _PROVIDER_LABEL.items():
+            if key in low_signal:
+                provider = label
+                break
+    low = provider.lower().replace(" ", "-")
+    pretty = _PROVIDER_LABEL.get(low) or (provider[:1].upper() + provider[1:] if provider else "провайдер")
+    return pretty, model
+
+
+def detect_limits(detail: dict) -> list[dict]:
+    """K5(б): остановки по лимитам/биллингу → пункты ``kind:"limit"`` (без LLM)."""
+    detail = detail if isinstance(detail, dict) else {}
+    out: list[dict] = []
+    seen: set = set()
+    candidates: list = [n for n in (detail.get("tree") or []) if isinstance(n, dict)]
+    # W38 крит-фикс: подзадачи K2 (в т.ч. сироты вне task_links) тоже проверяем:
+    # их факты несут последнюю попытку/ошибку (task_facts).
+    for sub in detail.get("subtasks") or []:
+        if not isinstance(sub, dict):
+            continue
+        runs = []
+        if sub.get("run_error") or sub.get("run_outcome") or sub.get("run_status"):
+            runs.append({"status": sub.get("run_status") or "",
+                         "outcome": sub.get("run_outcome") or "",
+                         "error": sub.get("run_error") or ""})
+        candidates.append({"id": sub.get("id"), "title": sub.get("title"),
+                            "assignee": sub.get("assignee"),
+                            "status": sub.get("status") or "",
+                            "last_failure_error": sub.get("last_error") or "",
+                            "provider": sub.get("provider") or "",
+                            "model": sub.get("model") or "",
+                            "runs": runs})
+    for node in candidates:
+        if not isinstance(node, dict):
+            continue
+        card_id = str(node.get("id") or "")
+        if not card_id or card_id in seen:
+            continue
+        signal = _limit_signal(node)
+        if not signal:
+            continue
+        seen.add(card_id)
+        provider, model = _limit_model(node, signal)
+        profile = str(node.get("assignee") or "Участник")
+        title = "%s остановлен: кончился лимит провайдера %s" % (profile, provider)
+        excerpt = " ".join(signal.split())[:160]
+        text = ("%s не может продолжить: у провайдера %s закончился лимит%s. "
+                "Смените модель участника или модели карточки — работа продолжится с того же места. "
+                "Что ответил провайдер: «%s»." % (
+                    profile, provider,
+                    (" (модель %s)" % model) if model else "", excerpt))
+        out.append({"kind": "limit", "id": "limit:" + card_id, "card_id": card_id,
+                    "title": title, "text": text, "instruction": text,
+                    "who": "owner", "profile": profile, "model": model or None,
+                    "provider": provider, "change_model": True, "blocking": True,
+                    "since": (int(node.get("started_at") or node.get("finished_at") or 0) or None)})
+    return out
 
 
 def _item_since(item: dict, rec: dict) -> int:
@@ -216,8 +396,9 @@ class LiveSources(today_mod.Sources):
                     items = waiting_items(self.app, room, rec)
                 except Exception:              # noqa: BLE001 — один запрос не валит экран
                     continue
-                if items:
-                    out[root_id] = items
+                # Ключ есть и у пустого списка: доска должна знать, что задача
+                # проверена (0 видимых вопросов), а не брать старый счёт из сводки.
+                out[root_id] = items
             return out
 
         return self._once(("waiting", room_id), build)
@@ -290,6 +471,23 @@ class LiveSources(today_mod.Sources):
 
 class TodayRoutes:
     """Обработчики экрана «Сегодня» (``self`` — экземпляр ``server.app.App``)."""
+
+    def _limits_view(self, room: dict, rec: dict, detail: dict) -> None:
+        """W38 K5(б): ``limits[]`` — остановки по лимитам/биллингу провайдера."""
+        if not isinstance(detail, dict):
+            return
+        if detail.get("accepted") or detail.get("archived"):
+            detail["limits"] = []
+            detail["needs_you_limits"] = 0
+            return
+        try:
+            items = detect_limits(detail)
+        except Exception:  # noqa: BLE001 - лимиты вторичны для страницы
+            items = []
+        detail["limits"] = items
+        detail["needs_you_limits"] = len(items)
+        if items:
+            detail["needs_you"] = True
 
     def _today_cache(self) -> dict:
         cache = getattr(self, "__today_cache", None)

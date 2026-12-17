@@ -743,26 +743,32 @@ class ReadRoutes:
         # W30-D1: «Принята» — до разметки пунктов, чтобы `stale.decorate` закрыл их
         # с причиной `request_accepted` (один заход на страницу, без моделей).
         self._accepted_view(room, detail)
-        self._ensure_ingested(room, detail)
+        self._ensure_ingested(room, detail, rec)
         self._critic_view(room, rec, detail)          # W13-E §9: режим, ход, страховки
         self._drop_known_critic_question(room, rec, detail)   # §7: не переспрашивать
         detail["thread"] = self._thread(room, rid)
+        # W38 крит-фикс: подзадачи K2 (в т.ч. сироты) — ДО _limits_view и
+        # _approvals_view/stale.decorate: иначе blocked_waiting/needs_you_count и
+        # лимиты считались без подзадач (UAC/402 на карточке проекта не видны).
+        self._project_view(room, rid, rec, detail)     # W30-B §2: proposal и подзадачи
         self._answers_view(room, rec, detail)          # W14-D: ответ ↔ вопрос, шаги
         self._agent_results_view(room, detail)         # W30-E §4: кто что сделал, файлы, что осталось
         self._detail_view(detail, fields)              # W17-B §5: один источник вопросов, `?fields=`
         self._title_view(detail, rec)                  # W17-B §4: название с приоритетом источников
         self._pin_view(detail, rec)                    # W20-U3: закрепление запроса
         self._svod_view(room, rec, detail)             # W20-S1 §1.1: живой свод + доставка
+        self._limits_view(room, rec, detail)           # W38 K5(б): лимиты провайдера
         self._approvals_view(room, rec, detail)        # W22-AP1 §2.1: разрешения агентам
         self._model_guard_view(room, rec, detail)      # W23-MG1 §2.5: лента контроля моделей
         self._usage_view(room, rec, detail)            # W34-A1 (K1): расход и «не на ту модель»
-        self._project_view(room, rid, rec, detail)     # W30-B §2: proposal и подзадачи проекта
         self._plan_view(room, rid, rec, detail)        # W32-B1: план задачи (пункты, обсуждение)
         self._spec_view(room, rid, rec, detail)
+        self._question_gate_view(room, rid, detail)   # W38-P2 (K3): переоценка после ТЗ/свода
         self._delivery_view(room, rid, rec, detail)  # W34-C1: доставка ввода, «идёт работа»
         self._reaction_view(room, rid, detail)       # W36-P2 (K1): реакция на сообщение
         self._picture_view(room, rid, rec, detail)     # W33-S2: картина свода (K2)
         self._svod_feedback_view(room, rid, detail)    # W33-S3 (K3): замечания к своду
+        self._w38_view(room, rid, rec, detail)         # W38: колонка K1, причина, waiting_you
         return 200, detail, {"ETag": http_util.etag_of(http_util.json_bytes(detail)),
                              "Cache-Control": "no-cache"}
 
@@ -1082,14 +1088,22 @@ class ReadRoutes:
             _journal_once(self.cfg, room.get("id"), "critic_review",
                           "Вопрос руководителя «сколько раундов критика» скрыт: " + value + ".")
 
-    def _ensure_ingested(self, room: dict, detail: dict) -> None:
+    def _ensure_ingested(self, room: dict, detail: dict, rec: dict | None = None) -> None:
         """Готовый запрос, открытый до приёма watcher'ом, — принять сейчас.
 
         Иначе шаги запроса так и не попадают в бэклог комнаты и их нельзя
         отметить (WAVE8, Блок B). Приём идемпотентен по версии ответа, поэтому
         повторные открытия ничего не дублируют; ошибки только пишутся в лог.
+
+        W38 фикс: подзадача проекта (K2) — не отдельный запрос комнаты; её
+        открытие НЕ заводит запись в requests.json (иначе она становилась
+        «корнем» и ломала счётчики подзадач и родителя).
         """
         if not isinstance(detail, dict) or str(detail.get("status") or "") != "done":
+            return
+        if str((rec or {}).get("kind") or "").lower() == "subtask":
+            return
+        if str(detail.get("kind") or "").lower() == "subtask" or detail.get("parent"):
             return
         try:
             ingest_request = getattr(self.mod("ingest"), "ingest_request", None)

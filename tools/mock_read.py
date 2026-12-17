@@ -32,6 +32,7 @@ import mock_w33svod      # W33-C2: картина свода и обсужден
 import mock_w33report    # W33-R: интерактивный отчёт задачи (контракт K5)
 import mock_w34delivery  # W34-C1: доставка ввода, «идёт работа», имя владельца (K3)
 import mock_w34usage     # W34-E: расход задачи таблицей и «не та модель» (K1)
+import mock_w38          # Волна 38 (P3): проект целиком, вопросы K3, лимиты K5, прерванное K4
 from mock_write import collapse_approvals   # W22-ST: строки-группы разрешений (одно правило)
 
 _LABEL_DASH = re.compile("\\s*[\u2014\u2013\u2015\u2012\u2212-]{1,2}\\s*")
@@ -183,6 +184,9 @@ def shift_date(text: str, days: int) -> str:
 
 class MockRead:
     def get(self, path: str, query: dict) -> tuple:
+        hit = mock_w38.handle_get(self, path, query)
+        if hit is not None:                 # Волна 38: прерванная работа комнаты
+            return hit
         hit = mock_w34delivery.handle(self, "GET", path, query, {})
         if hit is not None:                 # W34-C1: имя владельца (K3)
             return hit
@@ -243,7 +247,7 @@ class MockRead:
         # W30-D2: доска «Задачи» комнаты — задачи по стадиям (контракт §3).
         m = re.fullmatch(r"/api/rooms/([a-z][a-z0-9_-]{1,31})/tasks", path)
         if m:
-            return 200, mock_w30d.listing(self, m.group(1))
+            return 200, mock_w38.listing(self, m.group(1))
         m = re.fullmatch(r"/api/duties/([A-Za-z0-9_.-]{1,64})/history", path)
         if m:
             return 200, mock_duties_fe.history(self, m.group(1))
@@ -701,6 +705,8 @@ class MockRead:
         # W30-C: демо-задачи пакета C — поля контракта §1–§2 (why/context/options,
         # пояснение, questions_summary, stage_hint, proposal, project).
         mock_w30c.overlay(self, detail, rid)
+        # Волна 38 (P3, K1–K5/K7): подзадачи, вопросы нового вида, лимиты, причина статуса.
+        mock_w38.attach(self, detail)
         return detail
 
     def _ensure_svod_live(self, detail: dict) -> None:

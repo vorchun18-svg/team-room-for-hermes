@@ -142,7 +142,7 @@ def board_mark(cfg, board: str, card_ids=None) -> dict:
     return mark
 
 
-_VOLATILE_FILES = frozenset({"model_guard.json", "worklog_digest.json"})
+_VOLATILE_FILES = frozenset({"model_guard.json", "worklog_digest.json", "question_gate.json"})
 _VOLATILE_DIRS = frozenset({"watchdog"})
 
 
@@ -160,6 +160,10 @@ def _files_mark(cfg, room_id: str) -> list:
             except OSError:
                 continue
             rel = path.relative_to(root).as_posix()
+            # Диагностический журнал привратника вопросов дописывается на каждом
+            # чтении страницы/экрана и на ответ доски не влияет — в отпечаток не идёт.
+            if rel == "question_gate_log.jsonl":
+                continue
             # Служебные файлы сторожа переписываются каждый тик (≈3 с) теми же данными:
             # mtime у них не сигнал изменения, иначе кэш на живой доске не срабатывает
             # никогда (замер 27.11: 0,5 с на каждый запрос вместо 0,01 с). Для них — размер.

@@ -133,10 +133,19 @@ export function normalizeTask(raw) {
     steps_total: total,
     waiting_you: waiting,
     waiting_count: waitingCount,
+    waiting_total: Math.max(0, Number(src.waiting_total != null ? src.waiting_total : waitingCount) || 0),
     needs_you: { count: waitingCount, blocking: Boolean(needs.blocking) },
     accepted: column === 'done',
     parent_id: src.parent_id ? String(src.parent_id) : null,
+    // Волна 38 (K2/K1): подзадачи, служебные карточки и причина «В работе».
+    kind: String(src.kind || (src.parent_id ? 'subtask' : 'root')).toLowerCase(),
     children_count: Math.max(0, Number(src.children_count) || 0),
+    children_done: Math.max(0, Number(src.children_done) || 0),
+    children_blocked: Math.max(0, Number(src.children_blocked) || 0),
+    stage_reason: String(src.stage_reason || src.status_reason || ''),
+    subtask_index: Math.max(0, Number(src.subtask_index) || 0),
+    subtask_total: Math.max(0, Number(src.subtask_total) || 0),
+    parent_title: String(src.parent_title || ''),
     updated_at: Number(src.updated_at) || 0,
     summary_short: String(src.summary_short || ''),
     allowed_moves: moves,
@@ -195,8 +204,8 @@ export function sortTasks(list) {
  * пустая колонка объясняет, зачем она.
  * @param {object[]} tasks
  */
-export function boardColumns(tasks) {
-  const list = (Array.isArray(tasks) ? tasks : []).filter(Boolean).filter((t) => !isOffBoard(t));
+export function boardColumns(tasks, opts = {}) {
+  const list = filterVisible(tasks, opts && opts.kidsFilter);
   const buckets = new Map(BOARD_COLUMNS.map((c) => [c.id, []]));
   for (const task of list) buckets.get(stageOf(task)).push(task);
   return BOARD_COLUMNS.map((col) => {
@@ -214,12 +223,21 @@ export function boardColumns(tasks) {
   });
 }
 
+/** Рабочие задачи доски: служебные скрыты всегда, фильтр — подзадачи/только родительские. */
+function filterVisible(tasks, kidsFilter) {
+  const mode = String(kidsFilter || 'all');
+  const list = (Array.isArray(tasks) ? tasks : []).filter(Boolean)
+    .filter((t) => String(t.kind || '').toLowerCase() !== 'service')
+    .filter((t) => !isOffBoard(t));
+  if (mode === 'roots') return list.filter((t) => !t.parent_id && String(t.kind || '').toLowerCase() !== 'subtask');
+  return list;
+}
+
 /** Счётчики по колонкам (ровно по карточкам, которые видит человек). */
-export function boardCounts(tasks) {
+export function boardCounts(tasks, opts = {}) {
   const out = {};
   for (const col of BOARD_COLUMNS) out[col.id] = 0;
-  for (const task of (Array.isArray(tasks) ? tasks : []).filter(Boolean)) {
-    if (isOffBoard(task)) continue;
+  for (const task of filterVisible(tasks, opts && opts.kidsFilter)) {
     out[stageOf(task)] = (out[stageOf(task)] || 0) + 1;
   }
   return out;
@@ -227,7 +245,8 @@ export function boardCounts(tasks) {
 
 /** Итоги шапки: всего, ждут вашего ответа, на проверке, принято, в архиве. */
 export function boardSummary(tasks) {
-  const list = (Array.isArray(tasks) ? tasks : []).filter(Boolean);
+  const list = (Array.isArray(tasks) ? tasks : []).filter(Boolean)
+    .filter((t) => String(t.kind || '').toLowerCase() !== 'service');
   const onBoard = list.filter((t) => !isOffBoard(t));
   return {
     total: onBoard.length,
@@ -388,6 +407,8 @@ export function waitingBadge(task) {
   const n = Math.max(1, count);
   return {
     text: 'Ждёт вас · ' + n + ' ' + pluralRu(n, ['вопрос', 'вопроса', 'вопросов']),
+    // Волна 38 (Д110): единый бейдж «Ждёт вас: N» на задаче, доске, в списке.
+    label: 'Ждёт вас: ' + n,
     short: 'ждёт вас · ' + n,
     count: n,
     tone: Boolean((t.needs_you || {}).blocking) ? 'danger' : 'warn',
@@ -437,8 +458,8 @@ export function cardActionsOf(task) {
 }
 
 /** Группы для режима «Список»: колонка → задачи (пустые колонки не показываем). */
-export function listGroups(tasks) {
-  return boardColumns(tasks).filter((col) => col.count > 0)
+export function listGroups(tasks, opts = {}) {
+  return boardColumns(tasks, opts).filter((col) => col.count > 0)
     .map((col) => ({ id: col.id, title: col.title, tone: col.tone, items: col.items, count: col.count }));
 }
 

@@ -97,6 +97,11 @@ export function parseHash(hash) {
       hash: '#' + pathPart,
     };
     if (tab === 'request' && segments[3]) { route.name = 'request'; route.view = 'request'; }
+    // Волна 38 (Д100): экран «Проект целиком» — дерево задач проекта.
+    else if (tab === 'project' && segments[3]) {
+      route.name = 'project'; route.view = 'project'; route.id = segments[3];
+      route.params = { roomId: segments[1], tab, id: segments[3] };
+    }
     else route.view = TAB_IDS.includes(tab) ? tab : 'tasks-board';
     // W31-B1 (дефект 21): вкладка «Новая задача» убрана. Старый адрес
     // `#/room/<id>/composer` (ссылки, закладки, хоткей) переадресуем на доску

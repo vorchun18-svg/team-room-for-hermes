@@ -1,0 +1,559 @@
+/* w38.css — волна 38, пакет P3 (клиент): вопросы в основном поле, «Проект
+   целиком», подзадачи на доске, плашки лимитов и действий, баннер прерванной
+   работы, «Свернуть всё / Развернуть всё», общий блок исполнения.
+
+   Только токены темы tokens.css/components.css; своих цветов и шрифтов нет.
+   Длинный текст переносится (`overflow-wrap: anywhere`), у сжимаемых строк
+   есть `min-width: 0`. */
+
+/* Скрытая совместимая подпись (старые проверки читают текст карточки). */
+.w38-sr {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ── Верхний блок «Что ждёт вас» (вопросы + действия + лимиты) ─────────── */
+
+.w38-top {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.w38-top__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.w38-top__title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 650;
+  line-height: var(--leading-tight);
+  color: var(--ui-text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.w38-top__count {
+  flex: none;
+  height: auto;
+  min-height: 22px;
+  padding: 2px 9px;
+  font-size: var(--text-sm);
+}
+
+.w38-needs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.w38-need {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  background: var(--ui-bg-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.w38-need--limit { border-left: 4px solid var(--warn); }
+.w38-need--action { border-left: 4px solid var(--info); }
+.w38-need__title {
+  font-size: var(--text-base);
+  font-weight: 600;
+  line-height: var(--leading-normal);
+  color: var(--ui-text-primary);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-need__instruction {
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--ui-text-secondary);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-need__meta {
+  font-size: var(--text-xs);
+  color: var(--ui-text-tertiary);
+  overflow-wrap: anywhere;
+}
+.w38-need__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.w38-need__acts .btn { flex: 0 0 auto; }
+
+/* ── Вопросы в основном поле: крупно, без свода ────────────────────────── */
+
+.w38-questions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.w38-questions__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.w38-q {
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.w38-q--blocking { border-left-color: var(--warn); }
+.w38-q__top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; }
+.w38-q__text {
+  margin: 0;
+  flex: 1 1 100%;
+  font-size: var(--text-lg);
+  font-weight: 650;
+  line-height: var(--leading-normal);
+  color: var(--ui-text-primary);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-q__why {
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+  color: var(--ui-text-secondary);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-q__rec {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--ok-ink);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-q__options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.w38-q__option {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+  height: auto;
+  line-height: var(--leading-normal);
+  padding: var(--space-2) var(--space-3);
+}
+.w38-q__option-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex: 1 1 auto;
+}
+.w38-q__option-rec {
+  flex: none;
+  font-size: var(--text-2xs);
+  color: var(--ok-ink);
+  min-width: 0;
+}
+.w38-q__form { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.w38-q__input {
+  width: 100%;
+  min-height: 64px;
+  padding: var(--space-2);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+.w38-q__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: center;
+  font-size: var(--text-xs);
+  color: var(--ui-text-tertiary);
+  min-width: 0;
+}
+.w38-q__meta-item { min-width: 0; overflow-wrap: anywhere; }
+.w38-q__linked {
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+  color: var(--ui-text-secondary);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-q__suggest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--info-soft, var(--ui-bg-tertiary));
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-q__suggest-text { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.w38-q__actions { display: flex; flex-wrap: wrap; gap: var(--space-1); min-width: 0; }
+.w38-q__clear {
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+  color: var(--warn-ink);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.w38-auto {
+  border-top: 1px dashed var(--border-soft);
+  padding-top: var(--space-2);
+  min-width: 0;
+}
+.w38-auto__summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  color: var(--ui-text-secondary);
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+}
+.w38-auto__rows { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-2); min-width: 0; }
+.w38-auto__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.w38-auto__text { flex: 1 1 240px; min-width: 0; font-size: var(--text-sm); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+.w38-auto__why { font-size: var(--text-xs); color: var(--ui-text-tertiary); overflow-wrap: anywhere; }
+
+/* ── «Проект целиком» ───────────────────────────────────────────────────── */
+
+.w38-proj { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.w38-proj__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.w38-proj__titlebox { min-width: 0; flex: 1 1 280px; }
+.w38-proj__kicker { margin: 0 0 2px; }
+.w38-proj__title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 650;
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-proj__meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: var(--space-1); min-width: 0; }
+.w38-proj__acts { display: flex; flex-wrap: wrap; gap: var(--space-1); flex: none; }
+
+.w38-proj__status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.w38-proj__reason {
+  flex: 1 1 220px;
+  min-width: 0;
+  font-size: var(--text-sm);
+  color: var(--ui-text-secondary);
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+}
+.w38-proj__lead {
+  font-size: var(--text-base);
+  font-weight: 600;
+  line-height: var(--leading-normal);
+  color: var(--ui-text-primary);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-proj__bar {
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--ui-bg-tertiary);
+  overflow: hidden;
+  min-width: 0;
+}
+.w38-proj__bar-fill { display: block; height: 100%; background: var(--primary); border-radius: inherit; }
+.w38-proj__summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  align-items: center;
+  min-width: 0;
+}
+.w38-proj__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  min-width: 0;
+}
+@container view (min-width: 1000px) {
+  .w38-proj__grid { grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr); align-items: start; }
+}
+.w38-proj__card { min-width: 0; }
+.w38-proj__card .sec__body { min-width: 0; }
+.w38-proj__tree { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.w38-sub {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.w38-sub--blocked { border-left: 3px solid var(--warn); }
+.w38-sub--done { border-left: 3px solid var(--ok); }
+.w38-sub__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.w38-sub__title {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ui-text-primary);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.w38-sub__title:hover { text-decoration: underline; }
+.w38-sub__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: center;
+  font-size: var(--text-xs);
+  color: var(--ui-text-tertiary);
+  min-width: 0;
+}
+.w38-sub__item { min-width: 0; overflow-wrap: anywhere; }
+.w38-sub__result {
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+  color: var(--ui-text-secondary);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-sub__blocked {
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+  color: var(--warn-ink);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-wait {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.w38-wait__row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--ui-bg-secondary);
+  min-width: 0;
+}
+.w38-wait__kind { font-size: var(--text-2xs); color: var(--ui-text-tertiary); text-transform: none; }
+.w38-wait__title { font-size: var(--text-sm); line-height: var(--leading-normal); overflow-wrap: anywhere; min-width: 0; }
+.w38-wait__detail { font-size: var(--text-xs); color: var(--ui-text-secondary); line-height: var(--leading-normal); overflow-wrap: anywhere; min-width: 0; }
+.w38-proj__empty { padding: var(--space-3); font-size: var(--text-sm); color: var(--ui-text-secondary); overflow-wrap: anywhere; }
+
+/* ── Блок «Что сделано» из карточек исполнения (K7) ─────────────────────── */
+
+.w38-exec { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.w38-exec__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.w38-exec__title { font-size: var(--text-base); font-weight: 650; overflow-wrap: anywhere; }
+.w38-exec__list { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.w38-exec__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: var(--space-1) 0;
+  border-top: 1px solid var(--border-soft);
+  min-width: 0;
+}
+.w38-exec__name { flex: 1 1 200px; min-width: 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.w38-exec__who { font-size: var(--text-xs); color: var(--ui-text-tertiary); min-width: 0; overflow-wrap: anywhere; }
+.w38-exec__res { font-size: var(--text-xs); color: var(--ui-text-secondary); min-width: 0; overflow-wrap: anywhere; }
+
+/* ── Плашка «Работа прервалась: N» ──────────────────────────────────────── */
+
+.w38-interrupted {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  border: 1px solid var(--warn);
+  border-left: 4px solid var(--warn);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  background: var(--warn-soft, var(--ui-bg-secondary));
+  min-width: 0;
+}
+.w38-interrupted__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.w38-interrupted__title {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 650;
+  line-height: var(--leading-normal);
+  color: var(--ui-text-primary);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-interrupted__text { font-size: var(--text-sm); line-height: var(--leading-normal); color: var(--ui-text-secondary); overflow-wrap: anywhere; min-width: 0; }
+.w38-interrupted__list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0 0 0 18px; min-width: 0; }
+.w38-interrupted__item { font-size: var(--text-xs); color: var(--ui-text-secondary); overflow-wrap: anywhere; }
+
+/* ── Свернуть всё / Развернуть всё ───────────────────────────────────────── */
+
+.w38-folds {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.w38-folds__label { font-size: var(--text-xs); color: var(--ui-text-tertiary); margin-right: auto; overflow-wrap: anywhere; }
+
+/* ── Бейдж «подзадача N из M» и бейдж «Ждёт вас: N» ─────────────────────── */
+
+.w38-kid {
+  flex: none;
+  height: auto;
+  line-height: 1.5;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: var(--text-2xs);
+}
+.w38-wait-badge {
+  flex: none;
+  max-width: 100%;
+  height: auto;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.w38-reason {
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+  color: var(--ui-text-secondary);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-proj-link {
+  flex: none;
+  white-space: normal;
+  height: auto;
+  line-height: 1.4;
+}
+.w38-stage-reason { font-size: var(--text-xs); color: var(--ui-text-secondary); line-height: var(--leading-normal); overflow-wrap: anywhere; min-width: 0; }
+
+/* ── Свёрнутые блоки страницы: прячем дублирующие внутренние заголовки ──── */
+
+.req-fold[data-fold="model-guard"] .mg-feed > .mg-feed__head,
+.req-fold[data-fold="report"] .rp-embed > .rp-embed__head,
+.req-fold[data-fold="timeline"] .rp-timeline > .section-header,
+.req-fold[data-fold="pipeline"] .rp-pipeline > .section-header,
+.req-fold[data-fold="project"] .proposal-project > .proposal__head { display: none; }
+
+/* Карточка родителя: подзадачи с результатом/блокировкой переносятся, не вылезают. */
+.proposal-project__item { flex-wrap: wrap; min-width: 0; }
+.proposal-project__link { min-width: 0; overflow-wrap: anywhere; }
+.proposal-project__who,
+.proposal-project__result { min-width: 0; overflow-wrap: anywhere; }
+.proposal-project__blocked {
+  height: auto; max-width: 100%; white-space: normal; line-height: 1.35;
+  overflow-wrap: anywhere; text-align: left;
+}
+.proposal-project__lead { margin: 4px 0 6px; }
+.proposal-project__all { flex: none; white-space: normal; height: auto; line-height: 1.35; }
+
+/* Шапка задачи: длинное название переносится, действия на среднем экране — своей строкой. */
+.req__title { overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .req__headrow { flex-wrap: wrap; }
+  .req__headactions { flex-wrap: wrap; max-width: 100%; }
+  .req__title { flex: 1 1 100%; }
+}
+
+/* ── 360–520 px: ничего не вылезает, кнопки переносятся ─────────────────── */
+
+/* Мелочи на доске и в шапке: фильтр подзадач, ссылка «Проект целиком». */
+.tasks__actions { flex-wrap: wrap; }
+.tasks__actions .segmented { flex: 0 1 auto; max-width: 100%; flex-wrap: wrap; }
+.tasks__actions .segmented__btn { white-space: normal; height: auto; line-height: 1.35; }
+.tasks-card__proj-link {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: var(--text-2xs); color: var(--ui-text-secondary);
+  text-decoration: none; overflow-wrap: anywhere; min-width: 0;
+}
+.tasks-card__proj-link:hover { text-decoration: underline; }
+.tasks-card__reason { flex: 1 1 100%; }
+.req__lead { margin-top: var(--space-1); }
+.topbar__wait { max-width: 100%; }
+
+@media (max-width: 560px) {
+  .w38-q { padding: var(--space-2); }
+  .w38-q__text { font-size: var(--text-base); }
+  .w38-top__title { font-size: var(--text-lg); }
+  .w38-proj__acts { width: 100%; }
+  .w38-proj__acts .btn { flex: 1 1 auto; justify-content: center; }
+  .w38-folds { justify-content: flex-start; }
+  .w38-q__option { flex-direction: column; align-items: flex-start; }
+}

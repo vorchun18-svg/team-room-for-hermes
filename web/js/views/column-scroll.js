@@ -84,7 +84,10 @@ export function scrollByWheel(el, deltaY) {
   const delta = Number(deltaY) || 0;
   if (!delta) return false;
   const max = Math.max(0, (Number(el.scrollHeight) || 0) - (Number(el.clientHeight) || 0));
-  el.scrollTop = Math.min(max, Math.max(0, (Number(el.scrollTop) || 0) + delta));
+  const top = Number(el.scrollTop) || 0;
+  // У края возвращаем false — колесо должно уйти окну (Д112).
+  if ((delta < 0 && top <= 0) || (delta > 0 && top >= max - 1)) return false;
+  el.scrollTop = Math.min(max, Math.max(0, top + delta));
   return true;
 }
 
@@ -153,8 +156,14 @@ export function installColumnScroll(opts = {}) {
     hovered = col.name;
     if (!el) return;
     if (!isScrollable(el)) return;              // короткая колонка — страница как обычно
-    // Колесо — только этой колонке: соседняя стоит, страница не дёргается.
-    if (scrollByWheel(el, Number(ev.deltaY) || 0)) {
+    // Д112 (волна 38): у края внутренней области колесо уходит окну, а не
+    // «залипает» в колонке. Пока есть куда крутить — двигаем только свою колонку.
+    const delta = Number(ev.deltaY) || 0;
+    const max = Math.max(0, (Number(el.scrollHeight) || 0) - (Number(el.clientHeight) || 0));
+    const top = Number(el.scrollTop) || 0;
+    if (!delta) return;
+    if ((delta < 0 && top <= 0) || (delta > 0 && top >= max - 1)) return;
+    if (scrollByWheel(el, delta)) {
       if (typeof ev.preventDefault === 'function') ev.preventDefault();
     }
   }

@@ -386,8 +386,10 @@ export function blockedCards(details, o = {}) {
   const out = [];
   const seen = new Set();
   for (const detail of Array.isArray(details) ? details : []) {
-    if (!detail || !Array.isArray(detail.tree)) continue;
-    for (const node of detail.tree) {
+    if (!detail) continue;
+    // W38 фикс: замороженная задача (принята/в архиве) не показывает «ждёт вас».
+    if (detail.accepted === true || detail.archived === true) continue;
+    for (const node of Array.isArray(detail.tree) ? detail.tree : []) {
       if (!node || node.status !== 'blocked' || seen.has(node.id)) continue;
       if (!includeSystem && isSystemPause(node)) continue;
       seen.add(node.id);
@@ -399,6 +401,21 @@ export function blockedCards(details, o = {}) {
         request_title: String(detail.title || ''),
         assignee: node.assignee || null,
         since: node.started_at || null,
+      });
+    }
+    // W38 K2/критик-фикс: заблокированные подзадачи проекта (в т.ч. сироты вне
+    // detail.tree) — тоже ждут человека; одна строка на карточку.
+    for (const sub of Array.isArray(detail.subtasks) ? detail.subtasks : []) {
+      if (!sub || !sub.blocked || !sub.id || seen.has(sub.id)) continue;
+      seen.add(sub.id);
+      out.push({
+        task_id: sub.id,
+        text: String(sub.title || 'Заблокированная задача'),
+        hint: String((sub.blocked && sub.blocked.reason) || '').trim(),
+        request_id: detail.id || null,
+        request_title: String(detail.title || ''),
+        assignee: sub.assignee || null,
+        since: Number(sub.updated_at) || null,
       });
     }
   }
@@ -417,6 +434,7 @@ export function systemPauses(details) {
   const seen = new Set();
   for (const detail of Array.isArray(details) ? details : []) {
     if (!detail || !Array.isArray(detail.tree)) continue;
+    if (detail.accepted === true || detail.archived === true) continue;
     for (const node of detail.tree) {
       if (!node || node.status !== 'blocked' || seen.has(node.id)) continue;
       if (!isSystemPause(node)) continue;

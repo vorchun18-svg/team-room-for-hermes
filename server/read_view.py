@@ -92,7 +92,9 @@ def steps(canon: dict) -> list:
 #: страница запроса видела только текст.
 _QUESTION_KEEP = ("why", "context", "options", "blocking", "explanation", "topic_key",
                   "plain_ok", "plain_issues", "duplicate_of", "duplicate_reason",
-                  "postpone_until", "source")
+                  "postpone_until", "source",
+                  # W38-P2 (K3): происхождение и рекомендация вопроса
+                  "from", "asked_at", "recommendation", "agent", "card_id")
 
 
 def questions(canon: dict) -> list:
@@ -223,7 +225,7 @@ def all_questions(canon: dict, canons: list) -> list:
     """Открытые вопросы запроса: из ответа + из карточек-детей (id уникальны)."""
     out, seen_ids, seen_text = [], set(), set()
 
-    def add(items):
+    def add(items, node=None):
         for q in items:
             text = (q.get("text") or "").strip()
             if not text or text in seen_text:
@@ -233,13 +235,19 @@ def all_questions(canon: dict, canons: list) -> list:
             while qid in seen_ids:
                 qid += "_2"
             seen_ids.add(qid)
-            out.append(dict(q, id=qid))
+            row = dict(q, id=qid)
+            if isinstance(node, dict):
+                # W38-P2 (K3): у вопроса из карточки — её id и исполнитель
+                row.setdefault("card_id", str(node.get("id") or ""))
+                if not row.get("agent"):
+                    row["agent"] = str(node.get("assignee") or node.get("profile") or "")
+            out.append(row)
 
     add(questions(canon))
     for node, node_canon in canons:
         if node["role"] in ("root", "synthesizer"):
             continue
-        add(questions(node_canon))
+        add(questions(node_canon), node)
     return out
 
 

@@ -139,6 +139,20 @@ def tick(cfg, room, rid: str, detail=None, thread=None, engine=None,
         return {"scheduled": False, "reason": "no_task"}
     if isinstance(room, dict) and room.get("final_check_auto") is False:
         return {"scheduled": False, "reason": "disabled"}
+    # W38 K6: политика «замри» — не в «На проверке»/«Готово»/«Архиве», не чаще
+    # лимита и только после изменения ТЗ/свода.
+    policy_mod = None
+    try:
+        from . import autorun_policy as _policy
+        allowed, why = _policy.may_autorun(cfg, room, rid, "final_check",
+                                           detail=detail if isinstance(detail, dict) else {"id": rid},
+                                           now=now)
+        policy_mod = _policy
+    except Exception:  # noqa: BLE001 - политика не должна ронять сверку
+        allowed, why = True, "ok"
+    if not allowed and str(why).startswith("frozen_"):
+        # K1 «замри»: в «На проверке»/«Готово»/«Архиве» сверка не создаётся.
+        return {"scheduled": False, "reason": "policy_" + str(why), "policy": str(why)}
     store = spec_mod.load(cfg, rid)
     if not store or not store.get("items"):
         return {"scheduled": False, "reason": "no_items"}   # пунктов ТЗ нет — не сверяем
@@ -185,6 +199,12 @@ def tick(cfg, room, rid: str, detail=None, thread=None, engine=None,
     store["final_check_auto"] = auto
     store["final_check_queue"] = {"at": now, "key": key, "card_id": card_id}
     spec_mod.save(cfg, store)
+    if policy_mod is not None:
+        try:
+            policy_mod.record(cfg, room, rid, "final_check",
+                              detail=detail if isinstance(detail, dict) else {"id": rid}, now=now)
+        except Exception:  # noqa: BLE001
+            pass
     return {"scheduled": True, "reason": "queued", "key": key, "card_id": card_id}
 
 

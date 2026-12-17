@@ -656,7 +656,8 @@ class _AppCase(unittest.TestCase):
         child = self.sa.card(title + ": часть 1", WORKER, status="running",
                              tenant="room:" + room_id, parent=root)
         self.sa.finish(child, "Работа сделана, нужны ваши ответы.",
-                       {"open_questions": [{"text": text, "for": "mikhail"}
+                       {"open_questions": [{"text": text, "for": "mikhail",
+                                            "why": "Без ответа нельзя выбрать вариант работы."}
                                            for text in questions]})
         registry.add_request(self.cfg, room_id, {
             "root_id": root, "slug": "r-fix-" + root, "title": title, "text": title,
@@ -917,7 +918,8 @@ class TodayPerfTests(_AppCase):
                         # так замер включает и сборку детали, а не только индекс.
                         cls.sa.finish(kids[0], "Работа идёт, нужен ваш ответ.",
                                       {"open_questions": [{"text": "Уточнить объём работ",
-                                                           "for": "mikhail"}]})
+                                                           "for": "mikhail",
+                                                           "why": "От ответа зависит объём и срок работ."}]})
                 elif index % 3 == 1:
                     cls.sa.finish(root, "Готово")
                     status = "done"

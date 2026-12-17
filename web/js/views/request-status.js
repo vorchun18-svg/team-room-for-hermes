@@ -23,6 +23,7 @@ import { h } from '../util.js';
 import { icon } from '../icons.js';
 import { confirmDialog, promptDialog } from '../ui.js';
 import { undo as sharedUndo } from '../undo.js';
+import { stageReasonOf } from './w38-model.js';
 
 /** Подписи колонок доски — один словарь на страницу задачи. */
 export const BOARD_LABEL = {
@@ -106,8 +107,12 @@ export function allowedMovesOf(detail) {
 /** Сколько открытых вопросов (для предупреждения «принять с вопросами»). */
 export function openQuestionsOf(detail) {
   const d = detail && typeof detail === 'object' ? detail : {};
+  if (Array.isArray(d.questions_open)) {
+    return d.questions_open.filter((q) => q && typeof q === 'object').length;
+  }
   const list = Array.isArray(d.open_questions) ? d.open_questions : [];
-  return list.filter((q) => q && !q.answered && !q.dismissed && String(q.state || 'open') === 'open').length;
+  return list.filter((q) => q && !q.answered && !q.dismissed && !q.gate_hidden
+    && String(q.state || 'open') === 'open').length;
 }
 
 /**
@@ -292,6 +297,13 @@ export function buildStatusBlock(opts = {}) {
       failed
         ? 'Задача не выполнена — повторить её можно в меню «Действия».'
         : 'Действий нет: статус ведут работа команды и ваши ответы.'));
+  }
+  // Волна 38 (K1): причина статуса «В работе» — одной строкой под блоком.
+  if (stageReasonOf(detail)) {
+    row.appendChild(h('div', {
+      class: 'w38-stage-reason', 'data-stage-reason': '1',
+      title: 'Почему статус «' + (BOARD_LABEL[column] || column) + '»',
+    }, stageReasonOf(detail)));
   }
   return row;
 }

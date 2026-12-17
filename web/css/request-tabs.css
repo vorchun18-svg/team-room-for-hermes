@@ -30,6 +30,8 @@
 .req-tabs__item {
   display: flex;
   align-items: center;
+  /* Волна 38: вкладки не сжимаются меньше содержимого — полоса прокручивается. */
+  flex: 0 0 auto;
   min-width: 0;
   max-width: 260px;
   border: 1px solid transparent;

@@ -1942,16 +1942,20 @@ export function createAside(R) {
     }
 
     // Закреплённый блок: то, что ждёт Михаила, — первым и всегда раскрытым.
-   
-    wrap.append(answersCard(view));
+    // Волна 38 (Д110/Д101): если сервер прислал вопросы нового формата
+    // (`questions_open`), блок вопросов живёт В ОСНОВНОМ поле вверху задачи
+    // (`request-questions.js`), а в правой колонке остаются расход, шаги,
+    // решения и будущие вопросы. Старый сервер без поля работает как прежде.
+    const newQuestions = Array.isArray(R.detail && R.detail.questions_open);
+    if (!newQuestions) wrap.append(answersCard(view));
     // W36-P3 (K1): «Нужно ваше решение» — вопросы, которые руководитель задал в
-    // ответе на сообщения человека. Только чтение: ответить можно «Сообщением по
-    // задаче» внизу страницы. Своих полей и действий блок не заводит.
-    const w36Questions = reactionQuestionsCard(R.detail || {});
+    // ответе на сообщения человека. На новом формате они переезжают в основное
+    // поле (request.js), в колонке остаются только «Решения» и «Будущие вопросы».
+    const w36Questions = newQuestions ? null : reactionQuestionsCard(R.detail || {});
     if (w36Questions) wrap.append(w36Questions);
 
     // Ниже — свёрнутые блоки со счётчиками (P3), состояние запоминается.
-    if (view.answeredQs.length) wrap.append(answeredCard(view.answeredQs));
+    if (!newQuestions && view.answeredQs.length) wrap.append(answeredCard(view.answeredQs));
     if (view.steps.length) wrap.append(stepsBlock.stepsCard(view.steps));
     if (view.closedDecisions.length) wrap.append(decisionsCard(view.closedDecisions));
     if (view.future.length) wrap.append(futureCard(view.future));

@@ -40,6 +40,8 @@ import { createSection, sectionDefaults } from './section-collapse.js';
 import { diffParagraphs, diffCounts, countsText, changeIndexes } from '../svod-diff.js';
 // W29B-Q4: «Второе мнение» — проверка свода на ДРУГОЙ модели (только по кнопке).
 import { createSecondOpinion } from './second-opinion.js';
+// Волна 38 (K7, Д102/Д106/Д117): «Что сделано» из карточек исполнения.
+import { buildExecutionBlock } from './project.js';
 
 /** Фраза, если человек запускает доработку без своего замечания (только «учти ответы»). */
 export const REVISE_NO_NOTE = 'Доработать свод с учётом моих ответов на вопросы и уточнений в диалоге';
@@ -866,6 +868,10 @@ export function createAnswer(R) {
     const kickBox = kickBlock();
     if (kickBox) card.append(kickBox);
 
+    // K7: «Что сделано» — из подзадач и их результатов, а не только из переписки.
+    const execBlock = buildExecutionBlock(d.execution || null, d);
+    if (execBlock) card.append(execBlock);
+
     if (d.status === 'failed') {
       const f = failureInfo(d);
       // B-25: кнопка повтора даёт отклик (блокируется и пишет «принято, в очереди»),
@@ -1075,8 +1081,11 @@ export function createAnswer(R) {
       const who = [...new Set(active)].filter(Boolean);
       const queued = d.status === 'queued';
       const waiting = d.status === 'needs_you';
-      const openCount = (d.open_questions || [])
-        .filter((q) => q && !q.answered && (q.for || 'mikhail') === 'mikhail').length;
+      const openCount = Array.isArray(d.questions_open)
+        ? d.questions_open.length
+        : (d.open_questions || [])
+          .filter((q) => q && !q.answered && !q.dismissed && !q.gate_hidden
+            && (q.for || 'mikhail') === 'mikhail').length;
 
       const body = h('div', { class: 'req-pending' },
         h('div', { class: 'req-pending__title' },

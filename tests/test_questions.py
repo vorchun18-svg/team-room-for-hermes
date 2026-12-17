@@ -411,9 +411,14 @@ class QuestionsApiTests(_Base):
 
     def test_blocking_is_capped_at_three(self):
         rid = self._request([self._ask(),
-                             {"text": Q_COURIER, "blocking": True},
-                             {"text": "Кто ведёт реестр клиентов из района?", "blocking": True},
-                             {"text": "Груз до тонны: своя газель или наёмный перевозчик?", "blocking": True}])
+                             {"text": Q_COURIER, "why": "От этого зависит стоимость доставки.",
+                              "blocking": True},
+                             {"text": "Кто ведёт реестр клиентов из района?",
+                              "why": "Без владельца реестра потеряем повторные заказы.",
+                              "blocking": True},
+                             {"text": "Груз до тонны: своя газель или наёмный перевозчик?",
+                              "why": "От этого зависит постоянная статья расходов.",
+                              "blocking": True}])
         detail = self.detail(rid)
         summary = detail["questions_summary"]
         self.assertEqual(summary["blocking"], q_mod.MAX_BLOCKING)
