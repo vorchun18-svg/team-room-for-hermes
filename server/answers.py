@@ -106,6 +106,11 @@ CONFLICT_RU = "противоречит вашему ответу"
 
 #: сколько секунд «разумно» ждать реакции руководителя на ответ
 REACTION_WAIT_S = 180
+#: 1.15.2: согласие = ответ. Сколько раз по REACTION_WAIT_S ждём реакции
+#: руководителя на согласие по шагу, прежде чем вернуть шаг владельцу с
+#: пометкой «руководитель не ответил» (10 × 180 с = 30 минут).
+CONSENT_RETURN_FACTOR = 10
+CONSENT_WAIT_S = REACTION_WAIT_S * CONSENT_RETURN_FACTOR
 
 _TASK_RE = re.compile(r"t_[0-9a-f]{8}")
 _QID_RE = re.compile(r"(q_[0-9A-Za-z_]+)")
@@ -1391,6 +1396,7 @@ def apply_step(step: dict, action=None, reaction=None, history=None, now: int | 
     step = step if isinstance(step, dict) else {}
     action = action if isinstance(action, dict) else {}
     moment = int(now or _time.time())
+    base_state = str(step.get("state") or "open").strip().lower()
     step["state"] = str(step.get("state") or "open")
     step.setdefault("state_label", STEP_STATUS_RU.get(step["state"], "предстоит"))
     kind = str(action.get("kind") or "")
@@ -1428,6 +1434,40 @@ def apply_step(step: dict, action=None, reaction=None, history=None, now: int | 
         waited = max(0, moment - int(step["user_action_at"]))
     step["reaction_waited_s"] = waited if pending else None
     step["reaction_overdue"] = bool(pending and waited >= REACTION_WAIT_S)
+    # 1.15.2: «согласие = ответ». Согласие/комментарий/перемещение по шагу
+    # закрывают шаг для владельца сразу (state=answered → needs_you=false,
+    # не входит в счётчик). Если руководитель не отреагировал за
+    # REACTION_WAIT_S * CONSENT_RETURN_FACTOR — шаг возвращается с пометкой
+    # «руководитель не ответил» (не молча).
+    consent_kind = kind in ("agree", "comment", "move")
+    if consent_kind and base_state in ("open", "asked", ""):
+        step["consent_at"] = step["user_action_at"]
+        if reaction:
+            step["state"] = "answered"
+            step["state_label"] = "учтено руководителем"
+            step["returned_no_reply"] = False
+            step["consent_expired"] = False
+            step["reaction_overdue"] = False
+        elif pending and waited >= CONSENT_WAIT_S:
+            step["state"] = "open"
+            step["state_label"] = STEP_STATUS_RU.get("open", "предстоит")
+            step["returned_no_reply"] = True
+            step["no_reply_note"] = "руководитель не ответил"
+            step["consent_expired"] = True
+            step["reaction_overdue"] = True
+            step["reaction_label"] = "руководитель не ответил"
+        else:
+            step["state"] = "answered"
+            step["state_label"] = "передано руководителю"
+            step["returned_no_reply"] = False
+            step["consent_expired"] = False
+            step["reaction_overdue"] = False
+    elif kind == "restore":
+        step["state"] = "open"
+        step["state_label"] = STEP_STATUS_RU.get("open", "предстоит")
+        step["returned_no_reply"] = False
+        step["consent_expired"] = False
+        step.pop("consent_at", None)
     events = []
     for record in history or []:
         if not isinstance(record, dict):
@@ -2913,6 +2953,7 @@ def summary(questions, steps) -> dict:
 
 __all__ = ["ANSWER_MARK", "EXPLAIN_MARK", "REACTION_MARK", "REMIND_MARK", "STATES", "STATE_RU",
            "PENDING_RU", "CANCELLED_RU", "CONFLICT_RU", "REACTION_WAIT_S",
+           "CONSENT_RETURN_FACTOR", "CONSENT_WAIT_S",
            "LINK_MIN_SCORE", "ACTION_MIN_SCORE",
            "STEP_AGREE_MARK", "STEP_DROP_MARK", "STEP_COMMENT_MARK", "STEP_MOVE_MARK",
            "STEP_REACTION_MARK", "STEP_KINDS", "STEP_KIND_RU", "STEP_KIND_VERB", "STEP_STATUS_RU",

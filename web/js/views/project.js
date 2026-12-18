@@ -193,8 +193,8 @@ export function renderProjectView(detail, opts = {}) {
 
   const waitingBox = h('section', { class: 'card w38-proj__card', 'data-project-waiting': String(pm.waiting.length) },
     h('div', { class: 'section-header row row--between' },
-      h('h2', { class: 'section-header__title' }, 'Что ждёт вас'),
-      pm.waiting.length ? h('span', { class: 'chip chip--warn tnum' }, 'Ждёт вас: ' + pm.waiting.length) : null));
+      h('h2', { class: 'section-header__title' }, 'Вопросы и одобрения'),
+      pm.waiting.length ? h('span', { class: 'chip chip--warn tnum' }, 'Вопросы и одобрения: ' + pm.waiting.length) : null));
   if (pm.waiting.length) {
     const list = h('div', { class: 'w38-wait' }, pm.waiting.map((it) => h('div', {
       class: 'w38-wait__row', 'data-wait-kind': it.kind, 'data-card-id': it.card_id || '',

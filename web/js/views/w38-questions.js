@@ -26,8 +26,9 @@ import { icon } from '../icons.js';
 import { ensureCss } from '../ui.js';
 import { createSection, openSection } from './section-collapse.js';
 import {
-  questionsModel, needsItemsOf, waitingCountAll, waitingModel, blockedYesLabel,
-  limitExplain, closedAutoLine, normalizeQuestion,
+  questionsModel, needsItemsOf, waitingCountAll, waitingModel, waitingGroups,
+  consentItemsOf, acceptedConsentLine, proposedAnswersOf,
+  blockedYesLabel, limitExplain, closedAutoLine, normalizeQuestion,
 } from './w38-model.js';
 import { personName } from './request-util.js';
 
@@ -46,6 +47,31 @@ export function answerBodyForQuestion(question, text) {
   const hasOptions = Array.isArray(q.options) && q.options.length > 0;
   body.action = hasOptions ? 'answer_custom' : 'answer';
   return body;
+}
+
+/** Тело клика по предложенному ответу: вариант вопроса — `answer_option`, иначе
+ *  штатный ответ текстом (`answer_custom`/`answer`). «На ваше усмотрение» уходит
+ *  владельческим текстом «на усмотрение руководителя». */
+export function proposedAnswerBody(question, answer) {
+  const q = question || {};
+  const a = answer && typeof answer === 'object' ? answer : { text: String(answer || '') };
+  const optionId = String(a.option_id || '').trim();
+  const options = Array.isArray(q.options) ? q.options : [];
+  const matched = optionId && options.some((o) => o && String(o.id) === optionId) ? optionId : '';
+  if (matched) {
+    return { action: 'answer_option', question_id: String(q.id || ''), option_id: matched };
+  }
+  const text = a.kind === 'discretion' || /на ваше усмотрение/i.test(String(a.text || ''))
+    ? 'на усмотрение руководителя' : String(a.text || '');
+  const body = { question_id: String(q.id || ''), text };
+  body.action = options.length ? 'answer_custom' : 'answer';
+  return body;
+}
+
+/** Тело кнопки «Вернуть» у строки «Принято, передано руководителю». */
+export function consentUndoBody(item) {
+  const it = item && typeof item === 'object' ? item : {};
+  return { action: 'consent_undo', target: { kind: String(it.kind || ''), id: String(it.id || '') } };
 }
 
 /** Тело кнопки «Сделано» у пункта-действия K5 (снимает блокировку карточки). */
@@ -117,11 +143,13 @@ export function buildQuestionsBlock(detail, deps = {}) {
 
   const model = questionsModel(d);
   const wait = waitingModel(d);
+  const groups = waitingGroups(d);
   const totalWaiting = waitingCountAll(d);
+  const accepted = consentItemsOf(d);
   const openQs = wait.items.filter((it) => it.kind === 'question').map((it) => it.question);
   const closedAuto = model.closedAuto;
   const waitItems = wait.items;
-  if (!waitItems.length && !closedAuto.length && totalWaiting === 0) return null;
+  if (!waitItems.length && !closedAuto.length && totalWaiting === 0 && !accepted.length) return null;
 
   async function post(path, body, okText) {
     if (!api || typeof api.post !== 'function') {
@@ -146,6 +174,18 @@ export function buildQuestionsBlock(detail, deps = {}) {
       await post('/api/requests/' + enc(rid) + '/actions', {
         action: 'answer_option', question_id: String(q.id || ''), option_id: String(option.id || ''),
       }, 'Ответ отправлен: ' + String(option.label || ''));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  /** Клик по предложенному ответу (1.15.2): штатный путь ответа с цепочкой. */
+  async function answerProposed(q, answer, btn) {
+    if (!q || !answer || !api) return;
+    if (btn) btn.disabled = true;
+    try {
+      await post('/api/requests/' + enc(rid) + '/actions', proposedAnswerBody(q, answer),
+        'Ответ отправлен: ' + String(answer.text || ''));
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -370,6 +410,24 @@ export function buildQuestionsBlock(detail, deps = {}) {
     return box;
   }
 
+  function suspectNode(item) {
+    const s = item && item.suspect && typeof item.suspect === 'object' ? item.suspect : null;
+    if (!s) return null;
+    const line = String(s.line || ('Похоже, вы уже согласовывали это'
+      + (s.at ? ' ' + new Date(Number(s.at) * 1000).toLocaleDateString('ru-RU') : '')
+      + (s.text ? ': «' + s.text + '»' : '') + '. Если это другое — согласуйте ещё раз.')).trim();
+    return h('div', { class: 'w38-gate-suspect', 'data-gate-suspect': '1', role: 'note' },
+      icon('info', { size: 13 }), h('span', null, line));
+  }
+
+  function duplicatesNode(item) {
+    const links = item && Array.isArray(item.linked_duplicates) ? item.linked_duplicates : [];
+    if (!links.length) return null;
+    const text = links.map((x) => String((x && (x.text || x.id)) || '')).filter(Boolean).join('; ');
+    return h('div', { class: 'w38-need__meta w38-gate-dup', 'data-duplicates': String(links.length) },
+      'То же, что основной пункт' + (text ? ': ' + text : ''));
+  }
+
   /** Решение руководителя в статусе «предложено». */
   function decisionCard(item) {
     const box = h('div', {
@@ -380,6 +438,10 @@ export function buildQuestionsBlock(detail, deps = {}) {
     if (item.instruction) {
       box.appendChild(h('div', { class: 'w38-need__instruction' }, item.instruction));
     }
+    const suspect = suspectNode(item);
+    if (suspect) box.appendChild(suspect);
+    const dups = duplicatesNode(item);
+    if (dups) box.appendChild(dups);
     const acts = h('div', { class: 'w38-need__acts' });
     async function decide(outcome, text) {
       const body = { action: 'decision', decision_id: item.id, decision: outcome };
@@ -448,6 +510,14 @@ export function buildQuestionsBlock(detail, deps = {}) {
       box.appendChild(h('div', { class: 'w38-need__meta', 'data-step-question': item.linked_question.id || '' },
         'Вопрос к шагу: ' + String(item.linked_question.text)));
     }
+    if (item.no_reply_note) {
+      box.appendChild(h('div', { class: 'w38-need__meta w38-no-reply', 'data-no-reply': '1' },
+        icon('warning', { size: 12 }), h('span', null, String(item.no_reply_note))));
+    }
+    const suspect = suspectNode(item);
+    if (suspect) box.appendChild(suspect);
+    const dups = duplicatesNode(item);
+    if (dups) box.appendChild(dups);
     const acts = h('div', { class: 'w38-need__acts' });
     const agree = h('button', {
       type: 'button', class: 'btn btn--primary btn--sm', 'data-action': 'wait-step-agree',
@@ -513,6 +583,10 @@ export function buildQuestionsBlock(detail, deps = {}) {
     box.appendChild(h('div', { class: 'w38-need__title' }, item.title || 'Разрешение участнику'));
     if (item.instruction) box.appendChild(h('div', { class: 'w38-need__instruction' }, item.instruction));
     if (item.profile) box.appendChild(h('div', { class: 'w38-need__meta' }, 'участник: ' + item.profile));
+    const suspect = suspectNode(item);
+    if (suspect) box.appendChild(suspect);
+    const dups = duplicatesNode(item);
+    if (dups) box.appendChild(dups);
     const acts = h('div', { class: 'w38-need__acts' });
     const actions = Array.isArray(item.actions) && item.actions.length ? item.actions
       : [{ id: 'once', label: 'Разрешить один раз' }, { id: 'always', label: 'Разрешать всегда' },
@@ -567,8 +641,38 @@ export function buildQuestionsBlock(detail, deps = {}) {
         icon('lightbulb', { size: 13 }), h('span', null, 'Рекомендация: ' + q.recommendation))
       : null;
     const options = optionsOf(q);
+    const proposed = Array.isArray(q.proposed_answers) && q.proposed_answers.length
+      ? q.proposed_answers : proposedAnswersOf(q);
     let optionsBox = null;
-    if (options.length) {
+    if (proposed.length) {
+      optionsBox = h('div', { class: 'w38-q__options', role: 'group', 'aria-label': 'Предложенные ответы',
+        'data-proposed-count': String(proposed.length) });
+      for (const answer of proposed) {
+        if (!answer || answer.kind === 'discretion' || /^на ваше усмотрение/i.test(String(answer.text || ''))) continue;
+        const btn = h('button', {
+          type: 'button',
+          class: 'btn btn--sm w38-q__option w38-q__proposed'
+            + (answer.recommended ? ' w38-q__option--rec w38-q__proposed--rec btn--primary' : ' btn--secondary'),
+          'data-action': 'answer-proposed', 'data-proposed-id': answer.id || '',
+          'data-recommended': answer.recommended ? '1' : '0',
+          title: answer.why || (answer.recommended ? 'Рекомендуемый ответ' : 'Ответить этим вариантом'),
+        }, h('span', { class: 'w38-q__option-label' }, answer.text),
+        answer.recommended ? h('span', { class: 'w38-q__option-rec' }, 'рекомендуется') : null);
+        btn.addEventListener('click', () => answerProposed(q, answer, btn));
+        optionsBox.appendChild(btn);
+      }
+      const discretion = proposed.find((x) => x && (x.kind === 'discretion'
+        || /^на ваше усмотрение/i.test(String(x.text || ''))));
+      if (discretion) {
+        const dbtn = h('button', {
+          type: 'button', class: 'btn btn--secondary btn--sm w38-q__discretion',
+          'data-action': 'answer-discretion', 'data-proposed-id': discretion.id || 'discretion',
+          title: discretion.why || 'Доверить выбор руководителю — он решит сам',
+        }, icon('send', { size: 12 }), h('span', { class: 'w38-q__option-label' }, 'На ваше усмотрение, действуйте'));
+        dbtn.addEventListener('click', () => answerProposed(q, discretion, dbtn));
+        optionsBox.appendChild(dbtn);
+      }
+    } else if (options.length) {
       optionsBox = h('div', { class: 'w38-q__options', role: 'group', 'aria-label': 'Варианты ответа' });
       for (const option of options) {
         const btn = h('button', {
@@ -584,8 +688,8 @@ export function buildQuestionsBlock(detail, deps = {}) {
     const key = 'w38q:' + rid + ':' + String(q.id || '');
     const ta = h('textarea', {
       class: 'textarea w38-q__input', rows: '2', maxlength: '4000',
-      'aria-label': 'Ваш ответ на вопрос: ' + q.text,
-      placeholder: options.length ? 'Или свой ответ…' : 'Ваш ответ — надиктуйте или напишите',
+      'aria-label': 'Свой вариант ответа: ' + q.text,
+      placeholder: 'Свой вариант',
       'data-field-hint': 'Ответ уйдёт руководителю и всем, кто задал тот же вопрос.',
     });
     try {
@@ -600,7 +704,9 @@ export function buildQuestionsBlock(detail, deps = {}) {
       title: 'Отправить ответ руководителю',
     }, icon('send', { size: 12 }), 'Ответить');
     send.addEventListener('click', () => answerCustom(q, ta, send));
-    const form = h('div', { class: 'w38-q__form' }, ta, h('div', { class: 'w38-q__actions' }, send));
+    const form = h('div', { class: 'w38-q__form' },
+      h('label', { class: 'w38-q__label small muted', 'data-own-label': '1' }, 'Свой вариант'),
+      ta, h('div', { class: 'w38-q__actions' }, send));
 
     const metaParts = [];
     if (q.asked_at) metaParts.push('спрошен ' + timeAgo(q.asked_at));
@@ -654,13 +760,13 @@ export function buildQuestionsBlock(detail, deps = {}) {
 
     const staleBtn = h('button', {
       type: 'button', class: 'btn btn--ghost btn--sm', 'data-action': 'question-stale',
-      title: 'Убрать вопрос из «Ждёт вас», не отвечая; вернуть можно в «Закрытые»',
+      title: 'Убрать вопрос из «Вопросов и одобрений», не отвечая; вернуть можно в «Закрытые»',
     }, icon('circle-x', { size: 12 }), 'Не актуально');
     staleBtn.addEventListener('click', () => dismissQuestion(q, 'stale', staleBtn));
     const notQBtn = q.source === 'candidate'
       ? h('button', {
         type: 'button', class: 'btn btn--ghost btn--sm', 'data-action': 'question-not-question',
-        title: 'Это не вопрос — убрать из «Ждёт вас»',
+        title: 'Это не вопрос — убрать из «Вопросов и одобрений»',
       }, icon('circle-slash', { size: 12 }), 'Это не вопрос')
       : null;
     if (notQBtn) notQBtn.addEventListener('click', () => dismissQuestion(q, 'not-question', notQBtn));
@@ -701,6 +807,40 @@ export function buildQuestionsBlock(detail, deps = {}) {
     h('div', { class: 'w38-auto__rows' }, rows));
   }
 
+  /** Свёрнутая строка «Принято, передано руководителю (N)» с временем и «Вернуть». */
+  function acceptedBlock() {
+    if (!accepted.length) return null;
+    const rows = accepted.map((item) => {
+      const btn = h('button', {
+        type: 'button', class: 'btn btn--ghost btn--sm', 'data-action': 'consent-undo',
+        'data-consent-kind': item.kind || '', 'data-consent-id': item.id || '',
+        title: 'Вернуть пункт — он снова появится в списке и в счётчике',
+      }, icon('history', { size: 12 }), 'Вернуть');
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await post('/api/requests/' + enc(rid) + '/actions', consentUndoBody(item),
+            'Пункт возвращён — снова ждёт вашего решения');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+      const timeText = item.time_text || (item.at ? timeAgo(item.at) : '');
+      return h('div', { class: 'w38-accepted__row', 'data-consent': String(item.kind || '') + ':' + String(item.id || ''),
+        'data-consent-auto': item.auto ? '1' : '0' },
+      h('div', { class: 'w38-accepted__text' },
+        h('div', { class: 'w38-accepted__title' }, item.title || item.id || ''),
+        h('div', { class: 'w38-accepted__why' }, [item.label, timeText].filter(Boolean).join(' · '))),
+      btn);
+    });
+    return h('details', {
+      class: 'w38-accepted', 'data-accepted-list': String(accepted.length),
+    },
+    h('summary', { class: 'w38-auto__summary' }, acceptedConsentLine(accepted.length)),
+    h('div', { class: 'w38-accepted__rows' }, rows));
+  }
+
   function waitingItemNode(item) {
     if (item.kind === 'question') return questionCard(item.question);
     if (item.kind === 'blocked') return blockedCard(item);
@@ -713,33 +853,44 @@ export function buildQuestionsBlock(detail, deps = {}) {
   const content = [];
   if (waitItems.length) {
     const list = h('div', { class: 'w38-wait-list', 'data-wait-list': String(waitItems.length) });
-    for (const item of waitItems) list.appendChild(waitingItemNode(item));
+    const section = (key, title, items) => h('section', {
+      class: 'w38-sub', 'data-wait-section': key, 'data-wait-section-count': String(items.length),
+    }, h('h3', { class: 'w38-sub__title' }, title + ' (' + items.length + ')'),
+    h('div', { class: 'w38-sub__items' }, items.map(waitingItemNode)));
+    if (groups.respond.length) list.appendChild(section('respond', 'Нужен ваш ответ', groups.respond));
+    if (groups.approve.length) list.appendChild(section('approve', 'Согласовать', groups.approve));
     content.push(list);
   }
+  const acceptedBox = acceptedBlock();
+  if (acceptedBox) content.push(acceptedBox);
   const autoBox = autoClosedBlock();
   if (autoBox) content.push(autoBox);
 
   if (!waitItems.length) {
     content.push(h('div', { class: 'w38-proj__empty' },
-      closedAuto.length ? 'Открытых пунктов нет — закрытые автоматически можно вернуть выше.' : ''));
+      closedAuto.length || accepted.length
+        ? 'Открытых пунктов нет — принятые и закрытые автоматически можно вернуть выше.'
+        : ''));
   }
-  // Волна 38 (Д111): блок «Ждёт вас» тоже сворачивается общим компонентом
+  // Волна 38 (Д111): блок «Вопросы и одобрения» тоже сворачивается общим компонентом
   // (единый заголовок со стрелкой, память по задаче, «Свернуть всё»).
+  const heading = totalWaiting > 0 ? 'Вопросы и одобрения: ' + totalWaiting : 'Вопросы и одобрения';
   const sec = createSection({
     key: 'w38-top', requestId: rid, id: 'questions',
-    title: 'Ждёт вас: ' + totalWaiting,
-    hint: 'Вопросы, решения, шаги, блокировки, лимиты и согласования, которые ждут вашего участия',
+    title: heading,
+    hint: 'Нужен ваш ответ: вопросы, блокировки карточек, лимиты. Согласовать: шаги, решения, разрешения.',
     card: true, className: 'w38-top', defaultOpen: true,
-    summary: totalWaiting > 0 ? [{ text: 'Ждёт вас: ' + totalWaiting, tone: 'warn' }] : [],
+    summary: totalWaiting > 0 ? [{ text: 'Вопросы и одобрения: ' + totalWaiting, tone: 'warn' }] : [],
     attrs: { id: 'questions', 'data-questions': '1',
              'data-questions-open': String(openQs.length),
              'data-wait-total': String(totalWaiting),
              'data-wait-items': String(waitItems.length),
-             'aria-label': 'Ждёт вас' },
+             'data-accepted-count': String(accepted.length),
+             'aria-label': 'Вопросы и одобрения' },
     content: () => content,
   });
   return sec.element;
 }
 
 export default { buildQuestionsBlock, questionActionPath, answerBodyForQuestion, needDoneBody,
-  cardAnswerPosts, revealWaitingBlock, normalizeQuestion };
+  cardAnswerPosts, revealWaitingBlock, normalizeQuestion, proposedAnswerBody, consentUndoBody };

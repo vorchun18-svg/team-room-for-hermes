@@ -104,6 +104,49 @@ SYSTEM_PAUSE_ACTIONS = ("resume",)
 #: Состояния ответа на вопрос, которые уже не ждут человека (W20-D1).
 _ANSWER_CLOSED = ("answered", "sent", "received", "applied", "no_change",
                   "replied_text", "dismissed")
+#: Действия по шагу, которые считаются согласием/ответом (1.15.2): шаг уходит из
+#: «Согласовать» сразу после нажатия, а не висит вечно.
+CONSENT_STEP_KINDS = ("agree", "comment", "move")
+
+
+def consent_wait_s() -> int:
+    """Сколько ждём реакции руководителя на согласие: REACTION_WAIT_S * N.
+
+    N = 10 (``answers.CONSENT_RETURN_FACTOR``): при REACTION_WAIT_S = 180 с это
+    30 минут. После этого шаг возвращается в «Согласовать» с пометкой
+    «руководитель не ответил» — не молча.
+    """
+    try:
+        try:
+            from . import answers as answers_mod
+        except ImportError:  # pragma: no cover
+            import answers as answers_mod  # type: ignore
+        return int(answers_mod.REACTION_WAIT_S) * int(answers_mod.CONSENT_RETURN_FACTOR)
+    except Exception:  # noqa: BLE001 - константа по умолчанию
+        return 180 * 10
+
+
+def step_consent(step: dict, now: int | None = None) -> str:
+    """Состояние согласия по шагу: ``pending`` | ``done`` | ``overdue`` | ``""``.
+
+    ``pending`` — владелец согласился/прокомментировал/переместил шаг, реакции
+    руководителя ещё нет и срок ожидания не вышел: шаг НЕ ждёт владельца.
+    ``done`` — руководитель отреагировал (шаг тоже не ждёт).
+    ``overdue`` — реакции нет дольше ``consent_wait_s()``: шаг снова ждёт.
+    """
+    action = step.get("user_action") if isinstance(step, dict) else None
+    kind = str((action or {}).get("kind") or "").lower() if isinstance(action, dict) else ""
+    if kind not in CONSENT_STEP_KINDS:
+        return ""
+    if step.get("auto_confirmed") or step.get("auto_closed_by"):
+        return ""
+    if step.get("reaction"):
+        return "done"
+    at = int(step.get("user_action_at") or (action or {}).get("at") or 0)
+    moment = int(now if now is not None else time.time())
+    if at and moment - at >= consent_wait_s():
+        return "overdue"
+    return "pending"
 
 
 def request_finished(status) -> bool:
@@ -184,12 +227,24 @@ def step_state(item: dict) -> str:
     if not isinstance(item, dict):
         return "open"
     state = str(item.get("state") or "open").strip().lower()
-    if state in ("done",) + STEP_CLOSED_STATES:
+    if state in ("done", "answered", "accepted") + STEP_CLOSED_STATES:
         # `cancelled` («снят по вашему ответу») оставляем как есть: это подпись
         # интерфейса и значение, которым уже пользуются чтение и правка шагов.
+        # 1.15.2: `answered` — владелец согласился/ответил, шаг не ждёт его;
+        # `done` — принято руководителем или автоподтверждено.
         return state
     if item.get("done") is True:
         return "done"
+    # 1.15.2: согласие = ответ. Даже если состояние не переставили (старые
+    # данные/фикстуры), шаг с согласием не ждёт владельца, пока не вышел срок
+    # ожидания реакции; после срока — снова ждёт, с пометкой «руководитель не ответил».
+    consent = step_consent(item)
+    if consent == "pending":
+        return "answered"
+    if consent == "done":
+        return "answered"
+    if consent == "overdue":
+        return "open"
     return "open"
 
 
@@ -240,14 +295,18 @@ def closed_reason(kind: str, item: dict, state: str) -> str | None:
     return None
 
 
-def _actions_for(kind: str, state: str) -> list[dict]:
+def _actions_for(kind: str, state: str, item: dict | None = None) -> list[dict]:
     """Кнопки пункта: «Не актуально» у ожидающего, «Вернуть» у снятого/отложенного."""
+    item = item if isinstance(item, dict) else {}
     if waits(kind, state):
         return [{"id": "dismiss", "label": ACTION_LABELS["dismiss"], "kind": "close"}]
     if state == "dismissed" and kind != "approval":
         return [{"id": "restore", "label": ACTION_LABELS["restore"], "kind": "restore"}]
     # W30-A §1: отложенный вопрос — не тупик: «Вернуть» возвращает его в работу.
     if state == "postponed" and kind == "question":
+        return [{"id": "restore", "label": ACTION_LABELS["restore"], "kind": "restore"}]
+    # 1.15.2: согласие закрывает шаг, но «Вернуть» отменяет согласие.
+    if kind == "step" and state == "answered" and not item.get("actions"):
         return [{"id": "restore", "label": ACTION_LABELS["restore"], "kind": "restore"}]
     return []
 
@@ -267,14 +326,19 @@ def _apply(kind: str, item: dict, close: bool, archived: bool = False,
                   "request_archived" if archived else "request_done")
         item["auto_closed"] = True
     item["state"] = state
-    waiting = waits(kind, state) and (kind != "approval" or bool(item.get("actions") or []))
+    # 1.15.2: скрытое привратником (дубль/непонятное/автоподтверждённое) и
+    # согласие с шагом не ждут владельца и не входят в счётчик.
+    hidden = bool(item.get("gate_hidden") or item.get("gate_duplicate")
+                  or item.get("gate_unclear") or item.get("auto_confirmed"))
+    waiting = (not hidden and waits(kind, state)
+               and (kind != "approval" or bool(item.get("actions") or [])))
     item["needs_you"] = bool(waiting)
     item["closed"] = not waits(kind, state)
     if reason:
         item["closed_reason"] = reason
         item.setdefault("closed_reason_label", REASON_RU.get(reason, ""))
     if not item.get("actions"):
-        actions = _actions_for(kind, state)
+        actions = _actions_for(kind, state, item)
         if actions:
             item["actions"] = actions
     return bool(waiting)
@@ -428,6 +492,16 @@ def decorate(detail: dict, request_status=None, auto_close=None) -> dict:
             _apply("approval", item, close, archived, accepted)
             if item.get("auto_closed"):
                 auto_closed += 1
+    # 1.15.2: шаг, чьё согласие просрочено (руководитель не ответил за
+    # REACTION_WAIT_S*N), возвращается в «Согласовать» с явной пометкой.
+    for step in detail.get("next_steps") or []:
+        if not isinstance(step, dict):
+            continue
+        if step_consent(step) == "overdue" and str(step.get("state") or "") == "open":
+            step["returned_no_reply"] = True
+            step["no_reply_note"] = "руководитель не ответил"
+            step["reaction_label"] = "руководитель не ответил"
+            step["reaction_overdue"] = True
     # W38 фикс «без тупиков»: у принятой/архивной задачи (заморожена) ни один
     # заблокированный узел дерева не «ждёт вас» — ни флага, ни кнопок. Иначе
     # клиент рисовал «Сделано», а сервер отвечал 409 request_accepted, и счётчик
@@ -445,6 +519,12 @@ def decorate(detail: dict, request_status=None, auto_close=None) -> dict:
             detail["limits"] = []
     counter = counts(detail)
     detail["needs_you_count"] = counter
+    # 1.15.2: «Принято, передано руководителю (N)» — свёрнутая строка с временем
+    # и кнопкой «Вернуть». Сюда попадают согласия по шагам/решениям/разрешениям
+    # и автоподтверждения (они уже НЕ ждут владельца и не в счётчике).
+    accepted_items = _consent_items(detail) if not (archived or accepted) else []
+    detail["consent_items"] = accepted_items
+    detail["consent_count"] = len(accepted_items)
     # W29-P2 п.5 / W31-FIX4: число и список заблокированных карточек — один источник.
     # В счётчике они идут своим ключом `blocked` (и входят в `total`), потому что
     # статус «нужен ваш ответ» и «Сегодня» их считают; отдельными полями отдаём
@@ -457,6 +537,74 @@ def decorate(detail: dict, request_status=None, auto_close=None) -> dict:
                        "open": stale_open(detail), "auto_closed": auto_closed,
                        "reasons": dict(REASON_RU), "labels": dict(ACTION_LABELS)}
     return detail
+
+
+def _consent_items(detail: dict) -> list[dict]:
+    """Согласия и автоподтверждения, которые уже не ждут владельца (1.15.2)."""
+    out: list[dict] = []
+
+    def add(kind, item, label, at, auto):
+        ident = str((item or {}).get("id") or "")
+        if not ident:
+            return
+        title = str((item or {}).get("text") or (item or {}).get("description")
+                    or (item or {}).get("title") or "")
+        row = {"kind": kind, "id": ident, "title": " ".join(title.split())[:200],
+               "label": label, "auto": bool(auto),
+               "at": int(at or 0) or None,
+               "time_text": (time.strftime("%d.%m в %H:%M", time.localtime(int(at)))
+                             if at else ""),
+               "undo": {"action": "consent_undo", "target": {"kind": kind, "id": ident}}}
+        out.append(row)
+
+    for step in (detail or {}).get("next_steps") or []:
+        if not isinstance(step, dict) or not step.get("id"):
+            continue
+        state = str(step.get("state") or "")
+        if step.get("auto_confirmed"):
+            src = step.get("auto_confirm_source") if isinstance(step.get("auto_confirm_source"), dict) else {}
+            add("step", step, step.get("auto_confirm_text") or "подтверждено автоматически",
+                src.get("at") or step.get("auto_confirmed_at"), True)
+        elif step.get("auto_closed_by"):
+            closed = step.get("auto_closed_by") if isinstance(step.get("auto_closed_by"), dict) else {}
+            add("step", step, step.get("auto_close_text") or "закрыто вашим сообщением",
+                closed.get("at"), True)
+        elif state == "answered":
+            add("step", step, "Принято, передано руководителю",
+                step.get("user_action_at")
+                or (step.get("user_action") or {}).get("at"), False)
+    for decision in (detail or {}).get("decisions") or []:
+        if not isinstance(decision, dict) or not decision.get("id"):
+            continue
+        status = str(decision.get("status") or "").lower()
+        if status != "accepted":
+            continue
+        if decision.get("auto_confirmed"):
+            src = decision.get("auto_confirm_source") if isinstance(decision.get("auto_confirm_source"), dict) else {}
+            add("decision", decision, decision.get("auto_confirm_text") or "подтверждено автоматически",
+                src.get("at") or decision.get("auto_confirmed_at"), True)
+        elif decision.get("auto_closed_by"):
+            closed = decision.get("auto_closed_by") if isinstance(decision.get("auto_closed_by"), dict) else {}
+            add("decision", decision, decision.get("auto_close_text") or "закрыто вашим сообщением",
+                closed.get("at"), True)
+        elif str(decision.get("answer_action") or "").lower() == "accept":
+            add("decision", decision, "Принято, передано руководителю",
+                decision.get("answered_at"), False)
+    for approval in (detail or {}).get("approvals") or []:
+        if not isinstance(approval, dict) or not approval.get("id"):
+            continue
+        state = str(approval.get("state") or "").lower()
+        if state not in ("granted_once", "granted_always"):
+            continue
+        if approval.get("auto_confirmed"):
+            src = approval.get("auto_confirm_source") if isinstance(approval.get("auto_confirm_source"), dict) else {}
+            add("approval", approval, approval.get("auto_confirm_text") or "подтверждено автоматически",
+                src.get("at") or approval.get("auto_confirmed_at"), True)
+        else:
+            add("approval", approval, "Принято, передано руководителю",
+                approval.get("decided_at") or approval.get("at"), False)
+    out.sort(key=lambda row: -int(row.get("at") or 0))
+    return out
 
 
 def open_targets(detail: dict) -> list[dict]:
@@ -678,7 +826,7 @@ def blocked_waiting(detail) -> list:
 
 
 __all__ = ["ITEM_STATES", "APPROVAL_STATES", "APPROVAL_EXTRA_STATES", "CLOSED_REASONS", "REASON_RU",
-           "WAITING_ITEM_STATES", "FINISHED_REQUESTS", "KINDS", "ACTION_LABELS",
+           "WAITING_ITEM_STATES", "CONSENT_STEP_KINDS", "consent_wait_s", "step_consent", "FINISHED_REQUESTS", "KINDS", "ACTION_LABELS",
            "ACTION_HINTS", "SECTIONS", "STALE_SCOPES",
            "SYSTEM_PAUSE_LABEL", "SYSTEM_PAUSE_DEFAULT_REASON",
            "BLOCKED_ACTIONS", "SYSTEM_PAUSE_ACTIONS",

@@ -406,10 +406,10 @@ export function waitingBadge(task) {
   if (!t.waiting_you && count <= 0) return null;
   const n = Math.max(1, count);
   return {
-    text: 'Ждёт вас · ' + n + ' ' + pluralRu(n, ['вопрос', 'вопроса', 'вопросов']),
-    // Волна 38 (Д110): единый бейдж «Ждёт вас: N» на задаче, доске, в списке.
-    label: 'Ждёт вас: ' + n,
-    short: 'ждёт вас · ' + n,
+    text: 'Вопросы и одобрения · ' + n + ' ' + pluralRu(n, ['вопрос', 'вопроса', 'вопросов']),
+    // Волна 38 (Д110): единый бейдж «Вопросы и одобрения: N» на задаче, доске, в списке.
+    label: 'Вопросы и одобрения: ' + n,
+    short: 'вопросы и одобрения · ' + n,
     count: n,
     tone: Boolean((t.needs_you || {}).blocking) ? 'danger' : 'warn',
     blocking: Boolean((t.needs_you || {}).blocking),

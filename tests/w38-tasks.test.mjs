@@ -55,7 +55,7 @@ test('normalizeTask хранит поля подзадач, причину и б
   assert.equal(t.children_done, 1);
   assert.equal(t.children_blocked, 1);
   assert.equal(t.stage_reason, 'в работе 1 из 2 подзадач; ждёт вашего ответа: 1');
-  assert.equal(waitingText(t.waiting_count), 'Ждёт вас: 4');
+  assert.equal(waitingText(t.waiting_count), 'Вопросы и одобрения: 4');
   const sub = normalizeTask({ id: 's', parent_id: 'r', stage: 'working' });
   assert.equal(sub.kind, 'subtask');
   assert.equal(sub.parent_id, 'r');
@@ -102,16 +102,16 @@ test('доска: фильтр «только родительские» ост�
   assert.doesNotMatch(textOf(board), /подзадача 1 из 2/);
 });
 
-test('доска: бейдж «Ждёт вас: N» на карточке (видимый текст)', () => {
+test('доска: бейдж «Вопросы и одобрения: N» на карточке (видимый текст)', () => {
   resetMiniDom();
   const board = renderBoard(TASKS, { roomId: 'cafe', nowMs: NOW, onCreate() {} });
   const rootCard = byData(board, 'data-task', 't_root')[0];
-  assert.match(textOf(rootCard), /Ждёт вас: 4/);
+  assert.match(textOf(rootCard), /Вопросы и одобрения: 4/);
   const badge = byClass(rootCard, 'tasks-card__badge')[0];
   assert.equal(badge.getAttribute('data-wait-badge'), '4');
 });
 
-test('список: подзадачи на месте, «Ждёт вас: N» и причина статуса', () => {
+test('список: подзадачи на месте, «Вопросы и одобрения: N» и причина статуса', () => {
   resetMiniDom();
   const list = renderList(TASKS, { roomId: 'cafe', nowMs: NOW, onCreate() {} });
   assert.equal(byData(list, 'data-task').length, 3);
@@ -119,7 +119,7 @@ test('список: подзадачи на месте, «Ждёт вас: N» �
   assert.match(textOf(subRow), /подзадача 2 из 2/);
   assert.equal(subRow.getAttribute('data-kind'), 'subtask');
   const subRow1 = byData(list, 'data-task', 't_sub1')[0];
-  assert.match(textOf(subRow1), /Ждёт вас: 4/);
+  assert.match(textOf(subRow1), /Вопросы и одобрения: 4/);
   const rootRow = byData(list, 'data-task', 't_root')[0];
   assert.match(textOf(rootRow), /в работе 1 из 2 подзадач/);
   assert.equal(byClass(rootRow, 'btn').some((a) => a.getAttribute('href') === '#/room/cafe/project/t_root'), true);

@@ -689,6 +689,10 @@ class WriteRoutes:
             # запроса — цель в `target{kind,id}`. Ведёт к существующим механизмам
             # (реестр ответов, реестр разрешений, бэклог шагов), второго источника нет.
             return self._stale_action(room, rec, rid, body, action)
+        if action == "consent_undo":
+            # 1.15.2: «Вернуть» из свёрнутой строки «Принято, передано руководителю»
+            # (согласие по шагу/решению/разрешению и автоподтверждение).
+            return self._consent_undo_action(room, rec, rid, body)
         if action in ("card_stop", "card_resume", "card_model"):
             # W23-MG1 §2.8: действия над ОДНОЙ карточкой — остановить работу, продолжить,
             # сменить модель. Свой обработчик: тело другое (task_id, model, provider, note).
@@ -1505,12 +1509,16 @@ class WriteRoutes:
         if step is None:
             raise err(404, "Шаг не найден", step_id=step_id)
         _dropped_now = [str(item) for item in (rec.get("steps_dropped") or [])]
+        prev_actions = rec.get("step_actions") if isinstance(rec.get("step_actions"), dict) else {}
+        prev_action = prev_actions.get(step_id) if isinstance(prev_actions.get(step_id), dict) else {}
+        consent_undo = bool(kind == "restore"
+                            and str(prev_action.get("kind") or "") in ("agree", "comment", "move"))
         if kind == "drop" and step_id in _dropped_now:
             raise ApiError(409, "Шаг уже снят как неактуальный", code="already_decided",
                            detail={"reason": "already_decided", "step_id": step_id,
                                    "state": "dismissed"})
         if kind == "restore" and step_id not in _dropped_now \
-                and str(step.get("state")) != "dismissed":
+                and str(step.get("state")) != "dismissed" and not consent_undo:
             raise ApiError(409, "Шаг не был снят — возвращать нечего", code="already_decided",
                            detail={"reason": "already_decided", "step_id": step_id,
                                    "state": str(step.get("state") or "open")})
@@ -1547,11 +1555,25 @@ class WriteRoutes:
                           field="due|owner|direction")
         updates: dict = {}
         actions = dict(rec.get("step_actions") or {})
-        actions[step_id] = action
+        if consent_undo:
+            actions.pop(step_id, None)          # 1.15.2: «Вернуть» снимает согласие
+        else:
+            actions[step_id] = action
         updates["step_actions"] = actions
         log = list(rec.get("steps_log") or [])
-        log.append(dict(action, step_id=step_id))
+        log.append(dict(action, step_id=step_id, step_text=str(step.get("text") or "")[:300]))
         updates["steps_log"] = log[-80:]
+        # 1.15.2: согласие по шагу попадает в историю одобрений (в т.ч. для
+        # других задач комнаты — привратник одобрений автоподтверждает повторы).
+        if kind == "agree":
+            consents = [c for c in (rec.get("consents") or []) if isinstance(c, dict)]
+            consents.append({"kind": "step", "id": step_id, "text": str(step.get("text") or ""),
+                             "at": int(action.get("at") or time.time()), "root_id": str(rid)})
+            updates["consents"] = consents[-200:]
+        elif consent_undo:
+            consents = [c for c in (rec.get("consents") or []) if isinstance(c, dict)
+                        and not (str(c.get("kind") or "") == "step" and str(c.get("id") or "") == step_id)]
+            updates["consents"] = consents[-200:]
         if kind == "move" and action.get("direction"):
             order = [str(item) for item in (rec.get("steps_order") or []) if str(item) != step_id]
             ids = [str(s.get("id")) for s in detail.get("next_steps") or [] if s.get("id")]
@@ -1601,15 +1623,18 @@ class WriteRoutes:
                            {"text": mark, "author": AUTHOR_MAXIM}))
         except Exception as exc:  # noqa: BLE001 - метка в реестре уже есть
             self.log.warning("сообщение о шаге %s не записано: %s" % (step_id, exc))
-        view = answers_mod.apply_step(dict(step), action, None)
+        view = answers_mod.apply_step(dict(step), None if consent_undo else action, None)
         if kind == "drop":
             view.update({"state": "dismissed", "state_label": "убран", "can_remove": False,
                          "can_agree": False, "can_drop": False})
         elif kind == "restore":
             # W27-E1 §1: шаг снова в работе — состояние и подпись как у обычного шага.
+            # 1.15.2: сюда же приходит «Вернуть» согласие (шаг снова ждёт владельца).
             view.update({"state": "open", "state_label": answers_mod.STEP_STATUS_RU["open"],
                          "closed": False, "closed_reason": None,
                          "can_remove": True, "can_agree": True, "can_drop": True})
+            if consent_undo:
+                view["consent_undone"] = True
         payload = {"ok": True, "action": "step_" + kind, "step_id": step_id,
                    "step": view, "message": mark, "log": log[-5:],
                    "reaction_label": view.get("reaction_label"),
@@ -1701,6 +1726,18 @@ class WriteRoutes:
         answers = dict(rec.get("answers") or {})
         answers[decision_id] = record
         self._save_answers(room, rid, answers)
+        # 1.15.2: принятое решение — в историю одобрений комнаты (для
+        # автоподтверждения повторов в этой и других задачах).
+        if outcome == "accept":
+            consents = [c for c in (rec.get("consents") or []) if isinstance(c, dict)]
+            consents.append({"kind": "decision", "id": decision_id,
+                             "text": str(decision.get("text") or ""),
+                             "at": at, "root_id": str(rid)})
+            try:
+                self.call("registry", "update",
+                          ((self.cfg, room.get("id"), rid, {"consents": consents[-200:]}), {}))
+            except Exception as exc:  # noqa: BLE001 - история одобрений вторична
+                self.log.warning("история одобрений %s: %s" % (rid, exc))
         # W25 M1: в реестр комнаты — сразу (паспорт читает только его).
         if outcome in ("accept", "reject"):
             remember_decision(self.cfg, room, rid, decision_id,
@@ -1929,6 +1966,79 @@ class WriteRoutes:
                    "request": self._summary_or_local(
                        room, rid, rec.get("text") or "", rec.get("title") or "",
                        bool(rec.get("critic")), rec.get("mode") or "auto", answers)}
+        return 200, payload, {"Cache-Control": "no-store"}
+
+    def _consent_undo_action(self, room: dict, rec: dict, rid: str, body: dict):
+        """«Вернуть» из свёрнутой строки «Принято, передано руководителю» (1.15.2).
+
+        Отменяет согласие по шагу (снова ждёт), решение (снова «предложено»),
+        разрешение (возврат в реестр) и автоподтверждение/автозакрытие привратника
+        (отметка ``consent_undo`` не даёт закрыть пункт снова).
+        """
+        body = body if isinstance(body, dict) else {}
+        target = body.get("target")
+        if not isinstance(target, dict):
+            raise err(400, "Нужно поле target: {kind, id}", field="target")
+        kind = str(target.get("kind") or "").strip().lower()
+        ident = str(target.get("id") or "").strip()
+        if kind not in stale_mod.KINDS:
+            raise err(400, "kind: question|decision|approval|step", field="target.kind",
+                      allowed=list(stale_mod.KINDS), value=kind[:40])
+        if not ident:
+            raise err(400, "Нужен id пункта", field="target.id")
+        # 1) отметка «Вернуть»: привратник больше не подтверждает этот пункт сам
+        try:
+            try:
+                from . import approval_gate as agate
+            except ImportError:  # pragma: no cover
+                import approval_gate as agate  # type: ignore
+            agate.mark_undo(self.cfg, room, rid, kind, ident)
+        except Exception as exc:  # noqa: BLE001 - отметка вторична для действия
+            self.log.warning("отметка возврата %s: %s" % (ident, exc))
+        if kind == "decision":
+            # Снять принятое решение (и автоподтверждённое, у которого нет записи
+            # пользователя): штатное «Вернуть» решения → снова «предложено».
+            status, payload, headers = self._decision_action(
+                room, rec, rid, {"decision_id": ident},
+                {"decision": "restore", "text": "Возвращено владельцем"})
+            if isinstance(payload, dict):
+                payload["action"] = "consent_undo"
+                payload["target"] = {"kind": kind, "id": ident}
+                payload["restored"] = True
+            return status, payload, headers
+        if kind == "step":
+            prev_actions = rec.get("step_actions") if isinstance(rec.get("step_actions"), dict) else {}
+            prev = prev_actions.get(ident) if isinstance(prev_actions.get(ident), dict) else {}
+            if str(prev.get("kind") or "") in ("agree", "comment", "move"):
+                status, payload, headers = self._step_action(
+                    room, rec, rid, {"step_id": ident}, "restore", {})
+                if isinstance(payload, dict):
+                    payload["action"] = "consent_undo"
+                    payload["target"] = {"kind": kind, "id": ident}
+                    payload["restored"] = True
+                return status, payload, headers
+        if kind == "approval":
+            # Настоящее разрешение (выданное) возвращаем в реестре; автоподтверждённое
+            # привратником в реестре не менялось — достаточно отметки выше.
+            try:
+                mod = self._approvals_mod()
+                items = mod.collect(self.cfg, room, rid, (rec or {}).get("extra_cards"))
+                item = next((row for row in items if isinstance(row, dict)
+                             and str(row.get("id") or "") == ident), None)
+                if item and str(item.get("state") or "") in ("granted_once", "granted_always"):
+                    payload = mod.undo_decision(self.cfg, room, rid, ident,
+                                                extra=(rec or {}).get("extra_cards"))
+                    payload["action"] = "consent_undo"
+                    payload["target"] = {"kind": kind, "id": ident}
+                    payload["restored"] = True
+                    return 200, payload, {"Cache-Control": "no-store"}
+            except Exception as exc:  # noqa: BLE001 - вернуть отметкой всё равно можно
+                self.log.warning("возврат разрешения %s: %s" % (ident, exc))
+        payload = {"ok": True, "action": "consent_undo", "target": {"kind": kind, "id": ident},
+                   "restored": True, "message": "Пункт снова ждёт вашего решения."}
+        payload["request"] = self._summary_or_local(
+            room, rid, rec.get("text") or "", rec.get("title") or "",
+            bool(rec.get("critic")), rec.get("mode") or "auto", rec.get("answers"))
         return 200, payload, {"Cache-Control": "no-store"}
 
     def _stale_action(self, room: dict, rec: dict, rid: str, body: dict, action: str):

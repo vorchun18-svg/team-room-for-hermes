@@ -638,7 +638,7 @@ function renderTopbar(route) {
       meta.push(h('span', {
         class: 'chip chip--warn w38-wait-badge topbar__wait', 'data-wait-badge': String(waitN),
         title: 'Сколько вопросов, действий и лимитов ждёт вашего участия в комнате',
-      }, icon('person', { size: 11 }), 'Ждёт вас: ' + waitN));
+      }, icon('person', { size: 11 }), 'Вопросы и одобрения: ' + waitN));
     }
 
     // Д2 + W10: на всех вкладках комнаты (и на странице запроса) место в шапке

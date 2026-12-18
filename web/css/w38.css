@@ -573,6 +573,57 @@
 .req__lead { margin-top: var(--space-1); }
 .topbar__wait { max-width: 100%; }
 
+/* ── 1.15.2: подразделы «Вопросы и одобрения», принятые согласия ────────── */
+
+.w38-sub { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.w38-sub + .w38-sub { margin-top: var(--space-3); }
+.w38-sub__title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 650;
+  color: var(--ui-text-secondary);
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+}
+.w38-sub__items { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+
+.w38-accepted {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+.w38-accepted__rows { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-2); min-width: 0; }
+.w38-accepted__row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.w38-accepted__text { flex: 1 1 220px; min-width: 0; }
+.w38-accepted__title { font-size: var(--text-sm); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+.w38-accepted__why { font-size: var(--text-xs); color: var(--ui-text-tertiary); overflow-wrap: anywhere; }
+
+.w38-gate-suspect,
+.w38-gate-dup {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, var(--radius-md));
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+  color: var(--ui-text-secondary);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w38-no-reply { display: flex; align-items: center; gap: var(--space-1); color: var(--ui-text-secondary); flex-wrap: wrap; }
+.w38-q__label { display: block; font-size: var(--text-xs); color: var(--ui-text-tertiary); }
+.w38-q__proposed--rec { font-weight: 650; }
+
 @media (max-width: 560px) {
   .w38-q { padding: var(--space-2); }
   .w38-q__text { font-size: var(--text-base); }

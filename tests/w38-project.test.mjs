@@ -84,7 +84,7 @@ test('экран проекта: статус, причина, этап, дол�
     assert.match(text, /Руководитель: разбил на 5 подзадач, собрано 1/);
     assert.match(text, /20%/);
     assert.match(text, /этап: Продажи/);
-    assert.match(text, /Ждёт вас: 4/);
+    assert.match(text, /Вопросы и одобрения: 4/);
     assert.match(text, /Что сделано/);
     // Дерево: 5 подзадач, статусы, исполнители, результаты, блокировки.
     const rows = byAttr(node, 'data-subtask');

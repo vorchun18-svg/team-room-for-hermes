@@ -379,7 +379,7 @@ export function createHeader(R) {
         class: 'chip chip--warn w38-wait-badge req__wait-badge tnum',
         'data-wait-badge': String(waitN),
         'aria-controls': 'questions',
-        title: 'Открыть блок «Ждёт вас»: вопросы, решения, шаги, блокировки и лимиты, которые ждут вашего участия',
+        title: 'Открыть блок «Вопросы и одобрения»: вопросы, решения, шаги, блокировки и лимиты, которые ждут вашего участия',
         onclick: (ev) => {
           if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
           revealWaitingBlock(String((d && d.id) || rid));

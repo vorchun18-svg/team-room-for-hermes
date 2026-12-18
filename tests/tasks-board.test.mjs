@@ -114,14 +114,14 @@ test('порядок в колонке: блокирующее — выше, з�
   assert.deepEqual(working.items.map((t) => t.id), ['t_0000a003', 't_0000a002']);
 });
 
-test('W31: метка «Ждёт вас · N вопросов» — только у карточки в работе', () => {
+test('W31: метка «Вопросы и одобрения · N вопросов» — только у карточки в работе', () => {
   const w = waitingBadge(task({ column: 'working', waiting_you: true, waiting_count: 2, needs_you: { count: 2, blocking: true } }));
-  assert.equal(w.text, 'Ждёт вас · 2 вопроса');
+  assert.equal(w.text, 'Вопросы и одобрения · 2 вопроса');
   assert.equal(w.tone, 'danger');
   assert.equal(waitingBadge(task({ column: 'working', waiting_you: true, waiting_count: 5, needs_you: { count: 5 } })).text,
-    'Ждёт вас · 5 вопросов');
+    'Вопросы и одобрения · 5 вопросов');
   assert.equal(waitingBadge(task({ column: 'working', waiting_you: true, waiting_count: 1, needs_you: { count: 1 } })).text,
-    'Ждёт вас · 1 вопрос');
+    'Вопросы и одобрения · 1 вопрос');
   // не колонка «В работе» — метки нет
   assert.equal(waitingBadge(task({ column: 'review', waiting_you: true, waiting_count: 1 })), null);
   assert.equal(waitingBadge(task({ column: 'done', waiting_you: true, waiting_count: 1 })), null);
@@ -217,13 +217,13 @@ test('W31: доска — четыре колонки в одну линию, у
   assert.equal(textOf(cols[1].querySelector('.tasks-bcol__title')), 'В работе2');
 });
 
-test('W31: метка «Ждёт вас» на карточке в работе; кнопки — на проверке', () => {
+test('W31: метка «Вопросы и одобрения» на карточке в работе; кнопки — на проверке', () => {
   resetMiniDom();
   const board = renderBoard(TASKS, { onCreate: () => {}, nowMs: NOW });
   const waitCard = byData(board, 'data-task', 't_0000a003')[0];
-  assert.match(textOf(waitCard), /Ждёт вас · 2 вопроса/);
+  assert.match(textOf(waitCard), /Вопросы и одобрения · 2 вопроса/);
   const plainCard = byData(board, 'data-task', 't_0000a002')[0];
-  assert.doesNotMatch(textOf(plainCard), /Ждёт вас/);
+  assert.doesNotMatch(textOf(plainCard), /Вопросы и одобрения/);
 
   const reviewCard = byData(board, 'data-task', 't_0000a004')[0];
   assert.match(textOf(reviewCard), /Принять/);

@@ -1699,6 +1699,64 @@ def act_block(cfg, room, root_id: str, approval_unique: str, action: str, note: 
     return payload
 
 
+def undo_decision(cfg, room, root_id: str, approval_unique: str, extra=None,
+                  now: int | None = None) -> dict:
+    """Вернуть выданное разрешение (1.15.2): пункт снова ждёт решения владельца.
+
+    Убирает запись решения из реестра комнаты и (если разрешение выдало это
+    приложение, а не было в конфиге изначально) снимает шаблон из
+    ``command_allowlist`` профиля штатным работником Hermes. Карточка не
+    перезапускается. Если блокировка ещё в сессии — она снова читается как
+    ``pending``; если её уже нет — пункт просто исчезает.
+    """
+    now = _now() if now is None else int(now)
+    ident = str(approval_unique or "").strip()
+    if not ident:
+        raise ApprovalError("Не указан запрос разрешения", 400, "bad_request",
+                            {"field": "approval_id"})
+    room = room if isinstance(room, dict) else {}
+    room_id = str(room.get("id") or "")
+    if not room_id:
+        raise ApprovalError("Непонятно, в какой комнате действие", 400, "bad_request")
+    removed_grant = None
+    with _registry_lock(cfg, room_id):
+        reg = _registry(cfg, room_id)
+        record = reg["approvals"].get(ident)
+        if not isinstance(record, dict):
+            raise ApprovalError("Это разрешение не выдавалось — возвращать нечего", 409,
+                                "already_decided", {"approval_id": ident, "state": "pending"})
+        state = str(record.get("state") or "")
+        if state not in ("granted_once", "granted_always"):
+            raise ApprovalError("Это разрешение ещё не выдавалось", 409, "already_decided",
+                                {"approval_id": ident, "state": state})
+        profile = str(record.get("profile") or "")
+        pattern_key = str(record.get("pattern_key") or "")
+        grants_list = reg.get("grants") if isinstance(reg.get("grants"), list) else []
+        for grant in list(grants_list):
+            if isinstance(grant, dict) and str(grant.get("approval_id") or "") == ident:
+                removed_grant = grant
+                grants_list.remove(grant)
+        reg["grants"] = grants_list
+        reg["approvals"].pop(ident, None)
+        _save_registry(cfg, room_id, reg)
+    if removed_grant and not removed_grant.get("preexisting") and profile and pattern_key:
+        shared = any(isinstance(g, dict) and str(g.get("profile") or "") == profile
+                     and str(g.get("pattern_key") or "") == pattern_key
+                     for g in grants_list)
+        if not shared and profile in room_profiles(room):
+            try:
+                home = _ensure_home(cfg, profile)
+                run_worker(cfg, {"op": "remove", "home": str(home), "pattern_key": pattern_key})
+            except Exception:  # noqa: BLE001 - запись в реестре уже отменена
+                pass
+    _journal(cfg, room_id, "разрешение отменено владельцем: %s в карточке «%s»" % (
+        record.get("description") or record.get("pattern_key") or "разрешение",
+        record.get("card_title") or record.get("task_id") or ""))
+    return {"ok": True, "action": "approval", "decision": "undo", "approval_id": ident,
+            "undone": True, "decided_at": now,
+            "message": "Разрешение отменено — пункт снова ждёт вашего решения."}
+
+
 def restore(cfg, room, root_id: str, approval_unique: str, extra=None,
             now: int | None = None) -> dict:
     """Вернуть запрос разрешения, закрытый как неактуальное (W27-E1, контракт §1).

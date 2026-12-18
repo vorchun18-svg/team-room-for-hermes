@@ -312,9 +312,9 @@ export async function mount(el, ctx) {
     const counts = h('div', { class: 'rooms-card__counts' });
     if (c.working) counts.appendChild(countChip('pulse', c.working, 'chip--info', 'Идёт работ: ' + c.working));
     if (c.needs_you) counts.appendChild(h('span', {
-      class: 'chip chip--warn w38-wait-badge', title: 'Ждёт вашего ответа: ' + c.needs_you,
+      class: 'chip chip--warn w38-wait-badge', title: 'Вопросы и одобрения: ' + c.needs_you,
       'data-wait-badge': String(c.needs_you),
-    }, icon('person', { size: 11 }), 'Ждёт вас: ' + c.needs_you));
+    }, icon('person', { size: 11 }), 'Вопросы и одобрения: ' + c.needs_you));
     if (c.done_today) counts.appendChild(countChip('check', c.done_today, 'chip--ok', 'Готово сегодня: ' + c.done_today));
     if (!counts.childNodes.length) counts.appendChild(h('span', { class: 'chip chip--muted' }, 'пока тихо'));
 

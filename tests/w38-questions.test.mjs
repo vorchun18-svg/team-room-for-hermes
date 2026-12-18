@@ -133,7 +133,7 @@ test('вопрос крупно: пояснение, варианты, реко�
     assert.match(text, /Как принимать оплату за холодный кофе\?/);
     assert.match(text, /Зачем это нужно: От этого зависит заказ кассовой ленты\./);
     assert.match(text, /Рекомендация: Только на кассе/);
-    assert.match(text, /Ждёт вас: 4/);
+    assert.match(text, /Вопросы и одобрения: 4/);
     assert.match(text, /Тот же вопрос, ответ будет общим: team-analyst|Тот же вопрос, ответ будет общим/);
     assert.match(text, /спрашивали 2 раз/);
     const cards = byClass(s.node, 'w38-q');
@@ -143,7 +143,7 @@ test('вопрос крупно: пояснение, варианты, реко�
     const opts = byClass(cards[0], 'w38-q__option');
     assert.equal(opts.length, 2);
     assert.match(textOf(opts[0]), /Только на кассе/);
-    assert.match(textOf(opts[0]), /рекомендуем/);
+    assert.match(textOf(opts[0]), /рекомендуется/);
   } finally { uninstallFakeDom(); }
 });
 

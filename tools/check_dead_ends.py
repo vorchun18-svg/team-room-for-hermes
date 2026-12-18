@@ -157,6 +157,75 @@ def _generic(kind: str, items, request_id: str) -> list[dict]:
     return problems
 
 
+def _consent_and_block_problems(detail: dict, rid: str) -> list[dict]:
+    """1.15.2: блок «Вопросы и одобрения» — у каждого пункта действие, согласие закрывает.
+
+    Проверяем, не ослабляя прежние:
+    * согласие/автоподтверждение/дубль/непонятное не могут остаться ``needs_you``;
+    * у каждого ждущего пункта блока есть рабочее действие: у вопроса — предложенные
+      ответы/варианты (или actions), у шага/решения/разрешения — ``actions``;
+    * у строки «Принято, передано руководителю» есть кнопка «Вернуть» (``undo``).
+    """
+    problems: list[dict] = []
+    if _is_frozen(detail):
+        return problems
+    for kind, key in (("step", "next_steps"), ("decision", "decisions")):
+        for item in detail.get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            state = str(item.get("state") or "").lower()
+            closed = bool(item.get("auto_confirmed") or item.get("auto_closed_by")
+                          or item.get("gate_duplicate") or item.get("gate_unclear"))
+            if kind == "step" and state in ("answered", "accepted"):
+                closed = True
+            if kind == "decision" and str(item.get("status") or "").lower() == "accepted" \
+                    and str(item.get("answer_action") or "").lower() == "accept":
+                closed = True
+            if closed and item.get("needs_you"):
+                problems.append({"request_id": rid, "kind": "consent", "id": str(item.get("id") or ""),
+                                 "card_state": "",
+                                 "why": "согласие/одобрение не закрыло пункт: needs_you остался true",
+                                 "text": str(item.get("text") or "")[:160]})
+    for item in detail.get("approvals") or []:
+        if isinstance(item, dict) and item.get("auto_confirmed") and item.get("needs_you"):
+            problems.append({"request_id": rid, "kind": "consent", "id": str(item.get("id") or ""),
+                             "card_state": "",
+                             "why": "автоподтверждённое разрешение осталось needs_you",
+                             "text": str(item.get("description") or "")[:160]})
+    seen: set = set()
+    for key, kind in (("open_questions", "question"), ("questions", "question"),
+                      ("decisions", "decision"), ("next_steps", "step")):
+        for item in detail.get(key) or []:
+            if not isinstance(item, dict) or not item.get("needs_you"):
+                continue
+            ident = str(item.get("id") or "")
+            if ident and (kind, ident) in seen:
+                continue
+            if ident:
+                seen.add((kind, ident))
+            if kind == "question":
+                has_action = bool(item.get("proposed_answers") or item.get("options"))
+            else:
+                has_action = bool(_actions(item))
+            if not has_action:
+                problems.append({"request_id": rid, "kind": "dead_end", "id": ident,
+                                 "card_state": "",
+                                 "why": "пункт блока «Вопросы и одобрения» без рабочего действия",
+                                 "text": str(item.get("text") or item.get("description") or "")[:160]})
+    for row in detail.get("consent_items") or []:
+        if not isinstance(row, dict):
+            continue
+        undo = row.get("undo")
+        ok = (isinstance(undo, dict) and undo.get("action") == "consent_undo"
+              and isinstance(undo.get("target"), dict) and undo["target"].get("id"))
+        if not ok:
+            problems.append({"request_id": rid, "kind": "consent", "id": str(row.get("id") or ""),
+                             "card_state": "",
+                             "why": "строка «Принято, передано руководителю» без кнопки «Вернуть»",
+                             "text": str(row.get("title") or "")[:160]})
+    return problems
+
+
 def check_detail(detail: dict, request_id: str = "") -> list[dict]:
     """Проблемы одного запроса: ``approvals[]``, счётчики, вопросы/решения/шаги."""
     if not isinstance(detail, dict):
@@ -182,6 +251,8 @@ def check_detail(detail: dict, request_id: str = "") -> list[dict]:
     problems += _counter_problems(detail, rid)
     # W29-P2: заблокированная карточка — такой же пункт «ждёт вас»: кнопка обязана быть.
     problems += check_blocked_cards(detail, rid)
+    # 1.15.2: блок «Вопросы и одобрения» — действие у каждого пункта, согласие закрывает.
+    problems += _consent_and_block_problems(detail, rid)
     return problems
 
 
@@ -1246,6 +1317,47 @@ def selftest() -> list[str]:
     if check_detail(frozen_ok, "t_f2"):
         bad.append("здоровая замороженная задача дала ложную тревогу: %s"
                    % check_detail(frozen_ok, "t_f2"))
+    # 1.15.2: согласие закрывает шаг; у каждого пункта блока есть рабочее действие.
+    block_ok = {
+        "id": "t_bk1",
+        "open_questions": [{"id": "q_1", "state": "open", "needs_you": True,
+                            "actions": [{"id": "dismiss"}],
+                            "proposed_answers": [{"id": "p1", "text": "Да", "recommended": True},
+                                                 {"id": "discretion", "text": "На ваше усмотрение, действуйте",
+                                                  "kind": "discretion"}]}],
+        "next_steps": [{"id": "ns_1", "state": "answered", "needs_you": False}],
+        "consent_items": [{"kind": "step", "id": "ns_1",
+                           "undo": {"action": "consent_undo",
+                                    "target": {"kind": "step", "id": "ns_1"}}}],
+        "needs_you_count": {"questions": 1, "decisions": 0, "approvals": 0,
+                            "steps": 0, "blocked": 0, "total": 1},
+    }
+    if check_detail(block_ok, "t_bk1"):
+        bad.append("здоровый блок «Вопросы и одобрения» дал ложную тревогу: %s"
+                   % check_detail(block_ok, "t_bk1"))
+    block_bad_consent = {
+        "id": "t_bk2",
+        "next_steps": [{"id": "ns_1", "state": "answered", "needs_you": True}],
+        "needs_you_count": {"questions": 0, "decisions": 0, "approvals": 0,
+                            "steps": 1, "blocked": 0, "total": 1},
+    }
+    if not check_detail(block_bad_consent, "t_bk2"):
+        bad.append("не поймал согласие, которое не закрыло шаг")
+    block_bad_question = {
+        "id": "t_bk3",
+        "open_questions": [{"id": "q_1", "state": "open", "needs_you": True,
+                            "actions": [{"id": "dismiss"}]}],
+        "needs_you_count": {"questions": 1, "decisions": 0, "approvals": 0,
+                            "steps": 0, "blocked": 0, "total": 1},
+    }
+    if not check_detail(block_bad_question, "t_bk3"):
+        bad.append("не поймал вопрос без предложенных ответов/вариантов")
+    block_bad_undo = {
+        "id": "t_bk4",
+        "consent_items": [{"kind": "step", "id": "ns_1"}],
+    }
+    if not check_detail(block_bad_undo, "t_bk4"):
+        bad.append("не поймал строку «Принято» без кнопки «Вернуть»")
     return bad
 
 

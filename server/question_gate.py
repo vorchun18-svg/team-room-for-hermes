@@ -586,7 +586,7 @@ def _ensure_req(state: dict, rid: str) -> dict:
         requests[rid] = req
     for key, default in (("questions", {}), ("links", {}), ("closed_auto", {}),
                           ("suggest_close", {}), ("returned", {}), ("reopened", {}),
-                          ("duplicates", {}), ("delivered", [])):
+                          ("duplicates", {}), ("delivered", []), ("consent_undo", {})):
         if not isinstance(req.get(key), default.__class__):
             req[key] = default
     return req
@@ -1558,6 +1558,24 @@ def _attach_cache_key(detail: dict, rid: str, room_id: str, all_items: list, sto
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
+def _fill_proposed(all_items) -> None:
+    """1.15.2: предложенные ответы у каждого вопроса (и в старых полях)."""
+    try:
+        try:
+            from . import approval_gate as agate
+        except ImportError:  # pragma: no cover
+            import approval_gate as agate  # type: ignore
+    except Exception:  # noqa: BLE001 - модуль вторичен
+        return
+    for item in all_items or []:
+        if not isinstance(item, dict) or item.get("proposed_answers"):
+            continue
+        try:
+            item["proposed_answers"] = agate.proposed_answers(item)
+        except Exception:  # noqa: BLE001
+            continue
+
+
 def _apply_attach_result(detail: dict, all_items: list, result: dict) -> dict:
     hidden_ids = set(result.get("hidden_ids") or [])
     if hidden_ids:
@@ -1568,6 +1586,7 @@ def _apply_attach_result(detail: dict, all_items: list, result: dict) -> dict:
                 item["needs_you"] = False
                 item["gate_hidden"] = True
                 item["blocking"] = False
+    _fill_proposed(all_items)
     detail["questions_open"] = copy.deepcopy(result.get("questions_open") or [])
     detail["questions_closed_auto"] = copy.deepcopy(result.get("closed_auto") or [])
     detail["questions_returned"] = copy.deepcopy(result.get("returned") or [])
@@ -1890,6 +1909,15 @@ def attach(detail, room_id="", cfg=None, stored=None, deliver=None) -> dict:
             "blocking": bool(item.get("blocking")),
             "card_id": card_id or "",
         }
+        # 1.15.2: у каждого вопроса — предложенные ответы (детерминированно).
+        try:
+            try:
+                from . import approval_gate as agate
+            except ImportError:  # pragma: no cover
+                import approval_gate as agate  # type: ignore
+            row["proposed_answers"] = agate.proposed_answers(row)
+        except Exception:  # noqa: BLE001 - предложенные ответы вторичны
+            row.setdefault("proposed_answers", [])
         if blocked_link:
             row["blocked_card"] = blocked_link
         if suggestion:
@@ -1949,6 +1977,7 @@ def attach(detail, room_id="", cfg=None, stored=None, deliver=None) -> dict:
 
     if frozen:
         questions_open = []
+    _fill_proposed(all_items)
     detail["questions_open"] = questions_open
     detail["questions_closed_auto"] = closed_auto
     detail["questions_returned"] = returned

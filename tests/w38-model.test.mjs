@@ -64,7 +64,7 @@ test('«Ждёт вас: N»: одно число из любого вида о�
   assert.equal(waitingCount({ needs_you_items: [{}, {}] }), 2);
   assert.equal(waitingCount({ open_questions: [{}] }), 1);
   assert.equal(waitingCount({ waiting_you: true, waiting_count: 2 }), 2);
-  assert.equal(waitingText(4), 'Ждёт вас: 4');
+  assert.equal(waitingText(4), 'Вопросы и одобрения: 4');
   assert.equal(waitingText(0), '');
   assert.equal(waitingCountAll(DETAIL), 4);
 });

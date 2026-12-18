@@ -112,7 +112,9 @@ ACTION_ALLOWED = ("dispatch", "comment", "answer", "unblock", "reassign", "rewor
                   "svod_feedback", "picture_request", "set_owner_name",
                   # W34-G3 (P1-5): «Это не повтор, показать» — повтор, скрытый
                   # правилом темы, возвращается в список (отметка в реестре ответов).
-                  "question_unrepeat")
+                  # 1.15.2: «Вернуть» согласие/автоподтверждение из свёрнутой строки
+                  # «Принято, передано руководителю» (target{kind,id}).
+                  "question_unrepeat", "consent_undo")
 ACTION_REQUIRED = {"answer": ("question_id",), "reassign": ("task_id", "profile"),
                    "answer_remind": ("question_id",), "step_drop": ("step_id",),
                    "step_agree": ("step_id",), "step_comment": ("step_id",),

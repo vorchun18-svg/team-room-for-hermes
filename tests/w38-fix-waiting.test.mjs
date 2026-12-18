@@ -145,7 +145,7 @@ test('Ждёт вас: N равно needs_you_count.total, внутри все �
     assert.ok(s.node);
     assert.equal(s.node.getAttribute('data-wait-total'), '9');
     assert.equal(s.node.getAttribute('data-wait-items'), '9');
-    assert.match(textOf(s.node), /Ждёт вас: 9/);
+    assert.match(textOf(s.node), /Вопросы и одобрения: 9/);
     assert.equal(byAttr(s.node, 'data-wait-kind', 'blocked').length, 1);
     assert.equal(byAttr(s.node, 'data-wait-kind', 'step').length, 4);
     assert.equal(byAttr(s.node, 'data-wait-kind', 'decision').length, 1);
@@ -178,7 +178,7 @@ test('t_61c42d44: четыре шага, карточка 1.5 с причино�
   const s = stand(detail);
   try {
     const text = textOf(s.node);
-    assert.match(text, /Ждёт вас: 6/);
+    assert.match(text, /Вопросы и одобрения: 6/);
     assert.match(text, /Слить fix\/q4-staff-messages-auth/);
     assert.match(text, /Починить PATH git-bash для Docker/);
     assert.match(text, /Вопрос к шагу: Подтвердить: вызываем Docker/);
@@ -289,12 +289,12 @@ test('ручное «Не актуально» у вопроса: предупр
   } finally { uninstallFakeDom(); }
 });
 
-test('клик по бейджу раскрывает блок «Ждёт вас»; чистые помощники', () => {
+test('клик по бейджу раскрывает блок «Вопросы и одобрения»; чистые помощники', () => {
   installFakeDom();
   patchDom();
   try {
     const sec = createSection({ key: 'w38-top', requestId: 't_42', id: 'questions',
-      title: 'Ждёт вас: 1', defaultOpen: true, content: () => document.createElement('p') });
+      title: 'Вопросы и одобрения: 1', defaultOpen: true, content: () => document.createElement('p') });
     sec.collapse();
     assert.equal(sec.isOpen(), false);
     const opened = openSection('t_42', 'w38-top');

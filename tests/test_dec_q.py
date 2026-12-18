@@ -128,6 +128,23 @@ class _Base(unittest.TestCase):
 
     def setUp(self):
         self.shim.calls.clear()
+        # 1.15.2: привратник одобрений автоподтверждает ранее принятые решения
+        # в истории комнаты. Эти тесты проверяют снятие/возврат и не про
+        # автоподтверждение — чистим согласия прошлых тестов песочницы.
+        try:
+            for rec in registry.list_requests(self.cfg, ROOM, limit=None) or []:
+                root_id = str(rec.get("root_id") or "")
+                if root_id:
+                    registry.update(self.cfg, ROOM, root_id,
+                                    {"consents": [], "answers": {}, "step_actions": {},
+                                     "steps_log": []})
+        except Exception:
+            pass
+        try:
+            import server.question_gate as gate
+            gate.state_path(self.cfg, ROOM).unlink()
+        except Exception:
+            pass
 
     # --- помощники ---------------------------------------------------------
     def rid(self, decisions=None, questions=None) -> str:

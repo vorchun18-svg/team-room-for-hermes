@@ -8830,6 +8830,99 @@ bad_request` с русским текстом «Метка «к пункту»: 
 Тесты: `python -m unittest tests.test_w36_reaction tests.test_w36_spec_changes
 tests.test_w36_capabilities tests.test_w36_api -v`.
 
+### Волна 38, 1.15.2 — «Вопросы и одобрения» (согласие = ответ, привратник одобрений, предложенные ответы)
+
+Раздел задачи (и бейдж в шапке/на доске/в списке комнат) называется
+«Вопросы и одобрения: N»; технические поля (`needs_you_count`, `waiting_you`,
+`needs_you_items`) не переименованы. Внутри два подраздела: «Нужен ваш ответ»
+(вопросы, блокировки карточек, лимиты) и «Согласовать» (шаги, решения,
+разрешения).
+
+**Согласие = ответ.** После `POST /api/requests/{rid}/actions`
+`{action:"step_agree"|"step_comment"|"step_move", step_id}` шаг получает
+`state:"answered"`, `needs_you:false` и не входит в `needs_you_count`; в детали
+появляется свёрнутая строка `consent_items[]`:
+
+```json
+{"consent_items": [
+  {"kind": "step", "id": "ns_…", "title": "…",
+   "label": "Принято, передано руководителю", "auto": false,
+   "at": 1797623791, "time_text": "18.12 в 16:56",
+   "undo": {"action": "consent_undo", "target": {"kind": "step", "id": "ns_…"}}}
+], "consent_count": 1}
+```
+
+* `step_drop` (`dismiss` шага) закрывает шаг (`state:"dismissed"`) — в
+  `consent_items` не попадает.
+* Согласие с решением (`decision:"accept"`) и разрешение (`once`/`always`) тоже
+  закрывают пункт и попадают в `consent_items` (`kind:"decision"|"approval"`).
+* Реакции руководителя нет дольше `CONSENT_WAIT_S = REACTION_WAIT_S ×
+  CONSENT_RETURN_FACTOR` (180 × 10 = 1800 с, 30 минут) — шаг возвращается в
+  ожидание: `state:"open"`, `needs_you:true`, `returned_no_reply:true`,
+  `no_reply_note:"руководитель не ответил"`, `reaction_label:"руководитель не ответил"`.
+* `POST /api/requests/{rid}/actions {action:"consent_undo", target:{kind,id}}` —
+  кнопка «Вернуть»: снимает согласие шага (`step_actions` очищается), возвращает
+  решение в `proposed`, отзывает выданное разрешение (запись реестра и
+  allowlist, если разрешение выдало приложение) и запоминает отмену
+  автоподтверждения (`data/state/<room>/question_gate.json` → `consent_undo`).
+
+**Предложенные ответы.** У каждого вопроса в `questions_open[]` (и в
+`open_questions[]`) есть поле:
+
+```json
+"proposed_answers": [
+  {"id": "p1", "text": "Курьер по городу", "recommended": true,
+   "why": "Быстрее, но дороже", "option_id": "o1"},
+  {"id": "p2", "text": "Самовывоз", "recommended": false, "why": "Дешевле", "option_id": "o2"},
+  {"id": "discretion", "text": "На ваше усмотрение, действуйте",
+   "recommended": false, "why": "…", "kind": "discretion"}
+]
+```
+
+Источники (детерминированно, без LLM, `server/approval_gate.py`):
+`proposed_answers` → `options` (с `recommended`) → разметка «А) … Б) …» /
+«1) …» в тексте → `recommendation` → для вопросов «да/нет» «Да»/«Нет»; в конце
+всегда отдельная кнопка «На ваше усмотрение, действуйте». Клик по варианту
+отправляет штатный ответ: `answer_option {option_id}` для варианта вопроса,
+иначе `answer_custom`/`answer` с текстом; «На ваше усмотрение» отправляет текст
+«на усмотрение руководителя». Цепочка статусов прежняя
+(`sent → received → applied/no_change`).
+
+**Привратник одобрений** (`server/approval_gate.py::apply_gate`, вызывается
+перед `stale.decorate` на чтении детали). Правила без LLM:
+
+* ранее выданное одобрение (шаг согласован, решение принято, разрешение выдано
+  — в этой задаче или в истории комнаты: `answers`/`consents`/`step_actions`
+  реестра) → пункт автоподтверждается: `auto_confirmed:true`,
+  `auto_confirm_text:"подтверждено автоматически: вы уже согласились <дата>"`,
+  `auto_confirm_source:{kind,text,at,score,source}`, `needs_you:false`, в
+  счётчик не входит, `actions:[{"id":"restore","label":"Вернуть"}]`;
+* дубли шагов/решений (тот же смысл по тексту) → `gate_duplicate:true`,
+  `duplicate_of`, `duplicate_link:"То же, что основной пункт: …"`,
+  `needs_you:false`; у основного `linked_duplicates[]`;
+* непонятный пункт (`clear_check`: суть и без «см. свод/выше/как в п.») →
+  `gate_unclear:true`, `gate_hidden:true`, `needs_you:false`,
+  `gate_note:"Пункт непонятен: …"`, список `approvals_returned[]` (автору);
+* сомнительное совпадение (ниже `confident_threshold`, выше
+  `suggest_threshold`) НЕ закрывается: `gate_suspect:{text,at,score,line}` —
+  одна строка «Похоже, вы уже согласовали это <дата>: «…». Если это другое —
+  согласуйте ещё раз.»;
+* явное согласие владельца в сообщении/ответе по теме шага или решения →
+  `auto_closed_by:{message_id|answer_id,at,excerpt,reasons}`,
+  `auto_close_text:"закрыто вашим сообщением от <дата>"`, `needs_you:false`;
+* сводка: `approval_gate:{auto_confirmed,duplicates,unclear,suspect,auto_closed,checked,grants}`.
+
+**Контракт агентам и шаблон вопроса.** `contract.py` /
+`contract_w34_questions.py` и `duty_templates.py::QUESTION_FORMAT_HINT`
+(`GET /api/duty-templates` → `question_format`) требуют от руководителя и
+исполнителей самим класть `options` (с `recommended`) и `recommendation` — из
+них строятся кнопки предложенных ответов.
+
+**Проверка «без тупиков».** `tools/check_dead_ends.py` дополнен:
+согласие/автоподтверждение/дубль/непонятное не могут остаться `needs_you`;
+у каждого ждущего пункта блока есть действие (у вопроса — `proposed_answers`
+или `options`); у строки «Принято, передано руководителю» есть `undo`.
+
 ### Волна 38, пакет P2 (K3, Д119 + Д101) — привратник вопросов
 
 Всё считается БЕЗ вызова LLM: нормализация текста (регистр, `ё→е`, пунктуация,

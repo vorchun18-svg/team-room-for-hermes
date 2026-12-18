@@ -123,10 +123,16 @@ export function waitingCount(obj) {
   return 0;
 }
 
-/** Текст бейджа «Ждёт вас: N» (единый на задаче, доске, списке комнат, шапке). */
+/** Текст бейджа «Вопросы и одобрения: N» (единый на задаче, доске, списке комнат, шапке). */
 export function waitingText(count) {
   const n = Math.max(0, intOf(count, 0));
-  return n > 0 ? 'Ждёт вас: ' + n : '';
+  return n > 0 ? 'Вопросы и одобрения: ' + n : '';
+}
+
+/** Заголовок свёрнутой строки согласий: «Принято, передано руководителю (N)». */
+export function acceptedConsentLine(count) {
+  const n = Math.max(0, intOf(count, 0));
+  return n > 0 ? 'Принято, передано руководителю (' + n + ')' : '';
 }
 
 /* ─────────────────────────────────────────────────────────── подзадачи */
@@ -320,6 +326,80 @@ function normalizeLinked(raw) {
   })).filter((x) => x.agent || x.card_id);
 }
 
+/* ─────────────────────────────────────── предложенные ответы (1.15.2) */
+
+const YES_NO_START = /^\s*(?:подтверд|одобр|прин|соглас|удал|снять|снима|устан|вызыва|почин|чинить|стоит|можно|нужно|делать|сделать|запуск|запуст|создат|включ|выключ|открыт|закрыт|оставить|менять|проверять|отправ|перенес|перенос)/i;
+const QUESTION_WORD = /\b(?:как|какой|какая|какое|какие|каком|какую|каких|когда|где|куда|откуда|сколько|что|чем|почему|зачем|кто|кого|кому|чей|чья|каким)\b/i;
+
+export function looksYesNo(text) {
+  const value = String(text || '').trim();
+  if (!value) return false;
+  if (YES_NO_START.test(value) || /\bли\b/i.test(value) || /да\s*\/\s*нет/i.test(value)) return true;
+  if (/\sили\s/i.test(value)) return false;
+  return value.endsWith('?') && !QUESTION_WORD.test(value) && value.length <= 120;
+}
+
+export function normalizeProposedAnswers(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const out = [];
+  const seen = new Set();
+  list.forEach((item, index) => {
+    const it = item && typeof item === 'object' ? item : { text: String(item || '') };
+    const text = String(it.text || it.label || '').trim();
+    if (!text || seen.has(text.toLowerCase())) return;
+    seen.add(text.toLowerCase());
+    out.push({
+      id: String(it.id || ('p' + (index + 1))),
+      text,
+      recommended: Boolean(it.recommended),
+      why: String(it.why || it.consequence || '').trim(),
+      option_id: String(it.option_id || '').trim(),
+      kind: String(it.kind || '').trim(),
+    });
+  });
+  return out;
+}
+
+/** Предложенные ответы: серверные `proposed_answers` или сборка из options/рекомендации. */
+export function proposedAnswersOf(q) {
+  const question = q && typeof q === 'object' ? q : {};
+  const given = normalizeProposedAnswers(question.proposed_answers);
+  if (given.length) {
+    if (!given.some((x) => x.kind === 'discretion' || /на ваше усмотрение/i.test(x.text))) {
+      given.push({ id: 'discretion', text: 'На ваше усмотрение, действуйте', recommended: false,
+        why: 'Агент решит сам — вы доверяете выбор руководителю', option_id: '', kind: 'discretion' });
+    }
+    return given;
+  }
+  const out = [];
+  const add = (text, recommended = false, why = '', optionId = '', kind = '') => {
+    const value = String(text || '').trim();
+    if (!value || out.some((x) => x.text.toLowerCase() === value.toLowerCase())) return;
+    out.push({ id: 'p' + (out.length + 1), text: value, recommended: Boolean(recommended),
+      why: String(why || '').trim(), option_id: String(optionId || ''), kind });
+  };
+  const options = Array.isArray(question.options) ? question.options.filter((x) => x && typeof x === 'object') : [];
+  const rec = String(question.recommendation || '').trim();
+  let matched = false;
+  for (const option of options) {
+    const label = String(option.label || option.text || '').trim();
+    if (!label) continue;
+    const recommended = Boolean(option.recommended)
+      || (rec && (rec.toLowerCase() === label.toLowerCase() || rec.toLowerCase() === String(option.id || '').toLowerCase()));
+    if (recommended) matched = true;
+    add(label, recommended, option.consequence || '', option.id || '', '');
+  }
+  if (rec && !matched) add(rec, true, 'рекомендация руководителя');
+  if (!options.length && !out.length && looksYesNo(question.text)) {
+    const leansNo = /^\s*(?:не\s+|отмен|запрет|отклон)/i.test(String(question.text || ''));
+    add('Да', !leansNo, 'согласиться и продолжить');
+    add('Нет', leansNo, 'отказаться');
+  }
+  add('На ваше усмотрение, действуйте', false, 'Агент решит сам — вы доверяете выбор руководителю',
+    '', 'discretion');
+  return out;
+}
+
 export function normalizeQuestion(raw, legacy = false) {
   const q = raw && typeof raw === 'object' ? raw : {};
   const options = normalizeOptions(q.options);
@@ -347,6 +427,7 @@ export function normalizeQuestion(raw, legacy = false) {
     clear_issues: Array.isArray(q.clear_issues) ? q.clear_issues.map(String).filter(Boolean) : [],
     blocking: q.blocking !== false,
     card_id: String(q.card_id || '').trim(),
+    proposed_answers: proposedAnswersOf(q),
     blocked_card: q.blocked_card && typeof q.blocked_card === 'object' && q.blocked_card.id
       ? { id: String(q.blocked_card.id), title: String(q.blocked_card.title || q.blocked_card.id) }
       : null,
@@ -364,10 +445,13 @@ export function questionsModel(detail) {
   const hasNew = Array.isArray(d.questions_open);
   let open = [];
   if (hasNew) {
-    open = d.questions_open.filter((q) => q && typeof q === 'object').map((q) => normalizeQuestion(q, false));
+    open = d.questions_open.filter((q) => q && typeof q === 'object'
+      && !q.gate_hidden && !q.duplicate_of && !q.auto_confirmed)
+      .map((q) => normalizeQuestion(q, false));
   } else if (Array.isArray(d.open_questions)) {
     open = d.open_questions
       .filter((q) => q && typeof q === 'object' && !q.answered && !q.dismissed
+        && !q.gate_hidden && !q.duplicate_of && !q.auto_confirmed
         && !['dismissed', 'postponed', 'replied_text'].includes(String(q.answer_state || q.state || 'open')))
       .map((q) => normalizeQuestion(q, true));
   }
@@ -571,6 +655,7 @@ export function blockedYesLabel(item) {
 function decisionNeedsYou(raw) {
   if (!raw || typeof raw !== 'object') return false;
   if (raw.dismissed || raw.needs_you === false) return false;
+  if (raw.auto_confirmed || raw.gate_duplicate || raw.gate_unclear || raw.duplicate_of || raw.echo) return false;
   const status = String(raw.status || '').toLowerCase();
   if (['accepted', 'rejected', 'dismissed', 'superseded'].includes(status)) return false;
   if (raw.needs_you === true || raw.needs_answer === true) return true;
@@ -581,6 +666,7 @@ function decisionNeedsYou(raw) {
 
 function approvalNeedsYou(raw) {
   if (!raw || typeof raw !== 'object') return false;
+  if (raw.auto_confirmed || raw.gate_duplicate || raw.gate_unclear) return false;
   if (raw.needs_you === true) return true;
   if (raw.needs_you === false) return false;
   const state = String(raw.state || '').toLowerCase();
@@ -592,11 +678,52 @@ function approvalNeedsYou(raw) {
 
 function stepNeedsYou(raw) {
   if (!raw || typeof raw !== 'object') return false;
+  if (raw.auto_confirmed || raw.gate_duplicate || raw.gate_unclear) return false;
   const state = String(raw.state || 'open').toLowerCase();
-  if (['done', 'dismissed', 'cancelled'].includes(state)) return false;
+  if (['done', 'dismissed', 'cancelled', 'answered', 'accepted'].includes(state)) return false;
   if (raw.needs_you === true) return true;
   if (raw.needs_you === false) return false;
   return state === 'open' || state === 'asked' || !state;
+}
+
+/** Свёрнутая строка «Принято, передано руководителю (N)»: согласия и автоподтверждения. */
+export function consentItemsOf(detail) {
+  const d = detail && typeof detail === 'object' ? detail : {};
+  const raw = Array.isArray(d.consent_items) ? d.consent_items : null;
+  if (raw) {
+    return raw.filter((x) => x && typeof x === 'object').map((x) => ({
+      kind: String(x.kind || ''),
+      id: String(x.id || ''),
+      title: String(x.title || '').trim(),
+      label: String(x.label || 'Принято, передано руководителю').trim(),
+      auto: Boolean(x.auto),
+      at: Number(x.at || 0) || 0,
+      time_text: String(x.time_text || '').trim(),
+      undo: x.undo && typeof x.undo === 'object' ? x.undo : { action: 'consent_undo', target: { kind: String(x.kind || ''), id: String(x.id || '') } },
+    })).filter((x) => x.id);
+  }
+  const out = [];
+  for (const s of (Array.isArray(d.next_steps) ? d.next_steps : [])) {
+    if (!s || typeof s !== 'object') continue;
+    if (String(s.state || '').toLowerCase() === 'answered' && s.id) {
+      out.push({ kind: 'step', id: String(s.id), title: String(s.text || ''), label: 'Принято, передано руководителю',
+        auto: false, at: Number(s.user_action_at || 0) || 0, time_text: '',
+        undo: { action: 'consent_undo', target: { kind: 'step', id: String(s.id) } } });
+    }
+  }
+  return out;
+}
+
+/** Два подраздела блока: «Нужен ваш ответ» и «Согласовать». */
+export function waitingGroups(detail) {
+  const model = waitingModel(detail);
+  const respond = [];
+  const approve = [];
+  for (const item of model.items) {
+    if (item.kind === 'step' || item.kind === 'decision' || item.kind === 'approval') approve.push(item);
+    else respond.push(item);
+  }
+  return { total: model.total, count: model.count, all: model.items, respond, approve };
 }
 
 /**
@@ -637,6 +764,9 @@ export function waitingModel(detail) {
         || 'Руководитель предлагает решение — примите, отклоните или обсудите.').trim(),
       why: String(raw.why || '').trim(),
       actions: Array.isArray(raw.actions) ? raw.actions : [],
+      suspect: raw.gate_suspect && typeof raw.gate_suspect === 'object' ? raw.gate_suspect : null,
+      linked_duplicates: Array.isArray(raw.linked_duplicates) ? raw.linked_duplicates : [],
+      auto_confirm: raw.auto_confirmed ? String(raw.auto_confirm_text || '') : '',
       raw,
     });
   }
@@ -650,6 +780,8 @@ export function waitingModel(detail) {
       instruction: String(raw.command || raw.note || '').trim(),
       profile: String(raw.profile || raw.member_title || '').trim(),
       actions: Array.isArray(raw.actions) ? raw.actions : [],
+      suspect: raw.gate_suspect && typeof raw.gate_suspect === 'object' ? raw.gate_suspect : null,
+      linked_duplicates: Array.isArray(raw.linked_duplicates) ? raw.linked_duplicates : [],
       raw,
     });
   }
@@ -661,11 +793,16 @@ export function waitingModel(detail) {
       kind: 'step', id: String(raw.id || ''),
       title: String(raw.text || raw.title || 'Шаг плана').trim(),
       instruction: String(raw.why
-        || 'Шаг плана ждёт вашего решения: согласитесь, прокомментируйте или уберите его.').trim(),
+        || (raw.returned_no_reply ? 'Руководитель не ответил на ваше согласие — шаг снова ждёт вашего решения.'
+          : 'Шаг плана ждёт вашего решения: согласитесь, прокомментируйте или уберите его.')).trim(),
       state: String(raw.state || 'open'),
       due: raw.due || null,
       owner: String(raw.owner || '').trim(),
       linked_question: raw.question && typeof raw.question === 'object' ? raw.question : null,
+      suspect: raw.gate_suspect && typeof raw.gate_suspect === 'object' ? raw.gate_suspect : null,
+      linked_duplicates: Array.isArray(raw.linked_duplicates) ? raw.linked_duplicates : [],
+      no_reply_note: raw.returned_no_reply || raw.no_reply_note
+        ? String(raw.no_reply_note || 'руководитель не ответил') : '',
       raw,
     });
   }
@@ -898,7 +1035,9 @@ export function newQuestionIds(prevIds, questions) {
 
 export default {
   intOf, pluralRu, columnOf, stageText, stageReasonOf, waitingCount, waitingText,
-  waitingCountAll, waitingModel, blockedYesLabel, subtaskStageLabel, normalizeSubtask, subtaskSummary, projectPercent,
+  acceptedConsentLine, waitingCountAll, waitingModel, waitingGroups, consentItemsOf,
+  proposedAnswersOf, normalizeProposedAnswers, looksYesNo,
+  blockedYesLabel, subtaskStageLabel, normalizeSubtask, subtaskSummary, projectPercent,
   leadSummary, isProjectRoot, subtaskBadge, filterTasksByKids, normalizeQuestion,
   questionsModel, closedAutoLine, limitExplain, needsItemsOf, executionModel,
   execStatusLabel, execStatusTone,

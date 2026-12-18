@@ -41,6 +41,14 @@ NOTIFY_TITLES = {"today": "«Сегодня»", "room": "бейдж комнат
 
 #: Сколько шаблонов отдаём (их семь — ограничение на будущее, не на сейчас).
 MAX_TEMPLATES = 20
+#: 1.15.2: формат вопроса руководителю/исполнителю — чтобы агент сам клал
+#: варианты и рекомендацию (из них приложение строит кнопки предложенных ответов).
+QUESTION_FORMAT_HINT = (
+    "Вопрос человеку: text (суть, до 300 знаков), why (зачем нужен ответ), "
+    "options (0–4 варианта {id, label, consequence, recommended}), recommendation "
+    "(какой вариант рекомендуешь и почему). Варианты и рекомендацию указывай сам — "
+    "приложение покажет их кнопками (рекомендуемый выделен) и добавит кнопку "
+    "«На ваше усмотрение, действуйте»; для вопроса «да/нет» будут «Да»/«Нет».")
 
 
 def _wizard(*, kind: str, schedule: str, prompt: str = "", script: str = "",
@@ -198,6 +206,7 @@ def list_templates() -> dict:
             "on_change": [{"id": key, "title": ON_CHANGE_TITLES[key]} for key in ON_CHANGE],
             "levels": [{"id": key, "title": LEVEL_TITLES[key]} for key in LEVELS],
             "notify": [{"id": key, "title": NOTIFY_TITLES[key]} for key in NOTIFY],
+            "question_format": QUESTION_FORMAT_HINT,
             "templates": [_public(item) for item in TEMPLATES[:MAX_TEMPLATES]]}
 
 
@@ -219,4 +228,4 @@ def wizard_of(template_id) -> dict:
 
 __all__ = ["KINDS", "KIND_TITLES", "LEVELS", "LEVEL_TITLES", "MAX_TEMPLATES", "NOTIFY",
            "NOTIFY_TITLES", "ON_CHANGE", "ON_CHANGE_TITLES", "TEMPLATES", "TemplateError",
-           "list_templates", "template", "wizard_of"]
+           "QUESTION_FORMAT_HINT", "list_templates", "template", "wizard_of"]

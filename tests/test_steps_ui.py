@@ -158,7 +158,8 @@ class StepAgreeTests(_Base):
         self.assertEqual(status, 200, payload)
         self.assertEqual(payload["action"], "step_agree")
         self.assertEqual(payload["step_id"], step["id"])
-        self.assertEqual(payload["step"]["state"], "open", "статус шага ведёт руководитель")
+        self.assertEqual(payload["step"]["state"], "answered",
+                         "1.15.2: согласие = ответ — шаг сразу не ждёт владельца")
         self.assertEqual(payload["step"]["user_action"]["kind"], "agree")
         self.assertEqual(payload["step"]["user_action_label"], "согласовано вами")
         self.assertEqual(payload["step"]["reaction_label"], answers_mod.PENDING_RU)

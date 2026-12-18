@@ -95,17 +95,30 @@ class ApprovalRoutes:
                     detail["needs_you"] = True
         # W27-E1 §1: состояния всех пунктов и серверный счётчик — ОДИН проход в конце,
         # после вопросов, решений, шагов и разрешений (иначе счётчик считался бы по части).
-        self._stale_view(detail, rec)
+        self._stale_view(detail, rec, room)
 
-    def _stale_view(self, detail: dict, rec: dict | None = None) -> None:
+    def _stale_view(self, detail: dict, rec: dict | None = None, room: dict | None = None) -> None:
         """Единые состояния пунктов и `needs_you_count` (W27-E1 §1).
 
         Ничего не пишет: завершённый запрос закрывает свои пункты на чтении
         (``closed_reason: request_done``), поэтому «залипнуть» в счётчике они не
         могут. Сбой разметки не роняет страницу — состояния вторичны.
+
+        1.15.2: перед разметкой — привратник одобрений (``approval_gate.apply_gate``):
+        автоподтверждение ранее выданных одобрений, дубли, непонятные пункты,
+        сомнительные совпадения и закрытие по тексту владельца.
         """
         if not isinstance(detail, dict):
             return
+        try:
+            try:
+                from . import approval_gate as agate
+            except ImportError:  # pragma: no cover
+                import approval_gate as agate  # type: ignore
+            agate.apply_gate(self.cfg, room, str((rec or {}).get("root_id") or detail.get("id") or ""),
+                             detail, rec)
+        except Exception as exc:            # noqa: BLE001 - привратник одобрений вторичен
+            self.log.warning("привратник одобрений %s: %s" % (detail.get("id"), exc))
         try:
             stale_mod.decorate(detail)
         except Exception as exc:            # noqa: BLE001 - страница важнее разметки
@@ -264,6 +277,22 @@ class ApprovalRoutes:
                            detail=getattr(exc, "detail", None) or {}) from exc
         payload["action"] = "approval"
         payload.setdefault("decided_at", int(_time.time()))
+        # 1.15.2: выданное разрешение — в историю одобрений комнаты (привратник
+        # автоподтверждает такой же запрос, не спрашивая второй раз).
+        decision = str(body.get("decision") or "").strip().lower()
+        if decision in ("once", "always"):
+            try:
+                approval = payload.get("approval") if isinstance(payload.get("approval"), dict) else {}
+                consents = [c for c in (rec.get("consents") or []) if isinstance(c, dict)]
+                consents.append({"kind": "approval", "id": str(body.get("approval_id") or ""),
+                                 "text": str(approval.get("description") or ""),
+                                 "key": str(approval.get("pattern_key") or ""),
+                                 "at": int(payload.get("decided_at") or _time.time()),
+                                 "root_id": str(rid)})
+                self.call("registry", "update",
+                          ((self.cfg, room.get("id"), rid, {"consents": consents[-200:]}), {}))
+            except Exception as exc:  # noqa: BLE001 - история одобрений вторична
+                self.log.warning("история разрешений %s: %s" % (rid, exc))
         return 200, payload, {"Cache-Control": "no-store"}
 
     # --- список и отзыв (W22 §2.2) -----------------------------------------
