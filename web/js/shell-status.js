@@ -43,12 +43,24 @@ function bannerNode(kind, iconName, text, action) {
   );
 }
 
-/** Перерисовать #banners по текущему состоянию health. */
+let bannersSig = '';
+
+/** Перерисовать #banners по текущему состоянию health (только при изменении). */
 export function renderBanners() {
   const host = document.querySelector('#banners');
   if (!host) return;
-  host.replaceChildren();
   const hd = health.get('data');
+  const dq = hd && hd.deploy_quiet && typeof hd.deploy_quiet === 'object' ? hd.deploy_quiet : {};
+  const sig = JSON.stringify([
+    Boolean(health.get('error')), health.get('error') || '',
+    Boolean(hd), hd ? dispatcherRunning(hd) : null,
+    hd ? D.pick(hd, 'engine.schema_ok') : null,
+    hd ? hd.ok : null, hd ? String(hd.message || hd.detail || '') : '',
+    dq.waiting ? 1 : 0, dq.minutes || 0, dq.text || '',
+  ]);
+  if (sig === bannersSig) return;
+  bannersSig = sig;
+  host.replaceChildren();
 
   if (health.get('error')) {
     host.appendChild(bannerNode('error', 'error',
@@ -62,6 +74,13 @@ export function renderBanners() {
     host.appendChild(bannerNode('warn', 'warning',
       'Движок команды остановлен — новые задачи не начнут выполняться, пока он не запустится.',
       h('button', { class: 'btn btn--ghost btn--sm', onclick: () => { D.retryHealth(); D.toast('Проверяю движок…', 'info'); } }, 'Проверить')));
+  }
+  // 1.18.0: «Обновление ждёт тишины: N мин» — видно в шапке, пока deploy_live ждёт.
+  const deployQuiet = hd.deploy_quiet && typeof hd.deploy_quiet === 'object' ? hd.deploy_quiet : null;
+  if (deployQuiet && deployQuiet.waiting) {
+    const minutes = Number(deployQuiet.minutes) || 0;
+    host.appendChild(bannerNode('info', 'sync',
+      String(deployQuiet.text || ('Обновление ждёт тишины: ' + minutes + ' мин'))));
   }
   if (D.pick(hd, 'engine.schema_ok') === false) {
     host.appendChild(bannerNode('error', 'error', 'Данные движка изменили формат — приложение только показывает их, без правок.'));

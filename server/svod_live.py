@@ -71,7 +71,8 @@ NOTE_TITLE_PREFIX = "Уточнение от "
 #: С чего начинается заметка автоматической карточки (её видит руководитель).
 AUTO_NOTE_PREFIX = "Автообновление: "
 #: Роли карточек, которые сами являются версиями свода или его проверкой.
-SERVICE_ROLES = ("root", "critic", "revision", "synthesizer")
+SERVICE_ROLES = ("root", "critic", "revision", "synthesizer", "final_check",
+                 "supervision", "leader_decision", "svod")
 CLOSED_STATUSES = ("done", "archived")
 #: Карточку обновления создали, но в дереве её ещё нет — считаем «идёт».
 BUSY_GRACE_S = 900
@@ -578,6 +579,10 @@ def _cards_after(detail, rec, cutoff: int) -> list:
             # а не событие для следующей версии. Заголовок проверяем и здесь: запись
             # реестра могла потеряться (B-49), а роль в дереве — оказаться не `revision`.
             continue
+        title_low = str(node.get("title") or "").strip().lower()
+        if title_low.startswith(("итоговая сверка", "разобрать остановку", "решить за владельца",
+                                 "второе мнение", "критика ответа", "доработка ответа")):
+            continue                      # 1.18.0 (A4): свои служебные карточки — не событие
         if str(node.get("status") or "") not in CLOSED_STATUSES:
             continue
         finished = _int(node.get("finished_at"), 0)
@@ -587,6 +592,19 @@ def _cards_after(detail, rec, cutoff: int) -> list:
                     "assignee": str(node.get("assignee") or "")})
     out.sort(key=lambda item: (item["at"], item["id"]))
     return out
+
+
+SERVICE_NOTE_MARKS = ("[критик", "[надзор", "[итоговая сверка", "[обновление свода",
+                      "[контроль моделей", "[лимит стоимости", "[михаил · учтено",
+                      "[руководитель ·", "[автосвод", "final_check", "автосвод")
+
+
+def _is_service_note(text) -> bool:
+    """1.18.0 (A4): служебный комментарий автоматики — НЕ событие свода."""
+    value = str(text or "").lower()
+    if not value:
+        return False
+    return any(mark in value for mark in SERVICE_NOTE_MARKS)
 
 
 def _is_status_action(text) -> bool:
@@ -629,6 +647,7 @@ def events(detail, room=None, rec=None, thread=None, since=0) -> dict:
     no_event = _no_event_marks(_thread_of(detail, thread))
     notes = [n for n in digest.get("notes") or []
              if isinstance(n, dict) and not _is_status_action(n.get("text"))
+             and not _is_service_note(n.get("text"))
              and _int(n.get("at"), 0) not in no_event]
     decisions = [d for d in digest.get("decisions") or [] if isinstance(d, dict)]
     own_at = own_decision_times(detail)

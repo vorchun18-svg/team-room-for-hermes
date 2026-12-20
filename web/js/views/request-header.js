@@ -30,6 +30,7 @@ import { activityBadge } from './activity-badge.js';
 // Волна 38 (Д100, Д106, Д110, Д117): проект целиком, «Ждёт вас», «разбил на N».
 import { isProjectRoot, waitingCountAll, waitingText, leadSummary } from './w38-model.js';
 import { revealWaitingBlock } from './w38-questions.js';
+import { pauseBadge, pauseButton } from './root-pause.js';
 
 export function createHeader(R) {
   const { rid, ctx, state, render, runAction, cloneRequest, decompose } = R;
@@ -389,6 +390,8 @@ export function createHeader(R) {
     items.push(metaItem('clock', 'Создан ' + fmtDateTime(d.created_at)));
 
     const p = d.progress || {};
+    const pauseBadgeNode = pauseBadge(d);
+    if (pauseBadgeNode) items.push(pauseBadgeNode);
     if (d.duration_s != null) items.push(metaItem('history', 'шёл ' + fmtDuration(d.duration_s)));
     else if (d.started_at && !['failed', 'done', 'archived'].includes(d.status)) {
       items.push(metaItem('history', 'идёт ' + fmtDuration(Math.max(0, Date.now() / 1000 - d.started_at))));
@@ -447,6 +450,8 @@ export function createHeader(R) {
             href: `#/room/${encodeURIComponent(R.roomId)}/project/${encodeURIComponent(rid)}`,
             title: 'Открыть экран «Проект целиком»: дерево подзадач, статусы, результаты',
           }, icon('type-hierarchy', { size: 13 }), 'Проект целиком') : null,
+          pauseButton(d, { api: ctx.api, rid, refresh: R.refresh,
+            toast: typeof ctx.toast === 'function' ? ctx.toast : null }),
           splitButton(), archiveButton(), actionsMenu())),
       statusRow(),
       leadSummary(d).text

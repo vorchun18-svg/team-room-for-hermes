@@ -546,7 +546,7 @@ def check_quiet(port: int, db: str = "", state_path: Path | None = None,
                 minutes: float = QUIET_MINUTES, stale_after_s: float = 12 * 3600,
                 write: bool = True, now: float | None = None,
                 dbs: list | None = None, data_dir: Path | None = None,
-                recent_minutes: float = RECENT_MINUTES) -> dict:
+                recent_minutes: float = RECENT_MINUTES, waiting: bool = False) -> dict:
     """Проверка «тихо» с памятью между вызовами.
 
     `dbs` — все доски комнат (по умолчанию одна: `db` или доска из `/api/health`).
@@ -640,6 +640,7 @@ def check_quiet(port: int, db: str = "", state_path: Path | None = None,
                    "quiet_minutes": float(minutes), "recent_minutes": float(recent_minutes),
                    "counts": counts,
                    "boards": [{"db": item["db"], "counts": item["counts"]} for item in boards],
+                   "waiting": bool(waiting),
                    "state": result["state"]}
         try:
             write_json(state_path, payload)
@@ -1335,6 +1336,78 @@ def finish(args, live: Path, build: Path, version: str, report: Report,
     print("Журнал: %s" % (path or "не записан"))
 
 
+def _live_http(port: int, path: str, *, method: str = "GET", body: dict | None = None,
+               timeout: float = 5.0) -> dict:
+    """Локальный HTTP-вызов боевого сервера (только 127.0.0.1) для паузы/пуска корней."""
+    import urllib.request
+    url = "http://127.0.0.1:%d%s" % (int(port), path)
+    data = None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - localhost
+        raw = resp.read().decode("utf-8", "replace")
+    try:
+        return json.loads(raw or "{}")
+    except ValueError:
+        return {"raw": raw}
+
+
+def pause_live_roots(port: int, report: Report | None = None) -> list:
+    """1.18.0 (B): поставить все корни задач на паузу (по API приложения)."""
+    paused = []
+    try:
+        rooms = _live_http(port, "/api/rooms")
+        rows = rooms.get("rooms") if isinstance(rooms, dict) else rooms
+        rows = rows if isinstance(rows, list) else []
+    except Exception as exc:  # noqa: BLE001 - деплой не должен падать из-за паузы
+        if report is not None:
+            report.step("Пауза корней", False, str(exc)[:160])
+        return []
+    for room in rows:
+        if not isinstance(room, dict) or not room.get("id") or room.get("archived"):
+            continue
+        try:
+            res = _live_http(port, "/api/rooms/%s/requests?limit=100" % room["id"])
+            items = res.get("items") if isinstance(res, dict) else []
+            for item in items or []:
+                rid = str((item or {}).get("root_id") or (item or {}).get("id") or "")
+                if not rid:
+                    continue
+                out = _live_http(port, "/api/requests/%s/actions" % rid, method="POST",
+                                 body={"action": "pause_root", "by": "deploy",
+                                       "reason": "обновление сервера"})
+                if out.get("paused"):
+                    paused.append({"room": room["id"], "root_id": rid, "port": int(port)})
+        except Exception:  # noqa: BLE001 - один корень не валит паузу
+            continue
+    if report is not None:
+        report.step("Пауза корней", True, "корней на паузе: %d" % len(paused))
+    return paused
+
+
+def resume_live_roots(paused: list, report: Report | None = None) -> list:
+    """1.18.0 (B): «Пуск» корням после обновления (та же механика, что у кнопки)."""
+    resumed = []
+    for row in paused or []:
+        rid = str((row or {}).get("root_id") or "")
+        if not rid:
+            continue
+        try:
+            out = _live_http(int(row.get("port") or DEFAULT_PORT),
+                             "/api/requests/%s/actions" % rid, method="POST",
+                             body={"action": "start_root", "by": "deploy"})
+            if out.get("ok"):
+                resumed.append(rid)
+        except Exception:  # noqa: BLE001
+            continue
+    if report is not None:
+        report.step("Пуск корней", True, "возвращено в очередь: %d" % len(resumed))
+    return resumed
+
+
 def wait_quiet_deploy(args, live: Path, build: Path, version: str, report: Report) -> int:
     """Ждать «тихо» своим циклом и сразу перенести; не дождался — код 6 без действий."""
     port = int(args.port)
@@ -1343,31 +1416,44 @@ def wait_quiet_deploy(args, live: Path, build: Path, version: str, report: Repor
     limit_min = max(0.0, float(args.max_wait_min))
     deadline = time.time() + limit_min * 60.0
     poll = max(0.2, float(args.poll_seconds))
+    # 1.18.0 (B): --pause-roots — сначала пауза корней, окно «тихо» 2 мин, без воркеров.
+    paused = pause_live_roots(port, report) if getattr(args, "pause_roots", False) else None
+    if paused is not None:
+        args.quiet_minutes = 2.0
+        for row in paused:
+            row["port"] = port
     report.step("Ожидание тишины", None,
-                "до %g мин, проверка каждые %g с" % (limit_min, poll))
+                "до %g мин, проверка каждые %g с%s" % (
+                    limit_min, poll,
+                    ", окно 2 мин (корни на паузе)" if paused is not None else ""))
     last_reason = ""
-    while True:
-        quiet = check_quiet(port, minutes=args.quiet_minutes,
-                            stale_after_s=args.stale_run_hours * 3600.0,
-                            dbs=all_board_dbs(port, db_hint), data_dir=data_dir,
-                            recent_minutes=args.recent_minutes,
-                            state_path=Path(args.state_file) if args.state_file else None)
-        reason = str(quiet.get("reason") or "")
-        if reason != last_reason:
-            print("  %s: %s" % (quiet.get("state"), reason))
-            last_reason = reason
-        if quiet["state"] == QUIET_CONFIRMED:
-            report.step("Дождались тишины", True, reason)
-            return deploy(args, live, build, version, report)
-        remaining = deadline - time.time()
-        if remaining <= 0:
-            detail = ("не дождался за %g мин (%s); ничего не менял" % (limit_min, reason))
-            report.step("Ожидание тишины", False, detail)
-            report.payload.update({"result": "не дождался тишины: " + reason,
-                                   "compare": {}, "checks": {}})
-            print("ИТОГ: %s" % detail)
-            return RC_WAIT_TIMEOUT
-        time.sleep(min(poll, remaining))
+    try:
+        while True:
+            quiet = check_quiet(port, minutes=args.quiet_minutes,
+                                stale_after_s=args.stale_run_hours * 3600.0,
+                                dbs=all_board_dbs(port, db_hint), data_dir=data_dir,
+                                recent_minutes=args.recent_minutes,
+                                state_path=Path(args.state_file) if args.state_file else None,
+                                waiting=True)
+            reason = str(quiet.get("reason") or "")
+            if reason != last_reason:
+                print("  %s: %s" % (quiet["state"], reason))
+                last_reason = reason
+            if quiet["state"] == QUIET_CONFIRMED:
+                report.step("Дождались тишины", True, reason)
+                return deploy(args, live, build, version, report)
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                detail = ("не дождался за %g мин (%s); ничего не менял" % (limit_min, reason))
+                report.step("Ожидание тишины", False, detail)
+                report.payload.update({"result": "не дождался тишины: " + reason,
+                                       "compare": {}, "checks": {}})
+                print("ИТОГ: %s" % detail)
+                return RC_WAIT_TIMEOUT
+            time.sleep(min(poll, remaining))
+    finally:
+        if paused is not None:
+            resume_live_roots(paused, report)
 
 
 def dry_run(args, live: Path, build: Path, version: str, report: Report) -> int:
@@ -1428,6 +1514,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--wait", type=int, default=GUARD_WAIT_S, help="сколько ждать сервер, с")
     ap.add_argument("--dead-ends-json", default=None)
     ap.add_argument("--json", default=None, help="куда записать итог (JSON)")
+    ap.add_argument("--pause-roots", action="store_true",
+                    help="1.18.0: перед обновлением поставить паузу на корни задач, "
+                         "ждать без воркеров (окно «тихо» 2 мин), после — «Пуск»")
     return ap
 
 
@@ -1491,7 +1580,16 @@ def main(argv=None) -> int:
         print("Блокировка: %s" % taken.get("path"))
     try:
         if args.deploy:
-            code = deploy(args, live, build, version, report)
+            # 1.18.0 (B): прямая выкладка с --pause-roots — пауза до тишины, пуск после.
+            paused_roots = None
+            if getattr(args, "pause_roots", False):
+                paused_roots = pause_live_roots(int(args.port), report)
+                args.quiet_minutes = 2.0
+            try:
+                code = deploy(args, live, build, version, report)
+            finally:
+                if paused_roots is not None:
+                    resume_live_roots(paused_roots, report)
         elif args.wait_quiet:
             code = wait_quiet_deploy(args, live, build, version, report)
         else:

@@ -271,8 +271,16 @@ class ReadRoutes:
         if watcher_state.get("last_error"):
             warnings.append({"code": "watcher_error", "message": "Watcher сообщил об ошибке",
                              "detail": {"error": watcher_state["last_error"]}})
+        # 1.18.0: статус обновления сервера — «Обновление ждёт тишины: N мин».
+        deploy_quiet = {}
+        try:
+            deploy_quiet = self.mod("deploy_state").status(self.cfg)
+        except Exception as exc:  # noqa: BLE001 - статус вторичен для health
+            self.log.warning("deploy_state: %s" % exc)
+            deploy_quiet = {"present": False, "waiting": False, "minutes": 0, "text": ""}
         payload = {"ok": bool(engine.get("ok")) and bool(cli.get("ok")) and (vault_ok or not vault_enabled),
                    "app": self._app_info(), "engine": engine, "dispatcher": dispatcher,
+                   "deploy_quiet": deploy_quiet,
                    "data": data,
                    "vault": {"dir": str(self.cfg.vault_dir), "ok": vault_ok,
                              "enabled": vault_enabled,
@@ -816,6 +824,37 @@ class ReadRoutes:
                 if isinstance(extra, dict) and extra.get("id") and extra["id"] not in ids:
                     ids.append(str(extra["id"]))
             mod.attach(self.cfg, room, detail, ids=ids)
+            # 1.18.0 (F): разбивка работа/фон/потери и три уровня — в usage детали.
+            try:
+                try:
+                    from . import spend_full as spend_mod
+                except ImportError:  # pragma: no cover
+                    import spend_full as spend_mod  # type: ignore
+                usage_data = detail.get("usage") if isinstance(detail.get("usage"), dict) else {}
+                total = usage_data.get("total") if isinstance(usage_data.get("total"), dict) else {}
+                payload = {
+                    "tokens": {
+                        "input": int(total.get("input_tokens") or 0),
+                        "cache_read": int(total.get("cache_read_tokens") or 0),
+                        "cache_write": int(total.get("cache_write_tokens") or 0),
+                        "output": int(total.get("output_tokens") or 0),
+                    },
+                    "cost_usd": float(total.get("cost_usd") or 0),
+                    "calls": int(total.get("calls") or 0),
+                    "source": "state.db",
+                    "models": usage_data.get("by_model") or [],
+                }
+                spend_mod.enrich_usage(self.cfg, room, rid, payload, detail=detail, rec=rec,
+                                       card_ids=ids)
+                detail["usage"]["split3"] = payload.get("split3") or {}
+                detail["usage"]["split3_total"] = payload.get("split3_total") or {}
+                detail["usage"]["top_types"] = payload.get("top_types") or []
+                detail["usage"]["levels"] = payload.get("levels") or {}
+                detail["usage"]["mismatch"] = bool(payload.get("mismatch"))
+                detail["usage"]["mismatch_text"] = str(payload.get("mismatch_text") or "")
+                detail["usage"]["total_line"] = str(payload.get("total_line") or "")
+            except Exception as exc:  # noqa: BLE001 - разбивка вторична
+                self.log.warning("разбивка расхода детали %s: %s" % (detail.get("id"), exc))
         except Exception as exc:  # noqa: BLE001 - расход вторичен для страницы
             self.log.warning("расход %s: %s" % (detail.get("id"), exc))
 

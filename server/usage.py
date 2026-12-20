@@ -550,6 +550,12 @@ class UsageRoutes:
             self.log.error("usage %s: %s" % (rid, exc))
             raise ApiError(503, "Расход сейчас недоступен — попробуйте ещё раз",
                            code="usage_unavailable", detail={"reason": "usage_unavailable"}) from exc
+        # 1.18.0 (F): три уровня (задача/комната/доска), работа/фон/потери, топ типов.
+        try:
+            payload = self.mod("spend_full").enrich_usage(self.cfg, room, rid, payload,
+                                                        detail=detail, rec=rec)
+        except Exception as exc:        # noqa: BLE001 - разбивка вторична
+            self.log.warning("разбивка расхода %s: %s" % (rid, exc))
         payload.setdefault("generated_at", int(time.time()))
         payload.setdefault("warnings", [])
         return 200, payload, {"Cache-Control": "no-store"}

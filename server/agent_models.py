@@ -1072,6 +1072,50 @@ def routine_model(room) -> dict:
             "updated_at": _int(raw.get("updated_at"))}
 
 
+#: Префиксы ключей и заголовки служебных (рутинных) карточек (1.18.0, часть A1):
+#: свод, уточнение, итоговая сверка, сводный итог. Их модель сторож не снимает и
+#: не переписывает: она назначается моделью для рутинного сведения комнаты.
+ROUTINE_KEY_PREFIXES = ("svod-", "tr-note-", "final-check", "summary-")
+ROUTINE_TITLE_PREFIXES = ("обновление свода", "уточнение от ", "итоговая сверка",
+                          "сводный итог")
+
+
+def is_routine_card(card=None, *, card_id="", title="", idem_key="") -> bool:
+    """Служебная ли карточка (свод / уточнение / итоговая сверка / сводный итог)."""
+    card = card if isinstance(card, dict) else {}
+    key = str(idem_key or card.get("idempotency_key") or "").strip().lower()
+    name = str(title or card.get("title") or "").strip().lower()
+    ident = str(card_id or card.get("id") or "").strip()
+    if key and any(key.startswith(p) for p in ROUTINE_KEY_PREFIXES):
+        return True
+    if name and any(name.startswith(p) for p in ROUTINE_TITLE_PREFIXES):
+        return True
+    if ident and any(ident.startswith(p) for p in ROUTINE_KEY_PREFIXES):
+        return True
+    return False
+
+
+def routine_card_model(cfg, room, card=None, *, card_id="", title="",
+                        idem_key="") -> dict:
+    """Что должно стоять у рутинной карточки: модель комнаты, иначе — как была.
+
+    Если комната выбрала ``routine_model`` — она и есть желаемая модель рутинной
+    карточки (сторож её не снимает и не переписывает). Если не выбрала — карточку
+    не трогаем: её текущее переопределение сохраняется (``keep``).
+    """
+    if not is_routine_card(card, card_id=card_id, title=title, idem_key=idem_key):
+        return {}
+    chosen = routine_model(room)
+    if chosen:
+        return {"provider": chosen["provider"], "model": chosen["model"],
+                "reasoning": chosen.get("reasoning") or "", "source": "routine",
+                "routine": True, "keep": False}
+    card = card if isinstance(card, dict) else {}
+    return {"provider": str(card.get("provider") or ""), "model": str(card.get("model") or ""),
+            "reasoning": str(card.get("reasoning") or ""), "source": "routine_keep",
+            "routine": True, "keep": True}
+
+
 def routine_effective(cfg, room, data=None) -> dict:
     """Что применится к рутинной карточке: выбор комнаты либо модель руководителя.
 

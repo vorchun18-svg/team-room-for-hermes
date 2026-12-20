@@ -33,6 +33,9 @@ import {
   importanceOf, leaderDecidedOf, leaderQueueOf, cleanVisibleText,
 } from './w38-model.js';
 import { personName } from './request-util.js';
+import {
+  detailButton, buildOneItemPanel, noteExpand, noteConsent, isDetailMode,
+} from './w38-item-detail.js';
 
 const enc = (s) => encodeURIComponent(String(s == null ? '' : s));
 
@@ -1093,10 +1096,86 @@ export function buildQuestionsBlock(detail, deps = {}) {
   }
 
   const content = [];
+  let onePanel = null;
+  let oneOpenedAt = 0;
+  let listHost = null;
+  let flatItems = [];
+  const clickIn = (node, selector) => {
+    try {
+      const btn = node && typeof node.querySelector === 'function' ? node.querySelector(selector) : null;
+      if (btn && typeof btn.click === 'function' && !btn.disabled) { btn.click(); return true; }
+    } catch { /* мини-DOM */ }
+    return false;
+  };
+  const openOne = (idx) => {
+    if (!listHost || idx < 0 || idx >= flatItems.length) return;
+    if (onePanel && onePanel.parentNode) onePanel.parentNode.removeChild(onePanel);
+    onePanel = null;
+    flatItems.forEach((row) => { if (row.node) row.node.hidden = true; });
+    const entry = flatItems[idx];
+    const item = entry.item;
+    noteExpand(item);
+    oneOpenedAt = Date.now();
+    const cardNode = waitingItemNode(item);
+    onePanel = buildOneItemPanel(item, {
+      index: idx, total: flatItems.length,
+      cardNode,
+      onBack: () => {
+        if (onePanel && onePanel.parentNode) onePanel.parentNode.removeChild(onePanel);
+        onePanel = null;
+        flatItems.forEach((row) => { if (row.node) row.node.hidden = false; });
+      },
+      onPrev: () => openOne(idx - 1),
+      onNext: () => openOne(idx + 1),
+      onAgree: (option) => {
+        const elapsed = Date.now() - oneOpenedAt;
+        noteConsent(item, elapsed);
+        let clicked = false;
+        if (option && option.id) clicked = clickIn(cardNode, '[data-option-id="' + String(option.id) + '"], [data-proposed-id="' + String(option.id) + '"]');
+        if (!clicked) {
+          clicked = clickIn(cardNode, '[data-action="answer-proposed"][data-recommended="1"]')
+            || clickIn(cardNode, '[data-action="wait-step-agree"], [data-action="wait-decision-accept"], [data-action="wait-approval-once"]')
+            || clickIn(cardNode, '[data-action="answer-question"]');
+        }
+        if (!clicked) toast('У этого пункта нет действия «Согласен» — откройте его в списке', 'info');
+      },
+      onDisagree: () => {
+        const clicked = clickIn(cardNode, '[data-action="wait-decision-reject"], [data-action="wait-step-dismiss"], [data-action="wait-approval-deny"], [data-action="wait-approval-dismiss"], [data-action="question-stale"]');
+        if (!clicked) toast('У этого пункта нет действия «Не согласен» — можно написать комментарий', 'info');
+      },
+      onComment: () => {
+        try {
+          const ta = cardNode && typeof cardNode.querySelector === 'function' ? cardNode.querySelector('textarea') : null;
+          if (ta && typeof ta.focus === 'function') ta.focus();
+        } catch { /* ignore */ }
+      },
+      onDictate: () => {
+        try {
+          const ta = cardNode && typeof cardNode.querySelector === 'function' ? cardNode.querySelector('textarea') : null;
+          if (ta && typeof ta.focus === 'function') ta.focus();
+          toast('Надиктуйте ответ в поле комментария — текст можно поправить перед отправкой', 'info');
+        } catch { /* ignore */ }
+      },
+    });
+    if (listHost.appendChild) listHost.appendChild(onePanel);
+    try { if (onePanel.scrollIntoView) onePanel.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ }
+  };
+  const renderItem = (item, idx) => {
+    const node = waitingItemNode(item);
+    if (!node) return null;
+    flatItems.push({ item, node });
+    const btn = detailButton(item, () => openOne(idx));
+    if (btn) {
+      const more = h('div', { class: 'w38-item-more', 'data-item-more': '1' }, btn);
+      try { node.appendChild(more); } catch { /* мини-DOM */ }
+    }
+    return node;
+  };
   if (waitItems.length) {
     const list = h('div', { class: 'w38-wait-list', 'data-wait-list': String(waitItems.length) });
+    listHost = list;
     const section = (key, title, items) => {
-      const nodes = items.map(waitingItemNode).filter((n) => n && typeof n.nodeType === 'number');
+      const nodes = items.map((item, idx) => renderItem(item, flatItems.length)).filter((n) => n && typeof n.nodeType === 'number');
       return h('section', {
         class: 'w38-sub w38-sub--wait', 'data-wait-section': key,
         'data-wait-section-count': String(nodes.length),

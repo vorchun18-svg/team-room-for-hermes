@@ -1796,10 +1796,48 @@ def _seed_fn(cfg) -> dict:
         "max_rounds": 1,
         # У «Руководства_FN» своих этапов нет — и полосы этапов не будет.
         "phases": [],
+        # 1.18.0 (часть A1): рутинные карточки комнаты fn идут на лёгкую модель.
+        "routine_model": {"provider": "ollama-cloud",
+                          "model": "deepseek-v4.1-flash:1214",
+                          "reasoning": ""},
         "created_at": SEED_CREATED + 400,
         "archived": False,
         "seeded": True,
     }
+
+
+def ensure_routine_defaults(cfg) -> list:
+    """1.18.0: у комнаты fn выбрать routine-модель, если её нет (часть A1).
+
+    Пишет только реестр комнат (``data/rooms.json``), не доску и не профили Hermes.
+    Возвращает список комнат, которым модель проставлена.
+    """
+    changed = []
+    try:
+        data = _load(cfg)
+    except Exception:                       # noqa: BLE001 - реестр может быть занят
+        return changed
+    rooms = data.get("rooms") if isinstance(data, dict) else data
+    if not isinstance(rooms, list):
+        return changed
+    default = {"provider": "ollama-cloud", "model": "deepseek-v4.1-flash:1214",
+               "reasoning": "", "updated_at": int(time.time())}
+    touched = False
+    for room in rooms:
+        if not isinstance(room, dict) or str(room.get("id") or "") != "fn":
+            continue
+        raw = room.get("routine_model")
+        if not (isinstance(raw, dict) and str(raw.get("provider") or "").strip()
+                and str(raw.get("model") or "").strip()):
+            room["routine_model"] = dict(default)
+            changed.append("fn")
+            touched = True
+    if touched:
+        try:
+            _save(cfg, data if isinstance(data, dict) else {"version": 1, "rooms": rooms})
+        except Exception:                   # noqa: BLE001
+            return []
+    return changed
 
 
 def seed_enabled(cfg) -> bool:

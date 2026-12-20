@@ -795,6 +795,24 @@ export function createAnswer(R) {
       title: 'Вернуть руководителя в работу штатным механизмом',
       onclick: (e) => resumeLeader(e && e.currentTarget),
     }, icon('play', { size: 12 }), 'Продолжить') : null,
+    (d && d.paused) ? h('button', {
+      type: 'button',
+      class: 'btn btn--sm btn--secondary req-answer__live-btn',
+      'data-action': d.paused.paused ? 'root-start' : 'root-pause',
+      title: d.paused.paused ? 'Пуск: вернуть остановленное в очередь' : 'Пауза всей задачи',
+      onclick: async (e) => {
+        const btn = e && e.currentTarget;
+        if (btn) btn.disabled = true;
+        try {
+          const res = await api.post('/api/requests/' + encodeURIComponent(String(rid || '')) + '/actions',
+            { action: d.paused.paused ? 'start_root' : 'pause_root' });
+          if (typeof ctx.toast === 'function') ctx.toast((res && res.message) || (d.paused.paused ? 'Работа продолжена' : 'Задача на паузе'), 'ok');
+          if (typeof R.refresh === 'function') await R.refresh({ force: true });
+        } catch (err) {
+          if (typeof ctx.toast === 'function') ctx.toast((err && err.message) || 'Не удалось изменить паузу', 'danger');
+        } finally { if (btn) btn.disabled = false; }
+      },
+    }, icon(d.paused.paused ? 'play' : 'debug-pause', { size: 12 }), d.paused.paused ? 'Пуск' : 'Пауза') : null,
     canRefresh ? h('button', {
       type: 'button',
       class: 'btn btn--sm req-answer__live-btn ' + (leading ? 'btn--primary' : 'btn--ghost'),

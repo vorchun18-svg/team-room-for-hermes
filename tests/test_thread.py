@@ -169,7 +169,8 @@ class _Base(unittest.TestCase):
             return exc.status, exc.payload(), {}
 
     def room(self) -> dict:
-        return self.app._room(ROOM)
+        # 1.18.0: старые проверки ждут карточку сразу; окно накопления выключено явно.
+        return dict(self.app._room(ROOM), clarify_window_s=0)
 
 
 class ThreadReadTests(_Base):

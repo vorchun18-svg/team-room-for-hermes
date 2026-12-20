@@ -152,6 +152,14 @@ class ApprovalRoutes:
                             ((self.cfg, _room, _room.get("board") or self.board, _rid,
                               _room.get("orchestrator"), title, body, "leader_decision"),
                              {"idem_key": idem})) or ""
+            try:
+                try:
+                    from . import hard_checks as _checks
+                except ImportError:             # pragma: no cover
+                    import hard_checks as _checks  # type: ignore
+                detail["hard_checks"] = _checks.collect(detail, room, rec)
+            except Exception:                   # noqa: BLE001 - факты вторичны
+                pass
             imp_mod.apply_policy(self.cfg, room, rid, detail, rec, card_creator=creator)
         except Exception as exc:            # noqa: BLE001 - важность вторична для страницы
             self.log.warning("важность решений %s: %s" % (detail.get("id"), exc))
@@ -159,6 +167,26 @@ class ApprovalRoutes:
             stale_mod.decorate(detail)
         except Exception as exc:            # noqa: BLE001 - страница важнее разметки
             self.log.warning("состояния пунктов %s: %s" % (detail.get("id"), exc))
+        # 1.18.0 (E): описания пунктов по важности (routine/medium/important/critical)
+        # и блок опасного действия для critical — детерминированно, без LLM.
+        try:
+            try:
+                from . import plain_language as plain_mod
+            except ImportError:             # pragma: no cover
+                import plain_language as plain_mod  # type: ignore
+            plain_mod.describe_detail(detail, self.cfg, room)
+        except Exception as exc:            # noqa: BLE001 - описания вторичны
+            self.log.warning("описания пунктов %s: %s" % (detail.get("id"), exc))
+        # 1.18.0 (B): видимый статус паузы и кнопка «Пауза/Пуск» в шапке задачи.
+        try:
+            try:
+                from . import root_control as rc_mod
+            except ImportError:             # pragma: no cover
+                import root_control as rc_mod  # type: ignore
+            rc_mod.decorate(self.cfg, room, str((rec or {}).get("root_id") or detail.get("id") or ""),
+                            detail)
+        except Exception as exc:            # noqa: BLE001 - пауза вторична для страницы
+            self.log.warning("пауза задачи %s: %s" % (detail.get("id"), exc))
         try:
             try:
                 from . import importance as imp_mod

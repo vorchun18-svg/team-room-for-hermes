@@ -379,6 +379,84 @@ function totalRow(total) {
       cell(COLUMNS[6], shareCell(1))));
 }
 
+/** 1.18.0 (F): разбивка «Работа / Фон / Потери» из `usage.split3` (если сервер прислал). */
+export function spend3Model(usage) {
+  const u = usage && typeof usage === 'object' ? usage : {};
+  const split = u.split3 && typeof u.split3 === 'object' ? u.split3 : null;
+  if (!split) return null;
+  const order = [['work', 'Работа'], ['background', 'Фон'], ['losses', 'Потери']];
+  const rows = order.map(([key, label]) => {
+    const row = split[key] && typeof split[key] === 'object' ? split[key] : {};
+    return {
+      key, label,
+      tokens: Math.max(0, num(row.tokens)),
+      cost_usd: num(row.cost_usd),
+      share: Math.max(0, Math.min(1, num(row.share))),
+      calls: num(row.calls),
+    };
+  });
+  const total = u.split3_total && typeof u.split3_total === 'object' ? u.split3_total : {};
+  const top = (Array.isArray(u.top_types) ? u.top_types : [])
+    .filter((row) => row && typeof row === 'object').slice(0, 5)
+    .map((row) => ({
+      type: String(row.type || ''), label: String(row.label || row.type || 'Прочее'),
+      cards: num(row.cards), runs: num(row.runs), tokens: num(row.tokens),
+      cost_usd: num(row.cost_usd), share: num(row.share),
+      loss_tokens: num(row.loss_tokens),
+    }));
+  return {
+    rows,
+    total: { tokens: num(total.tokens), cost_usd: num(total.cost_usd) },
+    top,
+    mismatch: Boolean(u.mismatch),
+    mismatchText: String(u.mismatch_text || ''),
+    levels: u.levels && typeof u.levels === 'object' ? u.levels : {},
+  };
+}
+
+function spendBlock(spend) {
+  if (!spend) return null;
+  const box = h('div', { class: 'usage-tbl__spend', 'data-spend3': '1' });
+  box.appendChild(h('div', { class: 'usage-tbl__spend-total', 'data-spend-total': '1' },
+    'Всего: ' + formatInt(spend.total.tokens) + ' ' + noun(spend.total.tokens, ['токен', 'токена', 'токенов'])
+    + ' · ' + formatCost(spend.total.cost_usd)));
+  for (const row of spend.rows) {
+    box.appendChild(h('div', { class: 'usage-tbl__spend-row usage-tbl__spend-row--' + row.key,
+      'data-spend-row': row.key, 'data-tokens': String(row.tokens), 'data-cost': String(row.cost_usd) },
+    h('span', { class: 'usage-tbl__spend-label' }, row.label),
+    h('span', { class: 'usage-tbl__spend-nums tnum' },
+      formatShort(row.tokens) + ' ток. · ' + formatCost(row.cost_usd) + ' · '
+      + Math.round(row.share * 100) + ' %')));
+  }
+  const levels = spend.levels || {};
+  const roomTotal = levels.room && levels.room.total ? levels.room.total : null;
+  const boardTotal = levels.board && levels.board.total ? levels.board.total : null;
+  if (roomTotal || boardTotal) {
+    const parts = [];
+    if (roomTotal) parts.push('комната: ' + formatShort(num(roomTotal.tokens)) + ' ток. · ' + formatCost(num(roomTotal.cost_usd)));
+    if (boardTotal) parts.push('вся доска: ' + formatShort(num(boardTotal.tokens)) + ' ток. · ' + formatCost(num(boardTotal.cost_usd)));
+    box.appendChild(h('div', { class: 'usage-tbl__spend-levels small muted', 'data-spend-levels': '1' }, parts.join(' · ')));
+  }
+  if (spend.mismatch) {
+    box.appendChild(h('div', { class: 'usage-tbl__mismatch small muted' },
+      spend.mismatchText || 'Работа + фон + потери не сходятся с итогом — показаны оба числа.'));
+  }
+  if (spend.top.length) {
+    const details = h('details', { class: 'usage-tbl__top', 'data-top-types': String(spend.top.length) },
+      h('summary', { class: 'usage-tbl__top-sum' }, 'Что тратит больше всего'));
+    const body = h('div', { class: 'usage-tbl__top-body' });
+    for (const row of spend.top) {
+      body.appendChild(h('div', { class: 'usage-tbl__top-row', 'data-type': row.type },
+        h('span', { class: 'usage-tbl__top-label' }, row.label),
+        h('span', { class: 'usage-tbl__top-nums tnum' },
+          formatInt(Math.round(row.cards)) + ' карт. · ' + formatShort(row.tokens) + ' ток. · ' + formatCost(row.cost_usd))));
+    }
+    details.appendChild(body);
+    box.appendChild(details);
+  }
+  return box;
+}
+
 /** Три крупных числа над таблицей: вызовы, токены, стоимость. */
 function statsLine(data) {
   const tokens = data.total.input_tokens + data.total.output_tokens + data.total.cache_tokens;
@@ -507,6 +585,9 @@ export function buildUsageTable(opts = {}) {
     return section;
   }
   section.appendChild(statsLine(data));
+  // 1.18.0 (F): сверху — общая цифра «Всего» и разбивка работа / фон / потери.
+  const spend = spend3Model(opts.usage);
+  if (spend) section.appendChild(spendBlock(spend));
   if (data.mismatch) {
     section.appendChild(h('div', { class: 'usage-tbl__mismatch small muted' },
       'Сумма строк расходится с итогом сервера — показаны оба числа, ничего не скрыто.'));
@@ -559,5 +640,5 @@ export function mountUsageTable(parent, opts = {}) {
 
 export default {
   VERDICT_RU, COLUMNS, formatInt, formatShort, formatCost, formatShare,
-  usageModel, cardGroups, wrongModelModel, buildUsageTable, mountUsageTable,
+  usageModel, cardGroups, wrongModelModel, spend3Model, buildUsageTable, mountUsageTable,
 };

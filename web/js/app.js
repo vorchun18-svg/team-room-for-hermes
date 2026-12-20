@@ -564,6 +564,7 @@ function renderTopbar(route) {
     room && Array.isArray(room.members) ? room.members.length : 0,
     health.get('ok'), health.get('error'), dispatcherRunning(health.get('data')),
     pick(health.get('data'), 'engine.schema_ok'), navIsOpen(), chipSignature(),
+    pick(health.get('data'), 'deploy_quiet.text'),
   ].join('|');
   if (key === topbarKey) return;
   topbarKey = key;
@@ -752,13 +753,32 @@ function renderTopbar(route) {
 
 /* ─────────────────────────────────────────────────────────────── данные */
 
+let lastHealthSig = '';
+
 async function loadHealth() {
   try {
     const data = await api.get('/api/health');
     const ok = data && data.ok !== false;
+    // 1.18.0 (C): опрос без изменений не должен пересоздавать DOM (мерцание).
+    // Сравниваем только то, что реально влияет на экран; иначе — тихий выход.
+    const sig = JSON.stringify([
+      ok, data && data.ok,
+      pick(data, 'engine.ok'), pick(data, 'engine.schema_ok'), pick(data, 'engine.warning'),
+      pick(data, 'dispatcher.state'), pick(data, 'deploy_quiet.waiting'),
+      pick(data, 'deploy_quiet.minutes'), pick(data, 'deploy_quiet.text'),
+      pick(data, 'guard.incidents_7d'), pick(data, 'guard.stop_failed.count'),
+      pick(data, 'spend.text'), pick(data, 'supervision.badge'),
+      data && data.watcher && data.watcher.last_error,
+      Array.isArray(data && data.warnings) ? data.warnings.map((w) => w && w.code) : [],
+    ]);
+    if (sig === lastHealthSig && health.get('data')) return;
+    lastHealthSig = sig;
     health.set({ loading: false, ok, error: null, data: data || null });
   } catch (err) {
-    health.set({ loading: false, ok: false, error: err && err.message ? err.message : 'Нет связи', data: null });
+    const message = err && err.message ? err.message : 'Нет связи';
+    if (lastHealthSig === 'err:' + message) return;
+    lastHealthSig = 'err:' + message;
+    health.set({ loading: false, ok: false, error: message, data: null });
   }
   renderEngineStatus();
   renderBanners();

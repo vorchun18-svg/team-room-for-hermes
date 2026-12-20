@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 
 try:  # пакетный и «плоский» импорт
@@ -33,6 +34,19 @@ CARD_KIND = "final_check"
 GAP_S = 1800
 #: Пауза после сбоя движка, чтобы опрос страницы не долбил CLI.
 ERROR_GAP_S = 600
+
+
+def items_hash(spec) -> str:
+    """Отпечаток пунктов ТЗ (id + текст), детерминированно."""
+    items = (spec or {}).get("items") if isinstance(spec, dict) else []
+    rows = []
+    for item in items or []:
+        if isinstance(item, dict):
+            rows.append([str(item.get("id") or ""), str(item.get("text") or "")])
+        else:
+            rows.append(["", str(item or "")])
+    raw = hashlib.sha1(json.dumps(rows, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    return raw.hexdigest()[:12]
 
 
 def _now() -> int:
@@ -127,20 +141,23 @@ def _default_engine(cfg, room, rid: str, body: str, key: str) -> str:
     except ImportError:                      # pragma: no cover
         import engine_write as engine        # type: ignore
     return engine.create_child_card(cfg, room, _board(room), rid, critic, TITLE, body,
-                                    CARD_KIND, idem_key=key)
+                                    CARD_KIND, idem_key=key, routine=True)
 
 
 def tick(cfg, room, rid: str, detail=None, thread=None, engine=None,
-         now: int | None = None) -> dict:
-    """Один шаг автоматики. Возвращает {scheduled, reason, key?, card_id?}."""
+         now: int | None = None, force: bool = False) -> dict:
+    """Один шаг автоматики. Возвращает {scheduled, reason, key?, card_id?}.
+
+    1.18.0 (часть A3): ключ ``(rid, spec_version, hash(items))``; запуск только
+    по смене ТЗ или кнопке (``force=True``), не по комментарию и не из GET.
+    """
     now = int(now or _now())
     rid = str(rid or "")
     if not rid:
         return {"scheduled": False, "reason": "no_task"}
-    if isinstance(room, dict) and room.get("final_check_auto") is False:
+    if isinstance(room, dict) and room.get("final_check_auto") is False and not force:
         return {"scheduled": False, "reason": "disabled"}
-    # W38 K6: политика «замри» — не в «На проверке»/«Готово»/«Архиве», не чаще
-    # лимита и только после изменения ТЗ/свода.
+    # W38 K6: политика «замри» — не в «На проверке»/«Готово»/«Архиве».
     policy_mod = None
     try:
         from . import autorun_policy as _policy
@@ -159,30 +176,51 @@ def tick(cfg, room, rid: str, detail=None, thread=None, engine=None,
     auto = store.get("final_check_auto")
     if not isinstance(auto, dict):
         auto = {}
-    enabled_at = int(auto.get("enabled_at") or 0)
-    if not enabled_at:
-        auto["enabled_at"] = now
-        store["final_check_auto"] = auto
-        spec_mod.save(cfg, store)
-        return {"scheduled": False, "reason": "grace"}      # включились только что
-    event_at = _last_event_at(cfg, room, rid, thread)
-    if event_at <= enabled_at:
-        return {"scheduled": False, "reason": "no_new_events"}
     try:
         spec_version = int(store.get("version") or 1)
     except (TypeError, ValueError):
         spec_version = 1
-    key = "%s|%d|%d" % (rid, _svod_version(detail), spec_version)
-    if str(auto.get("last_key") or "") == key:
+    key = "%s|%d|%s" % (rid, spec_version, items_hash(store))
+    enabled_at = int(auto.get("enabled_at") or 0)
+    if not enabled_at and not force:
+        # Льготный старт: запоминаем момент включения и текущий ключ, чтобы старые
+        # замечания/комментарии не поднимали сверку. Дальше — только смена ТЗ.
+        auto["enabled_at"] = now
+        auto["last_key"] = key
+        store["final_check_auto"] = auto
+        spec_mod.save(cfg, store)
+        return {"scheduled": False, "reason": "grace"}      # включились только что
+    last_key = str(auto.get("last_key") or "")
+    if last_key == key and not force:
         return {"scheduled": False, "reason": "duplicate", "key": key}
+    # Миграция старого ключа `rid|svod_ver|spec_ver`: не запускаем сверку заново
+    # на всех старых задачах, а один раз записываем новый ключ.
+    old_format = last_key and len(last_key.split("|")) == 3 and last_key.split("|")[1].isdigit() \
+        and last_key.split("|")[2].isdigit() and last_key.split("|")[0] == rid
+    if old_format and not force and not auto.get("last_at"):
+        auto["last_key"] = key
+        store["final_check_auto"] = auto
+        spec_mod.save(cfg, store)
+        return {"scheduled": False, "reason": "duplicate", "key": key, "migrated": True}
     last_at = int(auto.get("last_at") or 0)
-    if last_at and now - last_at < GAP_S:
+    if last_at and now - last_at < GAP_S and not force:
         return {"scheduled": False, "reason": "rate_limited", "key": key}
     failed_at = int(auto.get("last_error_at") or 0)
-    if failed_at and now - failed_at < ERROR_GAP_S:
+    if failed_at and now - failed_at < ERROR_GAP_S and not force:
         return {"scheduled": False, "reason": "engine_failed_recently", "key": key}
     full = spec_mod.view(cfg, room, rid, thread)
     body = build_body(full)
+    # 1.18.0 (A5): тандем — жёсткие проверки (файлы/тесты/ТЗ) до нейронки, в теле.
+    try:
+        try:
+            from . import hard_checks as _checks
+        except ImportError:  # pragma: no cover
+            import hard_checks as _checks  # type: ignore
+        checks_text = _checks.format_block(_checks.collect(detail if isinstance(detail, dict) else {}, room))
+        if checks_text:
+            body += "\n\n" + checks_text
+    except Exception:  # noqa: BLE001 - блок фактов вторичен
+        pass
     creator = engine or _default_engine
     try:
         card_id = str(creator(cfg, room, rid, body, key) or "")
@@ -193,7 +231,8 @@ def tick(cfg, room, rid: str, detail=None, thread=None, engine=None,
         spec_mod.save(cfg, store)
         return {"scheduled": False, "reason": "engine_error", "key": key,
                 "error": str(exc)[:300]}
-    auto.update({"last_key": key, "last_at": now})
+    auto.update({"last_key": key, "last_at": now, "spec_version": spec_version,
+                 "items_hash": items_hash(store)})
     auto.pop("last_error", None)
     auto.pop("last_error_at", None)
     store["final_check_auto"] = auto

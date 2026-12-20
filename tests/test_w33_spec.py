@@ -310,8 +310,19 @@ class TaskSpecTest(unittest.TestCase):
         self.assertEqual(first["reason"], "grace")
         self.assertEqual(calls, [], "на старых событиях сверка не стартует")
 
+        # 1.18.0: комментарий без смены ТЗ сверку не запускает.
         self._comment_at(root_id, "team-ops", "Меню готово, смета в работе", base + 1)
-        second = auto_mod.tick(self.cfg, ROOM, root_id, engine=fake_engine, now=base + 10)
+        skipped = auto_mod.tick(self.cfg, ROOM, root_id, engine=fake_engine, now=base + 10)
+        self.assertFalse(skipped["scheduled"])
+        self.assertEqual(skipped["reason"], "duplicate")
+        self.assertEqual(calls, [], "то же ТЗ — сверку не ставим")
+
+        # новая версия ТЗ — новый ключ (rid, версия ТЗ, hash(пунктов))
+        self.sim.comment(root_id, "team-director", tz_comment(
+            dict(TZ, reason="Добавили сроки", items=TZ["items"] +
+                 [{"id": "i4", "text": "План поставки"}])))
+        spec_mod.view(self.cfg, ROOM, root_id)
+        second = auto_mod.tick(self.cfg, ROOM, root_id, engine=fake_engine, now=base + 20)
         self.assertTrue(second["scheduled"], second)
         self.assertEqual(len(calls), 1)
         self.assertIn("i1", calls[0][2])
@@ -319,15 +330,15 @@ class TaskSpecTest(unittest.TestCase):
         self.assertEqual(spec_mod.view(self.cfg, ROOM, root_id)["final_check"]["state"],
                          "queued")
 
-        third = auto_mod.tick(self.cfg, ROOM, root_id, engine=fake_engine, now=base + 20)
+        third = auto_mod.tick(self.cfg, ROOM, root_id, engine=fake_engine, now=base + 30)
         self.assertFalse(third["scheduled"])
         self.assertEqual(third["reason"], "duplicate")
-        self.assertEqual(len(calls), 1, "та же версия свода и ТЗ второй карточки не делает")
+        self.assertEqual(len(calls), 1, "та же версия ТЗ второй карточки не делает")
 
-        # новая версия ТЗ — новый ключ, но частота держит 30 минут
+        # ещё одна версия ТЗ — новый ключ, но частота держит 30 минут
         self.sim.comment(root_id, "team-director", tz_comment(
-            dict(TZ, reason="Добавили сроки", items=TZ["items"] +
-                 [{"id": "i4", "text": "План поставки"}])))
+            dict(TZ, reason="Ещё сроки", items=TZ["items"] +
+                 [{"id": "i4", "text": "План поставки"}, {"id": "i5", "text": "Упаковка"}])))
         spec_mod.view(self.cfg, ROOM, root_id)
         limited = auto_mod.tick(self.cfg, ROOM, root_id, engine=fake_engine, now=base + 40)
         self.assertEqual(limited["reason"], "rate_limited", limited)
@@ -356,7 +367,7 @@ class TaskSpecTest(unittest.TestCase):
         self._comment_at(root_id, "team-ops", "Готово", base + 1)
         no_critic = dict(ROOM, critic=None)
         result = auto_mod.tick(self.cfg, no_critic, root_id,
-                               engine=auto_mod._default_engine, now=base + 10)
+                               engine=auto_mod._default_engine, now=base + 10, force=True)
         self.assertEqual(result["reason"], "engine_error", result)
         self.assertIn("критик", result["error"])
 

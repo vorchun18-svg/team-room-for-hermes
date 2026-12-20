@@ -788,6 +788,14 @@ class Watcher:
                         except Exception:  # noqa: BLE001 - ingest вторичен
                             pass
                         continue
+                    # 1.18.0 (B): корень на паузе — новых карточек и работы нет.
+                    try:
+                        from . import root_control as _rc
+                    except ImportError:  # pragma: no cover
+                        import root_control as _rc  # type: ignore
+                    if _rc.is_paused(self.cfg, room, root_id):
+                        stats["paused"] = int(stats.get("paused") or 0) + 1
+                        continue
                     if needs_you:
                         need_roots.append(str(root_id))
                     # 1) цикл критика — ДЛЯ ВСЕХ запросов (иначе пост-синтезный критик
@@ -843,6 +851,30 @@ class Watcher:
                         if not _module_missing(exc):
                             stats["errors"] += 1
                             self._fail("живой свод %s (%s)" % (root_id, room_id), exc)
+                    # 7.5) 1.18.0 (A3): итоговая сверка — только по смене ТЗ (ключ
+                    #      rid|версия_ТЗ|hash(пунктов)) или кнопке, не из GET.
+                    try:
+                        fc = self.app.fn("final_check", "tick")(self.cfg, room, root_id,
+                                                                detail=detail)
+                        if isinstance(fc, dict) and fc.get("scheduled"):
+                            stats["final_check_cards"] = int(stats.get("final_check_cards") or 0) + 1
+                            stats["active"] = True
+                    except Exception as exc:  # noqa: BLE001 - сверка не роняет тик
+                        if not _module_missing(exc):
+                            stats["errors"] += 1
+                            self._fail("итоговая сверка %s (%s)" % (root_id, room_id), exc)
+                    # 7.6) 1.18.0 (A5): накопленные уточнения, у которых вышло окно 60–120 с.
+                    try:
+                        flushed = self.app.fn("thread", "flush_pending")(self.cfg, room,
+                                                                          detail=detail)
+                        if isinstance(flushed, dict) and int(flushed.get("created") or 0):
+                            stats["clarify_cards"] = int(stats.get("clarify_cards") or 0) + int(
+                                flushed.get("created") or 0)
+                            stats["active"] = True
+                    except Exception as exc:  # noqa: BLE001 - уточнения не роняют тик
+                        if not _module_missing(exc):
+                            stats["errors"] += 1
+                            self._fail("уточнения %s (%s)" % (root_id, room_id), exc)
                     # 8) W20 §1.6: промежуточный итог «Хода работы» — сторож без модели
                     #    (0 токенов), раз в digest_every_min минут, и пометки «возможно завис».
                     self._worklog_digest(room, rec, detail, stats)

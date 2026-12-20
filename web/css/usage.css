@@ -327,3 +327,20 @@
   .usage-tbl__stats { gap: var(--space-2); }
   .usage-tbl__stat-value { font-size: var(--text-sm); }
 }
+
+/* 1.18.0 (F): «Всего», работа/фон/потери, топ типов. */
+.usage-tbl__spend { display: flex; flex-direction: column; gap: 2px; margin: var(--space-2) 0;
+  padding: var(--space-2); border: 1px solid var(--border-soft, var(--border));
+  border-radius: var(--radius-sm, 6px); background: var(--ui-bg-secondary); }
+.usage-tbl__spend-total { font-size: var(--text-sm); font-weight: 600; overflow-wrap: anywhere; }
+.usage-tbl__spend-row { display: flex; justify-content: space-between; gap: var(--space-2);
+  flex-wrap: wrap; font-size: var(--text-xs); }
+.usage-tbl__spend-label { color: var(--ui-text-secondary); }
+.usage-tbl__spend-nums { text-align: right; }
+.usage-tbl__spend-row--losses .usage-tbl__spend-label { color: var(--danger, #c0392b); }
+.usage-tbl__spend-levels { overflow-wrap: anywhere; }
+.usage-tbl__top-sum { cursor: pointer; font-size: var(--text-xs); }
+.usage-tbl__top-body { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; }
+.usage-tbl__top-row { display: flex; justify-content: space-between; gap: var(--space-2);
+  flex-wrap: wrap; font-size: var(--text-2xs, 0.75rem); }
+.usage-tbl__top-nums { text-align: right; }

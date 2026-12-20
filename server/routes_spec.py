@@ -71,7 +71,9 @@ class TaskSpecRoutes:
             {"Cache-Control": "no-store"}
 
     def _spec_view(self, room: dict, rid: str, rec: dict, detail: dict) -> None:
-        """Поле ``spec`` в деталях задачи + хук автоматики итоговой сверки."""
+        """Поле ``spec`` в деталях задачи. GET — чистое чтение: итоговая сверка
+        здесь НЕ запускается (1.18.0, часть A3): только смена ТЗ (сторож) или кнопка.
+        """
         if not isinstance(detail, dict):
             return
         try:
@@ -80,11 +82,6 @@ class TaskSpecRoutes:
             self.log.warning("ТЗ задачи %s: %s" % (rid, exc))
             detail.setdefault("spec", {"state": "none", "version": 0,
                                        "passed": 0, "total": 0})
-        try:
-            auto_mod.tick(self.cfg, room, rid, detail=detail,
-                          thread=detail.get("thread") if isinstance(detail, dict) else None)
-        except Exception as exc:             # noqa: BLE001 - автоматика не роняет страницу
-            self.log.warning("итоговая сверка %s: %s" % (rid, exc))
 
     # --- действия ---------------------------------------------------------
     def _spec_action(self, room: dict, rec: dict, rid: str, body: dict, action: str):
@@ -118,6 +115,38 @@ class TaskSpecRoutes:
             raise _fail(exc) from exc
         payload = {"root_id": rid}
         payload.update(result)
+        return 200, payload, {"Cache-Control": "no-store"}
+
+    def _final_check_action(self, room: dict, rec: dict, rid: str, body: dict):
+        """1.18.0 (A3): кнопка «Итоговая сверка сейчас» — единственный ручной запуск.
+
+        GET страницы карточки НЕ создаёт. Ключ (rid, версия ТЗ, hash(пунктов))
+        не даёт плодить сверки на каждый свод; force=True обходит дубль и частоту.
+        """
+        detail = {}
+        try:
+            detail = self._detail(room, rid, rec.get("extra_cards") or [])
+        except Exception:  # noqa: BLE001 - сверка возьмёт ТЗ сама
+            detail = {}
+        try:
+            result = auto_mod.tick(self.cfg, room, rid, detail=detail,
+                                   thread=detail.get("thread") if isinstance(detail, dict) else None,
+                                   force=True)
+        except Exception as exc:  # noqa: BLE001 - понятная ошибка вместо 500
+            return 200, {"ok": False, "action": "final_check_run", "root_id": rid,
+                         "scheduled": False, "reason": "error", "error": str(exc)[:200]}, \
+                {"Cache-Control": "no-store"}
+        ok = bool(result.get("scheduled"))
+        payload = {"ok": ok, "action": "final_check_run", "root_id": rid}
+        payload.update(result)
+        if ok:
+            payload["message"] = "Итоговая сверка поставлена в работу."
+        else:
+            payload["message"] = {
+                "no_items": "В ТЗ нет пунктов-критериев — сверять нечего.",
+                "engine_error": "Не удалось создать карточку сверки: " + str(result.get("error") or ""),
+            }.get(str(result.get("reason") or ""),
+                  "Сверка не запущена: " + str(result.get("reason") or "причина неизвестна"))
         return 200, payload, {"Cache-Control": "no-store"}
 
 

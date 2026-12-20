@@ -152,6 +152,27 @@ def _text(value, limit: int = 200) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
+#: Служебные метки ленты (1.18.0, A4): собственные карточки/комментарии автоматики —
+#: НЕ событие для свода, сверки и отпечатка материала.
+SERVICE_MARKS = ("[критик", "[надзор", "[итоговая сверка", "[обновление свода",
+                 "[контроль моделей", "[лимит стоимости", "[михаил · учтено",
+                 "[руководитель ·", "[автосвод", "final_check", "автосвод")
+
+
+def _is_service_thread_item(item) -> bool:
+    """Служебный комментарий/карточка автоматики — не реальное событие."""
+    if not isinstance(item, dict):
+        return False
+    text = str(item.get("text") or "").lower()
+    if any(mark in text for mark in SERVICE_MARKS):
+        return True
+    # системные события timeline (не сообщения человека/результаты работы)
+    if str(item.get("kind") or "") in ("supervision", "leader_auto", "model_guard",
+                                       "final_check", "svod"):
+        return True
+    return False
+
+
 def _detail_hash(detail) -> str:
     """Отпечаток «материала» задачи: свод, ТЗ, лента, открытые пункты.
 
@@ -166,6 +187,8 @@ def _detail_hash(detail) -> str:
     for item in thread[-12:]:
         if not isinstance(item, dict):
             continue
+        if _is_service_thread_item(item):
+            continue                      # 1.18.0 (A4): служебная лента — не материал
         last_msgs.append([str(item.get("kind") or ""), str(item.get("id") or ""),
                           int(item.get("at") or 0), _text(item.get("text"), 120)])
     payload = {
@@ -285,6 +308,16 @@ def may_autorun(cfg, room, rid, kind: str, *, detail=None, now=None, status: str
     rid = str(rid or "")
     if not rid:
         return False, "no_task"
+    # 1.18.0 (B): корень на паузе — ни одной автокарточки и никаких автозапусков.
+    try:
+        try:
+            from . import root_control as _root_ctl
+        except ImportError:  # pragma: no cover
+            import root_control as _root_ctl  # type: ignore
+        if _root_ctl.is_paused(cfg, room, rid):
+            return False, "paused"
+    except Exception:  # noqa: BLE001 - проверка паузы вторична
+        pass
     detail = detail if isinstance(detail, dict) else {}
     now = int(time.time() if now is None else now)
     column = _column_of(cfg, room, rid, detail, status=status)

@@ -861,8 +861,10 @@ install_approvals_routes(App, ROUTES)
 # --- расход токенов запроса (W28-E): «Расход: N вызовов, M тыс. токенов» ------------
 # ``GET /api/requests/{id}/usage`` — server/usage.py (state.db только на чтение).
 from server.usage import install_usage_routes                                 # noqa: E402
-
 install_usage_routes(App, ROUTES)
+# 1.18.0 (F): расход комнаты/доски — отдельные маршруты, контракт usage не ломаем.
+from server.spend_full import install_spend_routes                             # noqa: E402
+install_spend_routes(App, ROUTES)
 
 # --- расход и лимиты по провайдерам (W29-P9) ---------------------------------
 # ``GET /api/limits`` — расход за 5 ч / сутки / неделю, прогноз, топ запросов;
@@ -1310,6 +1312,11 @@ def create_app(cfg=None, start_watcher: bool = True, port: int | None = None) ->
         app.call("rooms", "seed_defaults", ((cfg,), {}))
     except Exception as exc:  # noqa: BLE001 - старт не должен падать из-за модуля
         app.log.warning("rooms.seed_defaults недоступен: %s" % exc)
+    # 1.18.0 (A1): у комнаты fn выбрать routine-модель, если её нет (только реестр комнат).
+    try:
+        app.call("rooms", "ensure_routine_defaults", ((cfg,), {}))
+    except Exception as exc:  # noqa: BLE001 - старт важнее миграции
+        app.log.warning("rooms.ensure_routine_defaults недоступен: %s" % exc)
     server = TeamRoomServer((cfg.host or "127.0.0.1", port if port is not None else cfg.port), app)
     app.port = server.server_address[1]
     # W38 K4: при старте сервера — уведомление «Работа прервалась: N» (без запуска работы).

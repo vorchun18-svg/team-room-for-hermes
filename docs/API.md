@@ -9437,3 +9437,40 @@ routine`; если правила не уверены — уровень `medium
   время, кнопка «Изменить» (`data-action="leader-undo"`).
 
 Тесты: `tests/test_w39_autonomy.py`, `tests/w39-autonomy.test.mjs`.
+
+---
+
+## Версия 1.18.0 — автоматика вместо нейронки, пауза/пуск, описания, полный расход (волна 40)
+
+### Автоматика (часть A)
+
+* Служебные (рутинные) карточки — `svod-…` («Обновление свода…»), `tr-note-…` («Уточнение от …»), «Итоговая сверка с ТЗ», «Сводный итог» — идут на `routine_model` комнаты; сторож моделей их не снимает и не переписывает. Без выбранной routine-модели модель карточки сохраняется как есть. В комнате `fn` routine-модель проставляется при старте (`rooms.ensure_routine_defaults`).
+* Стоп-кран петель (`server/loop_guard.py`): ≥3 возврата/перезапуска карточки за сутки (`task_runs`: `reclaimed`, `rate_limited`, `crashed`, `timed_out`, `failed`, `gave_up`, повторные запуски) → карточка ставится на паузу (`block`, `kind=needs_input`), а не возвращается в очередь. `rate_limited` — пауза с таймером, а не новый запуск.
+* Итоговая сверка: идемпотентный ключ `rid|версия ТЗ|hash(items)` (md5-подобный sha1[:12] от `[id, text]` пунктов). Запускается только по смене ТЗ (сторож) или кнопкой `POST /api/requests/{rid}/actions {action:"final_check_run"}`; `GET /api/requests/{rid}` — чистое чтение и карточек не создаёт. Старые ключи `rid|версия свода|версия ТЗ` при первом тике мигрируются без запуска.
+* Свод: отпечаток материала и `event_key` считаются только по реальным событиям — служебные комментарии (`[Критик…]`, `[Надзор…]`, `[Итоговая сверка…]`, `[Михаил · учтено]` и т. п.) и собственные карточки автоматики исключены; при 0 событиях карточка не ставится.
+* Уточнения: окно накопления 60–120 с (по умолчанию 90, настройка комнаты `clarify_window_s`, `0` — выключено), `urgent: true` — без задержки. Простое подтверждение («спасибо», «понял») → запись «Учёл» без карточки. Если ответ на вопрос уже записан в реестре и сообщение уверенно отвечает на него — руководитель не будится. Накопленное выпускает сторож (`thread.flush_pending`) — одна карточка на задачу.
+* Тандем: `server/hard_checks.py` до нейронки собирает факты (наличие файлов, были ли тесты, дубли id в ТЗ) и добавляет блок «Проверено автоматом до тебя» в тело итоговой сверки; в детали — `hard_checks {files, tests, spec, blocking, summary}`.
+
+### Пауза / Пуск (часть B)
+
+* `POST /api/requests/{rid}/actions {action:"pause_root"}` — пауза всей работы корня: карточки в работе останавливаются штатным `engine_write.card_stop` (прогресс/папка сохраняются), автозапуски (свод, уточнения, сверки, надзор, лидер-решения) блокируются (`autorun_policy.may_autorun` → `(False, "paused")`), ответы владельца сохраняются без создания карточек.
+* `POST /api/requests/{rid}/actions {action:"start_root"}` — «Пуск»: снимает паузу и возвращает остановленные карточки в очередь штатным `engine_write.card_resume` (как «Продолжить работу» после обрыва). Состояние — `<данные>/state/<комната>/root_control.json`, переживает перезапуск сервера.
+* В детали задачи: `paused {paused, at, by, reason, stopped, action, label, text, actions}` и `root_paused`.
+* `tools/deploy_live.py --pause-roots`: перед обновлением ставит паузу на корни (через API), критерий «тихо» — без воркеров, окно 2 мин, после обновления ставит «Пуск»; шаги «Пауза корней»/«Пуск корней» — в журнале.
+* `GET /api/health` → `deploy_quiet {present, waiting, state, minutes, text, ...}` — читает `<данные>/state/deploy-quiet.json` (только чтение); при ожидании `text` = «Обновление ждёт тишины: N мин», шапка показывает эту строку.
+
+### Расход: три уровня и работа/фон/потери (часть F)
+
+* `GET /api/requests/{rid}/usage` дополнительно отдаёт: `split3 {work, background, losses}` (у каждого `tokens`, `cost_usd`, `calls`, `share`), `split3_total {tokens, cost_usd}`, `total_line` («Всего: N токенов, $X»), `top_types` (топ типов карточек: `type`, `label`, `cards`, `runs`, `tokens`, `cost_usd`, `share`, `loss_tokens`, `loss_cost_usd`), `levels {task, room, board}` (у каждого `total`, `split`, `by_model`, `by_type`), `mismatch`/`mismatch_text`.
+* Правила отнесения: «Работа» — исполнение карточек плана; «Фон» — свод, уточнения, итоговая сверка, критика, доработка, разбор остановки/надзор, второе мнение, рецепты/названия и всё вне дерева задачи; «Потери» — пустые запуски (`reclaimed`/`rate_limited`/`blocked`/`crashed`/`timed_out`/`failed`/`gave_up`, нулевые токены) и повторные запуски карточки (второй и далее). Работа + фон + потери = всего = сумма по моделям; расхождение показывается явно.
+* Новые маршруты: `GET /api/rooms/{room}/usage` → `{room, board, room_view, board_view, report, board_report}`; `GET /api/spend` (и `/api/board/usage`) → полный расход доски `{board, view, report}` (для «Дежурств/Журнала»).
+* Надзор: если доля потерь в комнате за сутки > 20 % (`supervision.loss_limit_pct`), `supervision.tick` сам поднимает флаг (`state.loss_check {flagged, percent, tokens, loss_tokens, cost_usd, loss_cost_usd, top, text, analysis}`), пишет разбор причины в журнал и отдаёт `loss_check` в детали задачи (`supervision.loss_check`).
+
+### Описания пунктов и режим «один пункт» (части D/E)
+
+* В детали у каждого открытого пункта: `description_plain {level, title, lines[], text, detail_mode, details, options, readable_issues, limits, critical?}`, `lines[]`, `detail_mode` (true только для `important`/`critical`), `readable_issues[]`. Лимиты: `routine` — заголовок + одна строка «зачем» (≤ 140 знаков); `medium` — три строки ≤ 110 знаков; `important`/`critical` — три строки + детали.
+* Для `critical`: `critical_plain {what, why, saved{ok, checked, found, text}, if_not, reversible, reversible_text, label, tone, blocked, consent_disabled, offer, offer_action}` и `consent_disabled`. Автопроверка `saved`: git (`git ls-files`/`git log -1` — «сохранено в коммите …») и копии рядом (`.bak`, `.orig`, `.copy`, `.bundle`, `.zip`, `*.old`); если копия не найдена — `saved.ok=false`, `label="копии не нашёл"`, согласие отключено, предложено «сначала сохранить».
+* Словарь жаргона и читаемость — `server/plain_language.py`: предложения ≤ 20 слов, замена терминов (рекурсивное → «вместе со всем содержимым», merge/PR → «слить ветку», worktree → «рабочая копия кода», CI → «автопроверка» и др.), сырые id заменяются словом «пункт».
+* UI: у `important`/`critical` — кнопка «Подробно» (`data-action="item-detail"`), открывает полноширинную панель «один пункт» (`w38-one`, не модальное окно): большой заголовок, три строки, блок опасного действия, детали, варианты с рекомендацией, кнопки «Согласен / Не согласен / Комментарий / Надиктовать», «Предыдущий пункт / Следующий пункт», «Назад к списку». Локальные счётчики использования — `localStorage` (`teamroom.usage.w40`): раскрытия, нажатия «Подробно», согласия быстрее 2 с.
+
+Тесты: `tests/test_w40_wave.py`, `tests/w40-wave.test.mjs`.

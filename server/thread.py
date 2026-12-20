@@ -42,6 +42,9 @@ except ImportError:  # pragma: no cover
 
 DEFAULT_BOARD = "team"
 TENANT_PREFIX = "room:"
+#: 1.18.0 (A5): окно накопления уточнений, сек (60…120; urgent — без задержки).
+CLARIFY_WINDOW_S = 90
+PENDING_FILE = "clarify_pending.json"
 
 #: метка сообщения Михаила (по ней исполнители обязаны перечитать комментарии)
 NOTE_MARK = "[Михаил · уточнение]"
@@ -776,6 +779,176 @@ def _comment(cfg, board: str, task_id: str, text: str, author: str = "mikhail") 
     return int(ms or 0)
 
 
+def _paused_now(cfg, room, root: str) -> bool:
+    """1.18.0 (B): корень на паузе — новые карточки-уведомления не создаются.
+
+    Ответы и сообщения владельца при этом уже сохранены (комментарий/реестр),
+    работа не будится до «Пуск».
+    """
+    try:
+        try:
+            from . import root_control as _rc
+        except ImportError:  # pragma: no cover
+            import root_control as _rc  # type: ignore
+        return _rc.is_paused(cfg, room, root)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def clarify_window_s(room) -> int:
+    """Окно накопления уточнений: 60…120 с (по умолчанию 90), 0 — выключено явно."""
+    raw = (room or {}).get("clarify_window_s") if isinstance(room, dict) else None
+    if raw is None:
+        return CLARIFY_WINDOW_S
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return CLARIFY_WINDOW_S
+    if value <= 0:
+        return 0
+    return max(60, min(120, value))
+
+
+def _pending_path(cfg, room_id: str) -> Path:
+    base = getattr(cfg, "state_dir", None)
+    if base is None:
+        data_dir = getattr(cfg, "data_dir", None)
+        base = (Path(data_dir) / "state") if data_dir is not None else Path("data/state")
+    return Path(base) / str(room_id or "") / PENDING_FILE
+
+
+def load_pending(cfg, room_id: str) -> dict:
+    try:
+        try:
+            from . import statefiles as _sf
+        except ImportError:  # pragma: no cover
+            import statefiles as _sf  # type: ignore
+        data = _sf.read_json(_pending_path(cfg, room_id), {}) or {}
+    except Exception:  # noqa: BLE001
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_pending(cfg, room_id: str, data: dict) -> None:
+    try:
+        try:
+            from . import statefiles as _sf
+        except ImportError:  # pragma: no cover
+            import statefiles as _sf  # type: ignore
+        path = _pending_path(cfg, room_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _sf.write_json_atomic(path, data)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _already_answered(cfg, room, root: str, text: str) -> bool:
+    """Не будить руководителя, если ответ на вопрос уже дан (A5).
+
+    Смотрим реестр ответов комнаты: если сообщение уверенно отвечает на вопрос,
+    по которому ответ уже записан (``answered``), новая карточка не нужна.
+    """
+    try:
+        import registry as _reg
+        rec = _reg.get(cfg, str((room or {}).get("id") or ""), root) or {}
+    except Exception:  # noqa: BLE001
+        return False
+    answers = rec.get("answers") if isinstance(rec.get("answers"), dict) else {}
+    if not answers:
+        return False
+    try:
+        from . import question_gate as gate_mod
+    except ImportError:  # pragma: no cover
+        import question_gate as gate_mod  # type: ignore
+    for _qid, record in answers.items():
+        if not isinstance(record, dict) or not record.get("answered"):
+            continue
+        qtext = str(record.get("question_text") or "").strip()
+        if not qtext:
+            continue
+        try:
+            found = gate_mod.match_answer({"text": qtext}, text)
+        except Exception:  # noqa: BLE001
+            found = None
+        if found and found.get("level") == "confident":
+            return True
+    return False
+
+
+def flush_pending(cfg, room, now=None, detail=None, log=None) -> dict:
+    """Волна 40 (A5): выпустить накопленные уточнения, у которых вышло окно.
+
+    Вызывается из сторожа. Одно уточнение на задачу — из всех накопленных
+    сообщений; открытая карточка «Уточнение» по-прежнему пакетирует.
+    """
+    now = int(time.time() if now is None else now)
+    room = _room(cfg, room)
+    if not room:
+        return {"created": 0, "items": []}
+    room_id = str(room.get("id") or "")
+    board = _board_of(room)
+    data = load_pending(cfg, room_id)
+    roots = data.get("roots") if isinstance(data.get("roots"), dict) else {}
+    created = []
+    changed = False
+    for root, node in list(roots.items()):
+        if not isinstance(node, dict):
+            continue
+        items = [x for x in (node.get("items") or []) if isinstance(x, dict)]
+        if not items:
+            roots.pop(root, None)
+            changed = True
+            continue
+        due_at = min(int(x.get("due_at") or 0) for x in items)
+        if now < due_at:
+            continue
+        row = card_row(cfg, board, root)
+        if not row:
+            roots.pop(root, None)
+            changed = True
+            continue
+        try:
+            from . import autorun_policy as _policy
+            ok, why = _policy.may_autorun(cfg, room, root, "clarification",
+                                          detail=detail if isinstance(detail, dict)
+                                          and str((detail or {}).get("id") or root) == root
+                                          else {"id": root, "status": str(row.get("status") or "")},
+                                          now=now)
+        except Exception:  # noqa: BLE001
+            ok, why = True, "ok"
+        if not ok:
+            if str(why).startswith("frozen_"):
+                roots.pop(root, None)       # замерла — накопленное не будим
+                changed = True
+            continue
+        note = _open_note(cfg, board, root, _tenant(room))
+        value = "\n\n".join(str(x.get("text") or "") for x in items if str(x.get("text") or "").strip())
+        attach = []
+        for x in items:
+            attach.extend(x.get("attach") or [])
+        if not value:
+            roots.pop(root, None)
+            changed = True
+            continue
+        if note:
+            card_id = str(note["id"])
+            _comment(cfg, board, card_id, NOTE_MARK + " " + value)
+            _comment(cfg, board, root, NOTE_MARK + " " + value)
+            merged = True
+        else:
+            card_id = _create_note(cfg, room, board, root, row, value, attach or None,
+                                   _lead(room, row), bool(node.get("urgent")))
+            merged = False
+        created.append({"root_id": root, "card_id": card_id, "merged": merged,
+                        "count": len(items), "at": now})
+        roots.pop(root, None)
+        changed = True
+    if changed:
+        data["roots"] = roots
+        save_pending(cfg, room_id, data)
+    return {"created": len(created), "items": created}
+
+
 def _create_note(cfg, room: dict, board: str, root: str, row: dict, text: str, attach,
                   lead: str, urgent: bool, body: str | None = None,
                   key_seed: str = "") -> str:
@@ -898,6 +1071,34 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False, anchor
         comment += "\n\nПриложенные файлы:\n" + "\n".join("- " + path for path in attach)
     if anchor:
         comment = anchor_comment(anchor) + "\n" + comment   # «[к пункту: …]» — первой строкой
+    # 1.18.0 (A5): короткое подтверждение — «Учёл» без карточки и без сессии.
+    if not attach and answers.is_simple_ack(value) and not urgent:
+        ack = post_ack(cfg, room, rid, {}, value)
+        thread = get_thread(cfg, root, room=room, board=board)
+        now_at = int(time.time())
+        return {
+            "routed_to": lead, "merged": False, "task_id": None,
+            "status": str(row.get("status") or ""), "anchor": anchor,
+            "ack": True, "created": False,
+            "message": {"id": "c0", "at": now_at, "author_kind": "mikhail",
+                        "author": "mikhail", "author_label": _owner_name(cfg),
+                        "text": str(ack.get("text") or comment), "task_id": root,
+                        "kind": "message"},
+            "thread": thread,
+        }
+    # 1.18.0 (A5): если ответ на вопрос уже записан — не будим руководителя.
+    if _already_answered(cfg, room, root, value):
+        thread = get_thread(cfg, root, room=room, board=board)
+        now_at = int(time.time())
+        return {
+            "routed_to": lead, "merged": False, "task_id": None,
+            "status": str(row.get("status") or ""), "anchor": anchor,
+            "answered_already": True, "created": False,
+            "message": {"id": "c0", "at": now_at, "author_kind": "mikhail",
+                        "author": "mikhail", "author_label": _owner_name(cfg),
+                        "text": value, "task_id": root, "kind": "message"},
+            "thread": thread,
+        }
     comment_id = _comment(cfg, board, root, comment)   # 1) сразу видно в диалоге
     # W38 K6: «замри» — в «На проверке»/«Готово»/«Архиве» автокарточка не создаётся
     # (комментарий в корне остаётся, работу никто не будит).
@@ -912,6 +1113,8 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False, anchor
     except Exception:  # noqa: BLE001 - политика не должна ронять сообщение
         policy_ok, policy_why = True, "ok"
     blocked_reason = ""
+    pending = False
+    pending_due = 0
     if not policy_ok:
         card_id, merged, blocked_reason = "", False, policy_why
     else:
@@ -921,9 +1124,25 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False, anchor
             _comment(cfg, board, card_id, comment)
             merged = True
         else:                                                    #    иначе — новая карточка
-            card_id = _create_note(cfg, room, board, root, row, value, attach, lead, urgent)
-            merged = False
-            if policy_mod is not None:
+            window = clarify_window_s(room)
+            if not urgent and window > 0:
+                # 1.18.0 (A5): окно накопления 60–120 с — не будим на каждое сообщение.
+                room_id = str(room.get("id") or "")
+                data = load_pending(cfg, room_id)
+                roots = data.get("roots") if isinstance(data.get("roots"), dict) else {}
+                node = roots.get(root) if isinstance(roots.get(root), dict) else {}
+                items = [x for x in (node.get("items") or []) if isinstance(x, dict)]
+                now_ts = int(time.time())
+                items.append({"text": value, "attach": list(attach or []), "at": now_ts,
+                              "due_at": now_ts + window})
+                roots[root] = {"items": items, "due_at": items[0]["due_at"]}
+                save_pending(cfg, room_id, {"roots": roots, "updated_at": now_ts})
+                card_id, merged, pending = "", bool(items[1:]), True
+                pending_due = items[0]["due_at"]
+            else:
+                card_id = _create_note(cfg, room, board, root, row, value, attach, lead, urgent)
+                merged = False
+            if policy_mod is not None and not pending:
                 try:
                     policy_mod.record(cfg, room, root, "clarification",
                                       detail={"id": root, "status": str(row.get("status") or ""),
@@ -934,6 +1153,34 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False, anchor
                     pass
     result = {"routed_to": lead, "merged": merged, "task_id": card_id or None,
               "status": str(row.get("status") or ""), "anchor": anchor}
+    def _reassess(msg):
+        """Переоценка открытых вопросов после сообщения владельца (без моделей)."""
+        try:
+            try:
+                from . import question_gate as gate_mod
+            except ImportError:                     # pragma: no cover - плоский импорт
+                import question_gate as gate_mod    # type: ignore
+            re = gate_mod.reassess(cfg, room, rid,
+                                   {"kind": "message",
+                                    "message_id": str((msg or {}).get("id") or ""),
+                                    "text": value, "at": int((msg or {}).get("at") or time.time()),
+                                    "author": "mikhail"})
+            for entry in (re or {}).get("closed") or []:
+                gate_mod.deliver_answer(cfg, room, rid, str(entry.get("id") or ""), value,
+                                        at=(msg or {}).get("at"))
+        except Exception:                           # noqa: BLE001 - переоценка вторична
+            pass
+
+    if pending:
+        result["pending"] = True
+        result["due_at"] = pending_due
+        message = _last_comment_text(cfg, board, root) or {
+            "id": "c0", "at": int(time.time()), "author_kind": "mikhail", "author": "mikhail",
+            "author_label": _owner_name(cfg), "text": comment, "task_id": root, "kind": "message"}
+        result["message"] = message
+        result["thread"] = get_thread(cfg, root, room=room, board=board)
+        _reassess(message)
+        return result
     if blocked_reason:
         result["policy_blocked"] = blocked_reason
         result["warning"] = ("Карточка руководителю не создана: задача замерла "
@@ -967,20 +1214,7 @@ def post_message(cfg, room, rid, text, attach=None, urgent: bool = False, anchor
     result["message"], result["thread"] = message, thread
     # W38-P2 (K3, Д119): сообщение владельца — событие для переоценки открытых
     # вопросов (авто-закрытие/подсказка «похоже, ответ уже дан»). Без моделей.
-    try:
-        try:
-            from . import question_gate as gate_mod
-        except ImportError:                     # pragma: no cover - плоский импорт
-            import question_gate as gate_mod    # type: ignore
-        re = gate_mod.reassess(cfg, room, rid,
-                               {"kind": "message", "message_id": str((message or {}).get("id") or ""),
-                                "text": value, "at": int((message or {}).get("at") or time.time()),
-                                "author": "mikhail"})
-        for entry in (re or {}).get("closed") or []:
-            gate_mod.deliver_answer(cfg, room, rid, str(entry.get("id") or ""), value,
-                                    at=(message or {}).get("at"))
-    except Exception:                           # noqa: BLE001 - переоценка вторична
-        pass
+    _reassess(message)
     _sync_vault(cfg, room, root)
     return result
 
@@ -1119,6 +1353,9 @@ def post_answer_note(cfg, room, rid, question: dict, text: str,
     qid = str((question or {}).get("id") or "").strip() or "q_0"
     mark = (answers.explanation_comment(qid, (question or {}).get("text") or "", value)
             if need_explanation else answers.answer_comment(qid, (question or {}).get("text") or "", value))
+    if _paused_now(cfg, room, root):
+        return {"routed_to": lead, "merged": False, "task_id": None, "paused": True,
+                "message": "Задача на паузе — ответ сохранён, карточка руководителю не создана."}
     note = _open_note(cfg, board, root, _tenant(room))
     if note:
         card_id = assert_task_id(str(note["id"]), "task_id")
@@ -1220,6 +1457,9 @@ def post_decision_note(cfg, room, rid, decision: dict, outcome: str, text: str =
     lead = _lead(room, row)
     did = str((decision or {}).get("id") or "").strip() or "d_0"
     mark = answers.decision_comment(outcome, did, (decision or {}).get("text") or "", text)
+    if _paused_now(cfg, room, root):
+        return {"task_id": None, "merged": False, "routed_to": lead, "decision_id": did,
+                "paused": True, "message": "Задача на паузе — решение сохранено, карточка не создана."}
     note = _open_note(cfg, board, root, _tenant(room))
     if note:
         card_id = assert_task_id(str(note["id"]), "task_id")
@@ -1307,6 +1547,10 @@ def post_answers_digest(cfg, room, rid, items) -> dict:
     lead = _lead(room, row)
     text = answers.digest_comment(rows)
     _comment(cfg, board, root, text)
+    if _paused_now(cfg, room, root):
+        return {"task_id": None, "merged": False, "routed_to": lead, "text": text,
+                "count": len(rows), "paused": True, "at": int(time.time()),
+                "message": "Задача на паузе — ответы сохранены, карточка не создана."}
     note = _open_note(cfg, board, root, _tenant(room))
     if note:
         card_id = assert_task_id(str(note["id"]), "task_id")
@@ -1473,6 +1717,10 @@ def post_svod_feedback(cfg, room, rid, items, version: int = 0,
                             truncated=False, kind="svod_feedback", version=int(version or 0))
     except Exception:                            # noqa: BLE001 - журнал вторичен
         pass
+    if _paused_now(cfg, room, root):
+        return {"task_id": None, "merged": False, "routed_to": lead, "text": text,
+                "paused": True, "at": int(time.time()),
+                "message": "Задача на паузе — замечание сохранено, карточка не создана."}
     note = _open_note(cfg, board, root, _tenant(room))
     if note:
         card_id = assert_task_id(str(note["id"]), "task_id")
@@ -1511,4 +1759,5 @@ __all__ = ["NOTE_MARK", "ACK_MARK", "LEAD_MARK", "NOTE_TITLE", "NOTE_TITLE_PREFI
            # W33-S3 (K3): обсуждение внутри свода — одно сообщение с якорями
            "build_answer_body", "post_answer_note", "remind_lead",
            "build_answers_digest_body", "post_answers_digest",
-           "build_svod_feedback_body", "post_svod_feedback"]
+           "build_svod_feedback_body", "post_svod_feedback",
+           "clarify_window_s", "flush_pending", "load_pending", "save_pending"]

@@ -84,6 +84,8 @@ DEFAULTS = {
     "pause_max_s": 3600,
     "card_gap_s": 2 * 3600,     # не чаще 1 карточки на причину/корень в 2 часа
     "max_attempts": 3,          # не больше 3 попыток самолечения
+    "loss_limit_pct": 20,       # 1.18.0: доля потерь за сутки → надзор поднимает флаг
+    "loop_limit": 3,            # 1.18.0: ≥3 возвратов/перезапусков → стоп-кран (block)
 }
 
 #: Служебные формулировки, которые владельцу не показываются (решение человека не нужно).
@@ -117,6 +119,13 @@ def _int(value, default=0):
         if isinstance(value, bool):
             return default
         return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _num(value, default: float = 0.0) -> float:
+    try:
+        return float(value or 0.0)
     except (TypeError, ValueError):
         return default
 
@@ -190,6 +199,7 @@ def load_state(cfg, room) -> dict:
     events = data.get("events") if isinstance(data.get("events"), dict) else {}
     heals = data.get("heals") if isinstance(data.get("heals"), list) else []
     out = {"room": room_id, "roots": {}, "events": {}, "heals": list(heals),
+           "loss_check": dict(data.get("loss_check") or {}) if isinstance(data.get("loss_check"), dict) else {},
            "updated_at": _int(data.get("updated_at"), 0)}
     for rid, value in roots.items():
         if isinstance(value, dict):
@@ -700,6 +710,11 @@ def _engine_call(engine, action: str, cfg, board, root_id, **kw) -> tuple:
             engine.act(cfg, board, root_id, "comment", task_id=kw.get("task_id") or root_id,
                        author=kw.get("author") or "", text=kw.get("text") or "Надзор руководителя")
             return True, "комментарий отправлен"
+        if action in ("stop", "card_stop"):
+            res = engine.card_stop(cfg, board, kw.get("task_id"), reason=kw.get("reason") or "надзор: стоп-кран петли",
+                                   kind=kw.get("kind") or "needs_input") or {}
+            ok = bool(res.get("ok", True)) if isinstance(res, dict) else bool(res)
+            return ok, str((res or {}).get("status") or ("остановлено" if ok else "не удалось"))[:160]
     except Exception as exc:                    # noqa: BLE001 - отказ движка не валит тик
         return False, _short(exc, 180)
     return False, "неизвестное действие"
@@ -994,6 +1009,36 @@ def _process_observation(cfg, room, board, rid, detail, node_state, state, item,
         return
 
     # 10) остальные безопасные причины — штатный перезапуск, не больше 3 попыток.
+    # 1.18.0 (A2): петля reclaimed ≥3 за сутки → стоп-кран: карточка ставится на
+    # паузу (block), а не возвращается в очередь.
+    if cause == health.CAUSE_RECLAIMED_LOOP:
+        try:
+            from . import loop_guard as _loops
+        except ImportError:                     # pragma: no cover
+            import loop_guard as _loops         # type: ignore
+        limit = int(conf.get("loop_limit") or 3)
+        info = _loops.should_block(getattr(cfg, "kanban_db", lambda b: None)(board)
+                                   if callable(getattr(cfg, "kanban_db", None)) else None,
+                                   card_id, now=now, limit=limit)
+        if info.get("block") or attempts >= max_attempts:
+            ok, res = _engine_call(engine, "card_stop", cfg, board, root_id,
+                                   task_id=card_id or root_id,
+                                   reason=info.get("reason") or "надзор: петля перезапусков",
+                                   kind="needs_input")
+            action_record("block", "стоп-кран: %s (%s)" % (info.get("reason") or "петля", res))
+            item.update(action="block", action_label="стоп-кран петли",
+                        result=item["result"], waiting="карточка остановлена, нужен разбор")
+            try:
+                _loops.record_block(cfg, _room_id(room), card_id, info, now=now)
+            except Exception:                   # noqa: BLE001
+                pass
+            stats["paused"] = int(stats.get("paused") or 0) + 1
+            _journal(cfg, _room_id(room),
+                     "Стоп-кран: карточка %s остановлена (%d возвратов/перезапусков за сутки)."
+                     % (card_id or root_id, _int(info.get("count"))), root_id=rid)
+            _event(state, rid, now, card_id or rid,
+                   "Надзор: стоп-кран петли — карточка остановлена")
+            return
     if cause in (health.CAUSE_WORKER_DIED, health.CAUSE_NOT_TAKEN, health.CAUSE_RECLAIMED_LOOP):
         if attempts < max_attempts:
             ok, res = _engine_call(engine, "retry", cfg, board, root_id,
@@ -1065,6 +1110,50 @@ def tick(cfg, room, now=None, engine=None) -> dict:
         stats["errors"] += 1
         return stats
     engine = engine or _engine_write()
+    # 1.18.0 (F): доля потерь за сутки > порога → надзор сам поднимает флаг и разбирает
+    # причину (детерминированно, без модели).
+    try:
+        from . import spend_full as _spend
+    except ImportError:                         # pragma: no cover
+        import spend_full as _spend             # type: ignore
+    try:
+        tenant = str(room.get("tenant") or ("room:%s" % room_id))
+        loss = _spend.loss_share(cfg, board, tenant=tenant, since=now - 24 * 3600)
+        limit_pct = int(conf.get("loss_limit_pct") or 20)
+        flagged = bool(loss.get("available") and int(loss.get("percent") or 0) > limit_pct)
+        top = [t for t in (loss.get("top") or []) if isinstance(t, dict)]
+        analysis = ""
+        if flagged:
+            parts = ["%s — %d ток. ($%.2f)" % (t.get("label") or t.get("type"),
+                                               _int(t.get("loss_tokens")),
+                                               _num(t.get("loss_cost_usd")))
+                     for t in top[:3]]
+            analysis = ("Доля потерь %d %% за сутки (порог %d %%): %d из %d токенов, $%.2f. "
+                        "Больше всего теряют: %s. Причины: повторные и пустые запуски "
+                        "карточек (reclaimed / rate_limited / crashed / запуски без "
+                        "новых входов)." % (
+                            int(loss.get("percent") or 0), limit_pct,
+                            _int(loss.get("loss_tokens")), _int(loss.get("tokens")),
+                            _num(loss.get("loss_cost_usd")),
+                            "; ".join(parts) if parts else "исполнение карточек"))
+        prev = state.get("loss_check") if isinstance(state.get("loss_check"), dict) else {}
+        state["loss_check"] = {
+            "at": now, "available": bool(loss.get("available")),
+            "percent": int(loss.get("percent") or 0), "limit_pct": limit_pct,
+            "flagged": flagged, "tokens": _int(loss.get("tokens")),
+            "loss_tokens": _int(loss.get("loss_tokens")),
+            "cost_usd": _num(loss.get("cost_usd")),
+            "loss_cost_usd": _num(loss.get("loss_cost_usd")),
+            "share": _num(loss.get("share")), "top": top[:5],
+            "text": analysis or ("Доля потерь %d %% за сутки — в пределах порога %d %%."
+                                  % (int(loss.get("percent") or 0), limit_pct)),
+            "analysis": analysis,
+        }
+        if flagged and not prev.get("flagged"):
+            _journal(cfg, room_id, "Флаг потерь: " + analysis, root_id="", kind="supervision")
+            stats["loss_flagged"] = int(stats.get("loss_flagged") or 0) + 1
+    except Exception:                           # noqa: BLE001 - разбор потерь вторичен
+        pass
     for rec in records:
         if not isinstance(rec, dict):
             continue
@@ -1072,6 +1161,15 @@ def tick(cfg, room, now=None, engine=None) -> dict:
         if not rid:
             continue
         stats["roots"] += 1
+        # 1.18.0 (B): корень на паузе — надзор молчит (новые карточки не создаются).
+        try:
+            from . import root_control as _root_ctl
+        except ImportError:                     # pragma: no cover
+            import root_control as _root_ctl    # type: ignore
+        if _root_ctl.is_paused(cfg, room, rid):
+            stats["paused"] = int(stats.get("paused") or 0) + 1
+            stats["skipped"] += 1
+            continue
         try:
             res = _tick_root(cfg, room, board, rec, state, conf, now, engine)
         except Exception as exc:                # noqa: BLE001 - один корень не валит проход
@@ -1200,6 +1298,12 @@ def _tick_root(cfg, room, board, rec, state, conf, now, engine) -> dict:
             is_critic = role == "critic" or title.startswith("Критика ответа")
             is_final = title.startswith("Итоговая сверка")
             cause = diag.get("cause")
+            # 1.18.0 (A2): rate_limited — пауза с таймером, не новый запуск.
+            if st == "rate_limited" and cause != health.CAUSE_PROVIDER_LIMIT:
+                diag = dict(diag, cause=health.CAUSE_PROVIDER_LIMIT,
+                            label=health.cause_label(health.CAUSE_PROVIDER_LIMIT),
+                            reason="лимит провайдера: карточка остановлена — пауза с таймером")
+                cause = diag.get("cause")
             has_evidence = bool(diag.get("line") or diag.get("reason") not in
                                 ("", health.UNKNOWN_REASON, "воркер умер без причины"))
             if cause == health.CAUSE_WORKER_DIED and has_evidence:
@@ -1219,7 +1323,7 @@ def _tick_root(cfg, room, board, rec, state, conf, now, engine) -> dict:
                 has_evidence=has_evidence, failures=failures, **base_extra)
             add(item)
             continue
-        if reclaimed >= 2:
+        if reclaimed >= 3:
             diag = {"cause": health.CAUSE_RECLAIMED_LOOP,
                     "reason": "карточка перезапускалась по кругу (%d раз за сутки)" % reclaimed,
                     "source": "task_runs", "line": "", "port": "", "safe": True}
@@ -1565,6 +1669,7 @@ def attach(cfg, room, rid, detail, now=None) -> dict:
                     "result": str(summary.get("result") or ""),
                     "waiting": str(summary.get("waiting") or "")},
         "column": column,
+        "loss_check": dict(state.get("loss_check") or {}),
         "stale_after_s": int(conf.get("stale_s") or 900),
         "take_timeout_s": int(conf.get("take_timeout_s") or 600),
         "empty_wait_s": int(conf.get("empty_wait_s") or 900),
@@ -1621,6 +1726,7 @@ def state_view(cfg, room, rid=None) -> dict:
         roots = {str(rid): roots.get(str(rid)) or {}}
     return {"room": _room_id(room), "settings": conf,
             "roots": roots, "heals": list(state.get("heals") or [])[-30:],
+            "loss_check": dict(state.get("loss_check") or {}),
             "updated_at": int(state.get("updated_at") or 0),
             "rules": {"self_heal_default": True, "card_gap_s": conf["card_gap_s"],
                       "max_attempts": conf["max_attempts"],

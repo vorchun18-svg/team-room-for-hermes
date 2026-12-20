@@ -616,6 +616,37 @@ class WriteRoutes:
             # одобрение ТЗ и плана), замечание уходит руководителю одним сообщением —
             # server/task_spec.py, server/routes_spec.py::_spec_action.
             return self._spec_action(room, rec, rid, dict(body), action)
+        if action == "final_check_run":
+            # 1.18.0 (A3): итоговая сверка только по кнопке (GET — чистое чтение).
+            return self._final_check_action(room, rec, rid, dict(body))
+        if action in ("pause_root", "start_root"):
+            # 1.18.0 (B): пауза/пуск всей работы корня. Состояние переживает
+            # перезапуск сервера; карточки останавливаются штатным card_stop.
+            try:
+                from . import root_control as rc_mod
+            except ImportError:  # pragma: no cover
+                import root_control as rc_mod  # type: ignore
+            detail = {}
+            try:
+                detail = self._detail(room, rid, rec.get("extra_cards") or [])
+            except Exception:  # noqa: BLE001 - пауза важнее детали
+                detail = {}
+            try:
+                if action == "pause_root":
+                    result = rc_mod.pause_root(self.cfg, room, rid, detail=detail,
+                                               engine=self.mod("engine_write"),
+                                               by=body.get("by") or "owner",
+                                               reason=body.get("reason") or "")
+                else:
+                    result = rc_mod.resume_root(self.cfg, room, rid, detail=detail,
+                                                engine=self.mod("engine_write"),
+                                                by=body.get("by") or "owner")
+            except rc_mod.RootControlError as exc:
+                raise err(400, exc.message, code=exc.code, **exc.detail) from exc
+            except Exception as exc:  # noqa: BLE001 - движок может быть недоступен
+                raise err(502, "Не удалось изменить паузу задачи: %s" % str(exc)[:160],
+                          code="root_pause_failed") from exc
+            return 200, result, {"Cache-Control": "no-store"}
         if action == "svod_feedback":
             # W33-S3 (K3, Д68): замечание человека внутри свода — ОДНО сообщение
             # руководителю с якорями, «ждёт руководителя», пробуждение остановленного

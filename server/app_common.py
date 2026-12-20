@@ -124,7 +124,10 @@ ACTION_ALLOWED = ("dispatch", "comment", "answer", "unblock", "reassign", "rewor
                   # остановившейся серией падений, только когда причина устранена.
                   # 1.17.0: «Изменить» у решения руководителя (авто) — вернуть владельцу
                   # со статусом «пересмотреть» (target{kind,id}).
-                  "retry_after_fix", "leader_undo")
+                  # 1.18.0: «Итоговая сверка сейчас» (кнопка), «Пауза»/«Пуск» задачи
+                  # (часть B) и ручное «Проверить потери» (надзор поднимает флаг сам).
+                  "retry_after_fix", "leader_undo", "final_check_run",
+                  "pause_root", "start_root")
 ACTION_REQUIRED = {"answer": ("question_id",), "reassign": ("task_id", "profile"),
                    "retry_after_fix": ("task_id",),
                    "answer_remind": ("question_id",), "step_drop": ("step_id",),

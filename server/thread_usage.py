@@ -586,7 +586,7 @@ def _text(cards: int, tokens: int, cost: float, *, wrong=None, restarts=None) ->
     """Готовая строка «Карточек с потерянным расходом: N (не на той модели: W…)»."""
     if not cards:
         return "Ошибочных запусков не было"
-    text = "Карточек с потерянным расходом: %d" % int(cards)
+    text = "Откуда расход: %d карточек" % int(cards)
     parts = []
     if wrong is not None:
         parts.append("не на той модели: %d" % int(wrong))

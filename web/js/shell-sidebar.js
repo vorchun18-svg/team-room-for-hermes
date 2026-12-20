@@ -950,12 +950,17 @@ function engineInfo() {
 }
 
 /** Перерисовать компактный индикатор движка и строку «локально». */
+let engineSig = '';
+
 export function renderEngineStatus() {
   renderDemoBadge();
   applyDemoTitle();
   const box = $('#engine');
   if (!box) return;
   const info = engineInfo();
+  const sig = [info.tone, info.label, info.title, localTitle()].join('|');
+  if (sig === engineSig) return;
+  engineSig = sig;
   box.replaceChildren(
     h('div', { class: 'engine__row', title: info.title },
       h('span', { class: 'status-dot status-dot--' + info.tone, 'aria-hidden': 'true' }),

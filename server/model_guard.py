@@ -232,16 +232,35 @@ def base_url_of(cfg, profile, *, shared: bool = False) -> str:
     return _scalar(_config_text(path), "model", "base_url")
 
 
-def expected_model(cfg, room, profile, card_id=None) -> dict:
+def expected_model(cfg, room, profile, card_id=None, card=None) -> dict:
     """Ожидаемая модель участника (W23.1): user → room → profile → none.
 
     `card_id` учитывает выбор человека для КОНКРЕТНОЙ карточки (`card_model`): он
     сильнее настроек комнаты, сторож такой выбор не «исправляет».
+
+    1.18.0 (часть A1): для служебных (рутинных) карточек — свод, уточнение,
+    итоговая сверка — ожидаемая модель берётся из ``routine_model`` комнаты, а
+    если она не выбрана, карточку не трогаем (``routine_keep``).
     """
     out = {"provider": "", "model": "", "reasoning": "", "source": "none",
            "base_url": "", "label": ""}
     name = str(profile or "").strip()
     room = room if isinstance(room, dict) else {}
+    routine = models.routine_card_model(cfg, room, card, card_id=card_id)
+    if routine:
+        if routine.get("keep"):
+            out.update(provider=routine.get("provider") or "",
+                       model=routine.get("model") or "",
+                       reasoning=routine.get("reasoning") or "",
+                       source="routine_keep", routine=True)
+            out["label"] = short(out["provider"], out["model"])
+            return out
+        out.update(provider=routine.get("provider") or "",
+                   model=routine.get("model") or "",
+                   reasoning=routine.get("reasoning") or "",
+                   source="routine", routine=True)
+        out["label"] = short(out["provider"], out["model"], out.get("reasoning"))
+        return out
     if not name:
         return out
     room_id = str(room.get("id") or "")
@@ -282,9 +301,23 @@ def override_for_card(room, profile) -> dict:
     return out
 
 
-def _want_for(cfg, room, profile, card_id=None) -> dict:
-    """Желаемое состояние карточки: выбор человека для неё, иначе выбор комнаты."""
+def _want_for(cfg, room, profile, card_id=None, card=None) -> dict:
+    """Желаемое состояние карточки: выбор человека для неё, иначе выбор комнаты.
+
+    1.18.0: рутинные карточки (свод, уточнение, итоговая сверка) идут на
+    ``routine_model`` комнаты; без выбранной рутинной модели их модель сохраняется
+    как есть (сторож не снимает переопределение).
+    """
     room = room if isinstance(room, dict) else {}
+    routine = models.routine_card_model(cfg, room, card, card_id=card_id)
+    if routine:
+        if routine.get("keep"):
+            return {"provider": routine.get("provider") or "",
+                    "model": routine.get("model") or "",
+                    "reasoning": routine.get("reasoning") or "", "keep": True}
+        return {"provider": routine.get("provider") or "",
+                "model": routine.get("model") or "",
+                "reasoning": routine.get("reasoning") or ""}
     room_id = str(room.get("id") or "")
     if card_id and room_id:
         chosen = (user_models(cfg, room_id).get(str(card_id)) or {})
@@ -901,6 +934,14 @@ def models_ru(count: int, one: str, few: str, many: str) -> str:
 
 # ---------------------------------------------------------------- сессии и доска
 
+def _board_db_path(cfg, board: str):
+    """Путь к базе доски (для loop_guard, только чтение)."""
+    try:
+        return Path(cfg.kanban_db(board))
+    except Exception:                        # noqa: BLE001 - доски нет
+        return None
+
+
 def _connect(cfg, board: str):
     try:
         db = Path(cfg.kanban_db(board))
@@ -1177,9 +1218,14 @@ def tick(cfg, room, *, now=None, log=None, limit: int = 80) -> dict:
                 out["skipped"] += 1
                 continue
             try:
-                expected = expected_model(cfg, room, profile, card_id=cid)
+                expected = expected_model(cfg, room, profile, card_id=cid, card=card)
             except Exception as exc:         # noqa: BLE001 - конфиг не читается
                 out["errors"].append("модель %s: %s" % (profile, str(exc)[:120]))
+                continue
+            if expected.get("source") == "routine_keep":
+                # 1.18.0: рутинная карточка без выбранной routine-модели — не трогаем.
+                out["checked"] += 1
+                out["skipped"] += 1
                 continue
             if expected.get("source") == "none" or not expected.get("model"):
                 out["unknown"] += 1
@@ -1188,9 +1234,28 @@ def tick(cfg, room, *, now=None, log=None, limit: int = 80) -> dict:
                                    "(в профиле и в комнате модель не задана)" % profile)
                 continue
             if status in PENDING_STATUSES:
-                want = _want_for(cfg, room, profile, cid)
-                if not needs_update(card, want):
+                want = _want_for(cfg, room, profile, cid, card=card)
+                if want.get("keep") or not needs_update(card, want):
                     out["checked"] += 1
+                    continue
+                # 1.18.0 (A2): стоп-кран петель — ≥3 возвратов/перезапусков за сутки
+                # → пауза (block), а не очередной «ready» через перезапуск.
+                try:
+                    from . import loop_guard as _loops
+                except ImportError:          # pragma: no cover
+                    import loop_guard as _loops  # type: ignore
+                loop_info = _loops.should_block(_board_db_path(cfg, board), cid,
+                                                now=stamp)
+                if loop_info.get("block"):
+                    parked = _park(cfg, room, card, room_id=room_id, root_id=_root_of(con, cid),
+                                   profile=profile, expected=expected,
+                                   actual={"provider": card.get("provider"), "model": card.get("model")},
+                                   gmode=gmode, con=con)
+                    _loops.record_block(cfg, room_id, cid, loop_info, now=stamp)
+                    if parked:
+                        out["stopped"].append(cid)
+                    else:
+                        out["skipped"] += 1
                     continue
                 if gmode != "enforce":
                     out["warned"].append(cid)
@@ -2733,7 +2798,7 @@ def card_stop(cfg, room, board: str, task_id: str, *, note: str = "") -> dict:
                      cost_usd=actual.get("cost_usd"))
         record(cfg, room.get("id"), "stopped_by_user", card_id=task_id,
                root_id=card.get("root_id"), profile=str(card.get("assignee") or ""),
-               expected=expected_model(cfg, room, card.get("assignee"), card_id=task_id),
+               expected=expected_model(cfg, room, card.get("assignee"), card_id=task_id, card=card),
                actual={"provider": card.get("provider_override"),
                        "model": card.get("model_override")},
                text="Карточка %s (%s) остановлена вами" % (task_id, card.get("assignee") or "—"),
@@ -2741,14 +2806,14 @@ def card_stop(cfg, room, board: str, task_id: str, *, note: str = "") -> dict:
     elif error or status not in LOCKED_STATUSES:
         # НЕ «остановлено»: карточка снова в работе/очереди. Человек увидит правду.
         text = _stop_failed_text(task_id, str(card.get("assignee") or ""),
-                                 expected_model(cfg, room, card.get("assignee"), card_id=task_id),
+                                 expected_model(cfg, room, card.get("assignee"), card_id=task_id, card=card),
                                  {"provider": card.get("provider_override"),
                                   "model": card.get("model_override")},
                                  str(res.get("status") or ""), error, 1)
         _set_stop_failed(cfg, room.get("id"), task_id,
                          profile=str(card.get("assignee") or ""),
                          root_id=str(card.get("root_id") or ""),
-                         expected=expected_model(cfg, room, card.get("assignee"), card_id=task_id),
+                         expected=expected_model(cfg, room, card.get("assignee"), card_id=task_id, card=card),
                          actual={"provider": card.get("provider_override"),
                                  "model": card.get("model_override")},
                          status=str(res.get("status") or ""), error=error, attempts=1)
@@ -2758,7 +2823,7 @@ def card_stop(cfg, room, board: str, task_id: str, *, note: str = "") -> dict:
         incident(cfg, room.get("id"), "stop_failed", card_id=task_id,
                  profile=str(card.get("assignee") or ""),
                  root_id=str(card.get("root_id") or ""), path="card_stop",
-                 expected=expected_model(cfg, room, card.get("assignee"), card_id=task_id),
+                 expected=expected_model(cfg, room, card.get("assignee"), card_id=task_id, card=card),
                  actual={"provider": card.get("provider_override"),
                          "model": card.get("model_override")},
                  text=text)
@@ -2810,7 +2875,7 @@ def card_resume(cfg, room, board: str, task_id: str, *, note: str = "", dispatch
     clear_stopped(cfg, room.get("id"), task_id)
     record(cfg, room.get("id"), "resumed", card_id=task_id, root_id=card.get("root_id"),
            profile=str(card.get("assignee") or ""),
-           expected=expected_model(cfg, room, card.get("assignee"), card_id=task_id),
+           expected=expected_model(cfg, room, card.get("assignee"), card_id=task_id, card=card),
            text="Карточка %s (%s) продолжена" % (task_id, card.get("assignee") or "—"),
            actor="mikhail")
     if dispatch and not getattr(cfg, "sandbox", False):
@@ -2870,7 +2935,7 @@ def card_set_model(cfg, room, board: str, task_id: str, *, model=None, provider=
                          {"status": str(res.get("status") or ""), "action": "card_model"})
     if resumed:
         clear_stopped(cfg, room.get("id"), task_id)
-    expected = expected_model(cfg, room, card.get("assignee"), card_id=task_id)
+    expected = expected_model(cfg, room, card.get("assignee"), card_id=task_id, card=card)
     label = short(expected.get("provider"), expected.get("model")) or "модель профиля"
     record(cfg, room.get("id"), "model_changed", card_id=task_id, root_id=card.get("root_id"),
            profile=str(card.get("assignee") or ""), expected=expected,
