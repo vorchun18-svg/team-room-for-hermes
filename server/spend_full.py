@@ -609,7 +609,7 @@ __all__ = ["TYPE_RU", "BACKGROUND_TYPES", "GROUP_RU", "EMPTY_OUTCOMES", "card_ty
 import re as _re  # noqa: E402
 
 ROUTES = [
-    ("GET", r"/api/rooms/(?P<room>[A-Za-z0-9_-]+)/usage", "h_room_usage"),
+    ("GET", r"/api/rooms/(?P<room_id>[A-Za-z0-9_-]+)/usage", "h_room_usage"),
     ("GET", r"/api/spend", "h_board_spend"),
     ("GET", r"/api/board/usage", "h_board_spend"),
 ]
