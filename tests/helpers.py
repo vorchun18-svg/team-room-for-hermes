@@ -147,6 +147,30 @@ def seed_fake_hermes_home(home: Path) -> Path:
             folder / "profile.yaml",
             "title: %s\nkind: %s\ndescription: %s\ntags: [%s]\n"
             % (title, kind, description, ", ".join(tags)))
+        # 1.15.3: готовность исполнителя — у профилей песочницы навык review-полосы
+        # на месте (как на боевой машине после копирования), иначе проверка «без
+        # тупиков» справедливо ругается на открытые карточки.
+        seed_skill = folder / "skills" / "devops" / "sdlc-review"
+        safety.guarded_mkdir(seed_skill, parents=True, exist_ok=True)
+        safety.guarded_write_text(
+            seed_skill / "SKILL.md",
+            "---\nname: sdlc-review\ndescription: Проверка карточки на review\n---\n\n"
+            "Проверить работу и передать замечания.\n")
+    seed_default = home / "skills" / "devops" / "sdlc-review"
+    safety.guarded_mkdir(seed_default, parents=True, exist_ok=True)
+    safety.guarded_write_text(
+        seed_default / "SKILL.md",
+        "---\nname: sdlc-review\ndescription: Проверка карточки на review\n---\n\n"
+        "Проверить работу и передать замечания.\n")
+    # Нейтральные имена из фикстур тестов (в ростере песочницы их нет, но
+    # карточки в фикстурах на них ссылаются) — готовность навыков на месте.
+    for name in ("lead-profile", "worker-profile", "critic-profile"):
+        extra_skill = home / "profiles" / name / "skills" / "devops" / "sdlc-review"
+        safety.guarded_mkdir(extra_skill, parents=True, exist_ok=True)
+        safety.guarded_write_text(
+            extra_skill / "SKILL.md",
+            "---\nname: sdlc-review\ndescription: Проверка карточки на review\n---\n\n"
+            "Проверить работу и передать замечания.\n")
     return home
 
 

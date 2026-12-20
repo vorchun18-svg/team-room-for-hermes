@@ -153,6 +153,39 @@
   font: inherit;
 }
 
+/* 1.15.3: «исполнитель не запускается» — причина и две честные кнопки. */
+.req-reply__executor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.req-reply__executor-reason {
+  color: var(--warn-text, var(--foreground));
+  overflow-wrap: anywhere;
+}
+
+.req-reply__executor-fix {
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.req-reply__executor-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.req-reply__executor-acts .req-reply__select {
+  flex: 1 1 160px;
+  width: auto;
+  min-width: 0;
+}
+
 /* Узкая колонка (правая колонка запроса, телефон): кнопки — на всю ширину,
    чтобы подписи не срезались. */
 @media (max-width: 683px) {

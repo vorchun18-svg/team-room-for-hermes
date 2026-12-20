@@ -300,6 +300,12 @@ export function nodeActions(node) {
   const n = node && typeof node === 'object' ? node : {};
   const status = String(n.status || 'todo');
   if (NO_ACTIONS.has(status)) return [];
+  // 1.15.3: у карточки, где исполнитель не запускается, нет кнопки «Повторить»
+  // (она крутила цикл падений) — только «Переназначить»; честный выбор с
+  // проверкой причины живёт в блоке «Вопросы и одобрения».
+  if (n.executor_not_starting) {
+    return (status !== 'done' && status !== 'archived' && n.role !== 'root') ? ['reassign'] : [];
+  }
   const out = [];
 
   if (status === 'blocked' || (n.needs_human === true && status !== 'done')) out.push('answer');

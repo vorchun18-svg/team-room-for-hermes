@@ -118,6 +118,30 @@ def waiting_items(app, room: dict, rec: dict) -> list[dict]:
             continue
         if cid:
             seen_blocked.add(cid)
+        diag = node.get("executor_not_starting") \
+            if isinstance(node.get("executor_not_starting"), dict) else None
+        if diag:
+            reason = str(diag.get("reason") or "причина не распознана")
+            what = str(diag.get("what_to_do") or "")
+            out.append({"kind": "action", "id": cid, "card_id": cid,
+                        "title": str(diag.get("title") or "Исполнитель не запускается"),
+                        "text": str(node.get("title") or "Исполнитель не запускается"),
+                        "instruction": ("Причина: %s. %s" % (reason, what)).strip(),
+                        "who": "owner", "done_button": False,
+                        "custom_answer": False, "yes_label": "", "no_label": "",
+                        "block_kind": "executor_not_starting",
+                        "assignee": str(diag.get("assignee") or node.get("assignee") or ""),
+                        "executor_not_starting": True,
+                        "reason_kind": str(diag.get("kind") or "unknown"),
+                        "reason": reason, "exception": str(diag.get("exception") or ""),
+                        "what_to_do": what, "failures": int(diag.get("failures") or 0),
+                        "limit": int(diag.get("limit") or 0),
+                        "readiness": dict(diag.get("readiness") or {}),
+                        "ready_profiles": [x for x in (diag.get("ready_profiles") or [])
+                                           if isinstance(x, dict) and x.get("profile")],
+                        "actions": [{"id": "reassign"}, {"id": "retry_after_fix"}],
+                        "since": _item_since(node, rec), "blocking": True})
+            continue
         reason = str(node.get("last_failure_error") or "").strip()
         block_kind = str(node.get("block_kind") or "needs_input")
         instruction = reason or ("Ответьте, что делать дальше — карточка продолжится." if

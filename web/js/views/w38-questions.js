@@ -29,6 +29,7 @@ import {
   questionsModel, needsItemsOf, waitingCountAll, waitingModel, waitingGroups,
   consentItemsOf, acceptedConsentLine, proposedAnswersOf,
   blockedYesLabel, limitExplain, closedAutoLine, normalizeQuestion,
+  executorReasonOf, retryAfterFixBody, reassignReadyBody,
 } from './w38-model.js';
 import { personName } from './request-util.js';
 
@@ -318,6 +319,78 @@ export function buildQuestionsBlock(detail, deps = {}) {
       'data-wait-kind': 'blocked', 'data-need-id': item.id || '',
       'data-card-id': item.card_id || '',
     });
+    const exec = executorReasonOf(item);
+    if (exec) {
+      // 1.15.3: «исполнитель не запускается» — вместо «Да/Сделано» честная
+      // причина и две кнопки: передать готовому участнику или повторить после
+      // исправления (сервер не запустит работу, пока причина не устранена).
+      box.setAttribute('data-executor-not-starting', '1');
+      box.appendChild(h('div', { class: 'w38-need__title' }, item.title || 'Исполнитель не запускается'));
+      const reasonLine = 'Причина: ' + exec.reason;
+      box.appendChild(h('div', { class: 'w38-need__instruction', 'data-block-reason': '1', title: reasonLine }, reasonLine));
+      if (exec.what) {
+        box.appendChild(h('div', { class: 'w38-need__meta w38-need__fix', 'data-executor-fix': '1' }, exec.what));
+      }
+      const meta = [];
+      if (item.assignee) meta.push('участник: ' + item.assignee);
+      meta.push('ждёт вашего выбора · кто снимает: вы (владелец)');
+      box.appendChild(h('div', { class: 'w38-need__meta' }, meta.join(' · ')));
+      const acts = h('div', { class: 'w38-need__acts' });
+      const select = h('select', {
+        class: 'select w38-need__select', 'data-action': 'wait-blocked-profile',
+        'aria-label': 'Кому передать карточку',
+      });
+      if (!exec.profiles.length) {
+        const empty = h('option', { value: '' }, 'Нет готовых участников');
+        empty.disabled = true;
+        empty.selected = true;
+        select.appendChild(empty);
+      } else {
+        for (const person of exec.profiles) {
+          select.appendChild(h('option', { value: person.profile }, person.label || person.profile));
+        }
+      }
+      const reassign = h('button', {
+        type: 'button', class: 'btn btn--primary btn--sm', 'data-action': 'wait-blocked-reassign',
+        title: 'Передать карточку участнику с готовым профилем и снять паузу',
+      }, icon('person-add', { size: 12 }), 'Передать другому исполнителю');
+      reassign.addEventListener('click', async () => {
+        if (reassign.disabled) return;
+        const profile = String(select.value || '').trim();
+        if (!profile) { toast('Выберите участника с готовым профилем', 'warn'); return; }
+        const body = reassignReadyBody(item, profile);
+        if (!body) return;
+        reassign.disabled = true;
+        try {
+          await post('/api/requests/' + enc(rid) + '/actions', body, 'Карточка передана: ' + profile);
+        } finally { reassign.disabled = false; }
+      });
+      const retry = h('button', {
+        type: 'button', class: 'btn btn--secondary btn--sm', 'data-action': 'wait-blocked-retry-fix',
+        title: 'Повторить запуск, только если причина устранена',
+      }, icon('history', { size: 12 }), 'Повторить после исправления');
+      retry.addEventListener('click', async () => {
+        if (retry.disabled) return;
+        const body = retryAfterFixBody(item);
+        if (!body) return;
+        retry.disabled = true;
+        try {
+          await post('/api/requests/' + enc(rid) + '/actions', body, 'Карточка перезапущена');
+        } finally { retry.disabled = false; }
+      });
+      acts.appendChild(select);
+      acts.appendChild(reassign);
+      acts.appendChild(retry);
+      if (item.card_id) {
+        const href = '#/room/' + enc(o.roomId || d.room || '') + '/request/' + enc(item.card_id);
+        acts.appendChild(h('a', {
+          class: 'btn btn--ghost btn--sm', href,
+          title: 'Открыть карточку, которая ждёт вашего решения',
+        }, icon('arrow-right', { size: 12 }), 'Открыть карточку'));
+      }
+      box.appendChild(acts);
+      return box;
+    }
     box.appendChild(h('div', { class: 'w38-need__title' }, item.title || 'Заблокированная задача'));
     const reason = item.instruction || 'Карточка остановлена и ждёт вашего ответа.';
     box.appendChild(h('div', { class: 'w38-need__instruction', 'data-block-reason': '1', title: reason }, reason));

@@ -43,6 +43,11 @@ export function capabilitiesModel(data) {
     const limitRaw = sub.limit;
     const limitNum = limitRaw === null || limitRaw === undefined || limitRaw === ''
       ? null : Number(limitRaw);
+    // 1.15.3: готовность навыков (`readiness {ok, missing}`) — старый сервер
+    // поля не знает: тогда готовность не показываем и не считаем проблемой.
+    const rd = raw.readiness && typeof raw.readiness === 'object' ? raw.readiness : null;
+    const missing = rd && Array.isArray(rd.missing)
+      ? rd.missing.map((x) => text(x)).filter(Boolean) : [];
     out.push({
       profile: text(raw.profile),
       label: text(raw.label) || text(raw.profile),
@@ -51,6 +56,14 @@ export function capabilitiesModel(data) {
       provider: text(sub.provider),
       limit: Number.isFinite(limitNum) ? Math.trunc(limitNum) : null,
       reason: text(sub.reason),
+      readiness: rd ? {
+        ok: rd.ok === true,
+        missing,
+        message: text(rd.message)
+          || (missing.includes('sdlc-review')
+            ? 'нет навыка sdlc-review: карточки на проверке будут валиться' : ''),
+        how_to_fix: text(rd.how_to_fix),
+      } : null,
     });
   }
   // Включённые — выше: это то, что человек чаще всего ищет.
@@ -77,19 +90,44 @@ function memberRow(member) {
   const limitLine = h('span', { class: 'w36-caps__fact', 'data-fact': 'limit' },
     h('span', { class: 'w36-caps__fact-label' }, 'лимит: '),
     h('span', { class: 'small' }, limitText(member)));
+  const warning = member.readiness && !member.readiness.ok
+    ? h('div', {
+      class: 'w36-caps__warning small', 'data-readiness': 'fail',
+      'data-missing': (member.readiness.missing || []).join(','),
+      title: member.readiness.message || 'исполнитель не готов к запуску карточек',
+    },
+    icon('warning', { size: 11 }),
+    h('span', null, member.readiness.message
+      || ('нет навыка ' + ((member.readiness.missing || []).join(', ') || '?')
+        + ': карточки не запустятся')),
+    member.readiness.how_to_fix
+      ? h('span', { class: 'w36-caps__fix', 'data-fix': '1' }, member.readiness.how_to_fix)
+      : null)
+    : null;
   return h('div', {
-    class: 'w36-caps__row' + (member.enabled ? ' is-on' : ' is-off'),
+    class: 'w36-caps__row' + (member.enabled ? ' is-on' : ' is-off')
+      + (member.readiness && !member.readiness.ok ? ' is-not-ready' : ''),
     'data-profile': member.profile,
+    'data-readiness': member.readiness ? (member.readiness.ok ? 'ok' : 'fail') : '',
   },
   h('div', { class: 'w36-caps__who' },
     h('div', { class: 'w36-caps__name' }, member.label),
     h('div', { class: 'w36-caps__profile mono small muted', title: 'Профиль Hermes' }, member.profile)),
   stateChip,
-  h('div', { class: 'w36-caps__facts' }, modelLine, limitLine),
+  h('div', { class: 'w36-caps__facts' }, modelLine, limitLine,
+    member.readiness ? h('span', {
+      class: 'w36-caps__fact w36-caps__ready',
+      'data-fact': 'readiness',
+      'data-ok': member.readiness.ok ? 'true' : 'false',
+    },
+    h('span', { class: 'w36-caps__fact-label' }, 'навыки: '),
+    h('span', { class: 'small' }, member.readiness.ok
+      ? 'в порядке' : ('не хватает: ' + (member.readiness.missing || []).join(', ')))) : null),
   member.reason
     ? h('div', { class: 'w36-caps__reason small', 'data-reason': '1' },
       icon('info', { size: 11 }), h('span', null, 'причина: ' + member.reason))
-    : null);
+    : null,
+  warning);
 }
 
 /**

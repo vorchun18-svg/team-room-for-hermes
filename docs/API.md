@@ -9107,3 +9107,103 @@ tests.test_w36_capabilities tests.test_w36_api -v`.
 Тесты P1: `tests/test_w38_k1_lifecycle.py`, `test_w38_k2_subtasks.py`,
 `test_w38_k4_interrupted.py`, `test_w38_k5_needs_you.py`,
 `test_w38_k6_autorun.py`, `test_w38_k7_execution.py`.
+
+---
+
+## Версия 1.15.3 — готовность исполнителей и честная причина падения карточки
+
+### `GET /api/team/capabilities`
+
+У каждого участника добавлено поле:
+
+```json
+"readiness": {
+  "ok": false,
+  "missing": ["sdlc-review"],
+  "required": ["sdlc-review", "cafe-menu"],
+  "message": "нет навыка sdlc-review: карточки на проверке будут валиться",
+  "how_to_fix": "Что делать: скопировать каталог из hermes-agent/skills/devops/sdlc-review в profiles/<профиль>/skills/devops/."
+}
+```
+
+Проверяется ТОЛЬКО чтением: каталог `profiles/<профиль>/skills` (для `default` —
+`<дом Hermes>/skills`), поиск каталога с `SKILL.md` на глубине ≤3; обязательный
+набор — `sdlc-review` плюс `tasks.skills` открытых карточек профиля.
+Список участников дополняется исполнителями открытых карточек доски.
+Файлы профилей Hermes не изменяются.
+
+### `GET /api/requests/{rid}`
+
+* `executor_readiness: {профиль: readiness}` — готовность исполнителей всех
+  открытых карточек задачи (дерево + подзадачи); та же карта у узлов в
+  `readiness`.
+* Узел карточки, остановившейся серией падений (`task_runs.outcome` =
+  `crashed`/`gave_up`/`failed` подряд ≥ 2, либо `gave_up` после последнего
+  успеха, либо `consecutive_failures` ≥ порога при `last_failure_error`),
+  получает `executor_not_starting`:
+
+```json
+"executor_not_starting": {
+  "title": "Исполнитель не запускается",
+  "assignee": "ornith",
+  "kind": "missing_skill",          // missing_skill | exception | unknown
+  "reason": "у исполнителя нет нужного навыка",
+  "exception": "ValueError: kanban_skills_unavailable",
+  "failures": 2, "limit": 2,
+  "skills": [],
+  "readiness": {"ok": false, "missing": ["sdlc-review"]},
+  "what_to_do": "Что делать: скопировать каталог …",
+  "ready_profiles": [{"profile": "coder", "label": "…"}],
+  "actions": [{"id": "reassign", "label": "Передать другому исполнителю"},
+              {"id": "retry_after_fix", "label": "Повторить после исправления"}]
+}
+```
+
+Журнал читается только в хвосте `profiles/<профиль>/logs/managed-worker.log`
+(у `default` — `<дом Hermes>/logs/managed-worker.log`): `ValueError:
+kanban_skills_unavailable` → «у исполнителя нет нужного навыка», другой
+traceback → последняя строка исключения, секреты и длинные токены маскируются.
+
+### «Вопросы и одобрения»: пункт «Исполнитель не запускается»
+
+В `blocked_waiting[]` (и в `tree[].actions`) вместо «Да/Сделано»:
+
+```json
+{"id": "t_…", "card_id": "t_…", "kind": "action",
+ "title": "Исполнитель не запускается", "assignee": "ornith",
+ "instruction": "Причина: у исполнителя нет нужного навыка. Что делать: …",
+ "who": "owner", "done_button": false, "custom_answer": false,
+ "executor_not_starting": true, "reason_kind": "missing_skill",
+ "reason": "у исполнителя нет нужного навыка", "exception": "…",
+ "what_to_do": "…", "failures": 2, "limit": 2,
+ "readiness": {"ok": false, "missing": ["sdlc-review"]},
+ "ready_profiles": [{"profile": "coder", "label": "…"}],
+ "actions": ["reassign", "retry_after_fix"]}
+```
+
+### `POST /api/requests/{rid}/actions`
+
+* `{action: "unblock", task_id}` и `{action: "retry", task_id}` для такой
+  карточки отвечают `409 {error: {code: "executor_not_ready", …}}`, пока
+  `readiness.ok` исполнителя не `true` (кнопка «Да/Сделано» цикл не повторяет).
+  Обычные блокировки работают как раньше.
+* `{action: "reassign", task_id, profile}` — штатный путь движка (`assign`,
+  для `running` — `reassign --reclaim`); новый профиль обязан иметь
+  `readiness.ok` (иначе `409`), после передачи карточка, стоявшая на паузе,
+  снимается с паузы штатным `unblock`.
+* `{action: "retry_after_fix", task_id}` — «Повторить после исправления»:
+  пока `readiness` не `ok` — `409 executor_not_ready` с причиной и что делать
+  (никакой работы не запускается); если причина устранена — штатный `retry`
+  (unblock/promote/reopen-review) и `200 {ok: true, action: "retry_after_fix"}`.
+
+### Проверка «без тупиков»
+
+`tools/check_dead_ends.py` (`check_detail` → `check_readiness`):
+* каждый исполнитель открытой карточки (дерево + подзадачи) с известной
+  готовностью обязан иметь `readiness.ok == true`, иначе находка `kind:
+  "readiness"`;
+* у пункта «Исполнитель не запускается» обязательны `reason`, кнопки
+  `reassign` и `retry_after_fix`; кнопка «Да/Сделано» (`done_button: true`) —
+  находка.
+
+Тесты: `tests/test_w38_readiness.py`, `tests/w38-readiness.test.mjs`.

@@ -40,14 +40,16 @@ REQUIRED_COLUMNS = {
 OPTIONAL_COLUMNS = {
     "tasks": ("body", "tenant", "created_by", "started_at", "completed_at", "idempotency_key",
               "last_failure_error", "consecutive_failures", "max_retries", "workspace_path",
-              "block_kind", "priority", "current_run_id"),
+              "block_kind", "priority", "current_run_id", "skills"),
     "task_runs": ("id", "profile", "started_at", "ended_at", "metadata", "error"),
 }
 TASK_FIELDS = ("id", "title", "body", "assignee", "status", "priority", "created_at", "started_at",
                "completed_at", "tenant", "created_by", "idempotency_key", "last_failure_error",
                "consecutive_failures", "max_retries", "workspace_path", "block_kind",
                # WAVE10: модель/провайдер/мышление карточки — для подписи model_label в дереве
-               "model_override", "provider_override", "reasoning_effort")
+               "model_override", "provider_override", "reasoning_effort",
+               # 1.15.3: навыки карточки — проверка готовности исполнителя
+               "skills")
 
 
 RUN_FIELDS = ("id", "task_id", "profile", "status", "outcome", "started_at", "ended_at",

@@ -549,6 +549,12 @@ function normalizeNeedItem(raw, fallbackKind = '') {
     model: '',
     change_model: false,
     done_button: it.done_button !== false,
+    executor_not_starting: it.executor_not_starting === true,
+    reason_kind: String(it.reason_kind || '').trim(),
+    reason_text: String(it.reason || '').trim(),
+    what_to_do: String(it.what_to_do || '').trim(),
+    ready_profiles: normalizeReadyProfiles(it.ready_profiles),
+    failures: intOf(it.failures, 0),
   };
 }
 
@@ -650,6 +656,52 @@ export function blockedYesLabel(item) {
   const deleteLike = /удал/.test(text)
     || (/worktree/.test(text) && /(уборк|влит|списк|копи)/.test(text));
   return deleteLike ? 'Да, удалять' : 'Да';
+}
+
+/** Готовые профили для выпадающего списка «Передать другому исполнителю». */
+export function normalizeReadyProfiles(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const out = [];
+  const seen = new Set();
+  for (const entry of list) {
+    const obj = entry && typeof entry === 'object' ? entry : { profile: String(entry || '') };
+    const profile = String(obj.profile || obj.name || '').trim();
+    if (!profile || seen.has(profile)) continue;
+    seen.add(profile);
+    out.push({ profile, label: String(obj.label || profile).trim() || profile });
+  }
+  return out;
+}
+
+/**
+ * Причина «исполнитель не запускается» из пункта (1.15.3).
+ * У обычной блокировки возвращает null.
+ * @returns {{reason:string, what:string, kind:string, profiles:Array}|null}
+ */
+export function executorReasonOf(item) {
+  const it = item && typeof item === 'object' ? item : {};
+  if (!it.executor_not_starting && !it.executorNotStarting) return null;
+  const kind = String(it.reason_kind || it.reasonKind || '').trim();
+  const reason = String(it.reason_text || it.reason || it.reasonText || '').trim()
+    || 'причина не распознана — смотрите журнал исполнителя';
+  const what = String(it.what_to_do || it.whatToDo || '').trim();
+  const profiles = normalizeReadyProfiles(it.ready_profiles || it.readyProfiles);
+  return { reason, what, kind, profiles };
+}
+
+/** Тело кнопки «Повторить после исправления» (сервер проверит, устранена ли причина). */
+export function retryAfterFixBody(item) {
+  const it = item && typeof item === 'object' ? item : {};
+  const cardId = String(it.card_id || it.id || '').trim();
+  return cardId ? { action: 'retry_after_fix', task_id: cardId } : null;
+}
+
+/** Тело кнопки «Передать другому исполнителю». */
+export function reassignReadyBody(item, profile) {
+  const it = item && typeof item === 'object' ? item : {};
+  const cardId = String(it.card_id || it.id || '').trim();
+  const name = String(profile || '').trim();
+  return (cardId && name) ? { action: 'reassign', task_id: cardId, profile: name } : null;
 }
 
 function decisionNeedsYou(raw) {
@@ -837,6 +889,8 @@ export function waitingModel(detail) {
     if (!cardId || limitCardIds.has(cardId) || seenLimits.has(cardId)) return;
     const title = String(raw.title || raw.text || 'Заблокированная задача').trim();
     const reason = String(raw.instruction || raw.reason || raw.hint || '').trim();
+    const ens = raw.executor_not_starting === true
+      || (raw.executor_not_starting && typeof raw.executor_not_starting === 'object');
     const item = {
       kind: 'blocked', id: cardId, card_id: cardId, title,
       instruction: reason || 'Карточка остановлена и ждёт вашего ответа.',
@@ -845,8 +899,22 @@ export function waitingModel(detail) {
       yes_label: blockedYesLabel({ title, instruction: reason, yes_label: raw.yes_label }),
       no_label: String(raw.no_label || 'Нет'),
       custom_answer: raw.custom_answer !== false,
+      executor_not_starting: ens,
+      reason_kind: String(raw.reason_kind || '').trim(),
+      reason_text: String(raw.reason || '').trim(),
+      what_to_do: String(raw.what_to_do || '').trim(),
+      ready_profiles: normalizeReadyProfiles(raw.ready_profiles),
+      failures: intOf(raw.failures, 0),
+      readiness: raw.readiness && typeof raw.readiness === 'object' ? raw.readiness : null,
       raw,
     };
+    if (ens) {
+      item.title = title || 'Исполнитель не запускается';
+      item.instruction = reason || 'Исполнитель не запускается.';
+      item.yes_label = '';
+      item.no_label = '';
+      item.custom_answer = false;
+    }
     add(item);
   };
   for (const raw of (Array.isArray(d.blocked_waiting) ? d.blocked_waiting : [])) {
@@ -861,10 +929,23 @@ export function waitingModel(detail) {
     if (!node || typeof node !== 'object' || String(node.status || '') !== 'blocked') continue;
     if (node.hold && typeof node.hold === 'object') continue;
     if (node.needs_you === false) continue;
-    addBlocked({ id: node.id, card_id: node.id, title: node.title, assignee: node.assignee,
-      instruction: node.last_failure_error || node.block_reason || node.blocked_reason
-        || node.reason || node.hint || node.summary_md || node.error,
-      block_kind: node.block_kind });
+    const diag = node.executor_not_starting && typeof node.executor_not_starting === 'object'
+      ? node.executor_not_starting : null;
+    addBlocked({ id: node.id, card_id: node.id, title: diag ? 'Исполнитель не запускается' : node.title,
+      assignee: node.assignee,
+      instruction: diag
+        ? ('Причина: ' + String(diag.reason || 'причина не распознана') + '. '
+          + String(diag.what_to_do || '')).trim()
+        : (node.last_failure_error || node.block_reason || node.blocked_reason
+          || node.reason || node.hint || node.summary_md || node.error),
+      block_kind: diag ? 'executor_not_starting' : node.block_kind,
+      executor_not_starting: diag ? true : false,
+      reason_kind: diag ? String(diag.kind || '') : '',
+      reason: diag ? String(diag.reason || '') : '',
+      what_to_do: diag ? String(diag.what_to_do || '') : '',
+      ready_profiles: diag ? diag.ready_profiles : [],
+      readiness: diag ? diag.readiness : null,
+      failures: diag ? diag.failures : 0 });
   }
 
   // 7) Действия владельцу вне системы (UAC и т. п.) — «Сделано».
@@ -1037,7 +1118,8 @@ export default {
   intOf, pluralRu, columnOf, stageText, stageReasonOf, waitingCount, waitingText,
   acceptedConsentLine, waitingCountAll, waitingModel, waitingGroups, consentItemsOf,
   proposedAnswersOf, normalizeProposedAnswers, looksYesNo,
-  blockedYesLabel, subtaskStageLabel, normalizeSubtask, subtaskSummary, projectPercent,
+  blockedYesLabel, normalizeReadyProfiles, executorReasonOf, retryAfterFixBody,
+  reassignReadyBody, subtaskStageLabel, normalizeSubtask, subtaskSummary, projectPercent,
   leadSummary, isProjectRoot, subtaskBadge, filterTasksByKids, normalizeQuestion,
   questionsModel, closedAutoLine, limitExplain, needsItemsOf, executionModel,
   execStatusLabel, execStatusTone,

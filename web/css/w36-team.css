@@ -98,6 +98,32 @@
   overflow-wrap: anywhere;
 }
 
+/* 1.15.3: предупреждение «нет навыка — карточки будут валиться» и что делать. */
+.w36-caps__row.is-not-ready {
+  border-left: 3px solid var(--warn, var(--danger, var(--border)));
+}
+
+.w36-caps__warning {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: var(--text-xs, 11px);
+  line-height: 1.45;
+  color: var(--warn-text, var(--danger, var(--ui-text-primary, var(--text))));
+  overflow-wrap: anywhere;
+}
+
+.w36-caps__fix {
+  display: block;
+  flex: 1 1 240px;
+  min-width: 0;
+  color: var(--ui-text-secondary, var(--text-muted));
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 560px) {
   .w36-caps__row {
     grid-template-columns: minmax(0, 1fr);

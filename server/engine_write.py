@@ -530,6 +530,15 @@ def _caps():
     return mod
 
 
+def _executor_health():
+    """Модуль «исполнитель не запускается» (1.15.3) — ленивый импорт."""
+    try:
+        from . import executor_health as mod
+    except ImportError:                      # pragma: no cover - плоский импорт
+        import executor_health as mod        # type: ignore
+    return mod
+
+
 def _with_subagents_line(cfg, profile: str, body: str) -> str:
     """Строка про субагентов — ТОЛЬКО профилям с включённым delegation (K3).
 
@@ -1354,6 +1363,21 @@ def act(cfg, board: str, root_id: str, action: str, **kw) -> dict:
         question_id = str(kw.get("question_id") or "").strip()
         blocked = [tid for tid in tree_ids(cfg, board, root_id)
                    if (_task_row(cfg, board, tid) or {}).get("status") in ("blocked", "scheduled")]
+        # 1.15.3: карточку, где исполнитель не запускается (и его профиль не готов),
+        # ответ «Да/Сделано» не разблокирует — иначе цикл падений повторится.
+        guard_skipped: dict = {}
+        try:
+            health = _executor_health()
+            kept = []
+            for tid in blocked:
+                diag = health.blocked_not_ready(cfg, board, tid)
+                if diag:
+                    guard_skipped[tid] = diag
+                else:
+                    kept.append(tid)
+            blocked = kept
+        except Exception:                    # noqa: BLE001 - проверка вторична
+            guard_skipped = {}
         if task_id:
             task_id = assert_owned(cfg, board, root_id, task_id)
         elif question_id:
@@ -1380,6 +1404,16 @@ def act(cfg, board: str, root_id: str, action: str, **kw) -> dict:
             warning = "Карточка не была заблокирована — ответ сохранён комментарием."
         else:
             warning = "В задаче нет заблокированных карточек — ответ сохранён комментарием."
+        if guard_skipped and not warning:
+            first_id = next(iter(guard_skipped))
+            first = guard_skipped[first_id]
+            if str(kw.get("task_id") or "") == first_id:
+                warning = ("Ответ сохранён комментарием, но карточка не разблокирована: "
+                           + _executor_health().guard_message(first))
+            else:
+                warning = ("Ответ сохранён комментарием; не разблокировано карточек "
+                           "(исполнитель не запускается): %d." % len(guard_skipped))
+            targets = [tid for tid in targets if tid not in guard_skipped]
         return done("Ответ отправлен" + ("." if not warning else " (без разблокировки)."),
                     ms, unblocked=targets, warning=warning, task_id=task_id)
 
@@ -1393,18 +1427,70 @@ def act(cfg, board: str, root_id: str, action: str, **kw) -> dict:
                    if (_task_row(cfg, board, tid) or {}).get("status") in ("blocked", "scheduled")]
         if not ids:
             raise EngineWriteError("conflict", "Нечего разблокировать: в задаче нет заблокированных карточек.")
+        # 1.15.3: «Да/Сделано» не снимает паузу у карточки, где исполнитель не
+        # запускается, пока его готовность не ok (нужен явный «Повторить после
+        # исправления» или «Передать другому исполнителю»).
+        guarded: dict = {}
+        try:
+            health = _executor_health()
+            for tid in ids:
+                diag = health.blocked_not_ready(cfg, board, tid)
+                if diag:
+                    guarded[tid] = diag
+        except Exception:                    # noqa: BLE001 - проверка вторична
+            guarded = {}
+        if guarded:
+            allowed = [tid for tid in ids if tid not in guarded]
+            if not allowed:
+                first_id = next(iter(guarded))
+                first = guarded[first_id]
+                raise EngineWriteError("conflict", _executor_health().guard_message(first),
+                                       detail={"reason": "executor_not_ready",
+                                               "card_id": first_id,
+                                               "assignee": first.get("assignee") or "",
+                                               "missing": (first.get("readiness") or {}).get("missing") or []})
+            ids = allowed
         _out, ms = _run(cfg, board, ["unblock", *ids, opt("reason", reason)])
-        return done(f"Разблокировано: {len(ids)}.", ms, unblocked=ids)
+        extra = {"warning": ("Не разблокировано карточек (исполнитель не запускается): %d."
+                             % len(guarded)),
+                 "blocked": list(guarded)} if guarded else {}
+        return done(f"Разблокировано: {len(ids)}.", ms, unblocked=ids, **extra)
 
     if action == "reassign":
         task_id = assert_owned(cfg, board, root_id, kw.get("task_id"))
         profile = assert_profile(cfg, kw.get("profile"))
         row = _task_row(cfg, board, task_id) or {}
-        if row.get("status") == "running":
+        status_before = str(row.get("status") or "")
+        diag_before = None
+        if status_before in ("blocked", "scheduled"):
+            try:
+                diag_before = _executor_health().diagnose_card(cfg, board, task_id)
+            except Exception:                # noqa: BLE001 - диагноз вторичен
+                diag_before = None
+        if diag_before is not None:
+            wanted = _caps().skill_readiness(cfg, profile, diag_before.get("skills") or [])
+            if not wanted.get("ok"):
+                raise EngineWriteError(
+                    "conflict",
+                    "Профиль «%s» не готов принять карточку: %s" %
+                    (profile, wanted.get("message") or "нет нужного навыка"),
+                    detail={"reason": "executor_not_ready", "profile": profile,
+                            "missing": wanted.get("missing") or []})
+        if status_before == "running":
             _out, ms = _run(cfg, board, ["reassign", task_id, profile, "--reclaim",
                                          opt("reason", "переназначено в комнате команды")])
         else:
             _out, ms = _run(cfg, board, ["assign", *positional(task_id, profile)])
+        # 1.15.3: карточка стояла на паузе из-за падений исполнителя — после
+        # передачи готовому участнику снимаем паузу штатным путём движка.
+        if diag_before is not None and status_before in ("blocked", "scheduled"):
+            try:
+                _out2, ms2 = _run(cfg, board, ["unblock", task_id,
+                                                opt("reason", "передано другому исполнителю")])
+                ms += ms2
+            except EngineWriteError as exc:
+                if exc.code != "conflict":
+                    raise
         return done(f"Карточка {task_id} назначена на {profile}.", ms, task_id=task_id, profile=profile)
 
     if action == "rework":
@@ -1453,6 +1539,17 @@ def act(cfg, board: str, root_id: str, action: str, **kw) -> dict:
         task_id = assert_owned(cfg, board, root_id, kw.get("task_id") or root_id)
         row = _task_row(cfg, board, task_id) or {}
         status = str(row.get("status") or "")
+        # 1.15.3: «Повторить» у карточки, где исполнитель не запускается, не
+        # крутит тот же цикл — пока профиль не готов, работа не запускается.
+        try:
+            diag = _executor_health().blocked_not_ready(cfg, board, task_id)
+        except Exception:                    # noqa: BLE001 - проверка вторична
+            diag = None
+        if diag and status in ("blocked", "scheduled", "todo", "review", "ready"):
+            raise EngineWriteError("conflict", _executor_health().guard_message(diag),
+                                   detail={"reason": "executor_not_ready", "task_id": task_id,
+                                           "assignee": diag.get("assignee") or "",
+                                           "missing": (diag.get("readiness") or {}).get("missing") or []})
         if status == "todo":
             _out, ms = _run(cfg, board, ["promote", task_id, opt("reason", "повторный запуск")])
         elif status in ("blocked", "scheduled"):

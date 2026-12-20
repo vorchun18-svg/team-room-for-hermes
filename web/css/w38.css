@@ -119,6 +119,28 @@
   min-width: 0;
 }
 .w38-need__acts .btn { flex: 0 0 auto; }
+/* 1.15.3: «исполнитель не запускается» — выбор участника + две кнопки. */
+.w38-need__select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 2px 8px;
+  border: 1px solid var(--ui-stroke-secondary, var(--border));
+  border-radius: var(--radius-md, 8px);
+  background: var(--ui-bg-primary, var(--surface, var(--background)));
+  color: var(--ui-text-primary, var(--foreground));
+  font: inherit;
+  font-size: var(--text-xs, 11px);
+}
+.w38-need__fix {
+  padding: 6px 8px;
+  border-left: 2px solid var(--warn, var(--ui-stroke-secondary, var(--border)));
+  border-radius: 4px;
+  background: var(--ui-bg-quaternary, var(--surface-2, transparent));
+  color: var(--ui-text-secondary, var(--text-muted));
+  line-height: 1.45;
+}
 
 /* ── Вопросы в основном поле: крупно, без свода ────────────────────────── */
 

@@ -207,6 +207,59 @@ export function blockedCardActions(deps = {}) {
 
   function closeForm() { formHost.textContent = ''; }
 
+  // 1.15.3: «исполнитель не запускается» — вместо общих кнопок (в т.ч.
+  // «Продолжить», которая крутила цикл падений) честные две: передать
+  // готовому участнику или повторить после исправления.
+  if (card.executor_not_starting === true) {
+    const profiles = Array.isArray(card.ready_profiles) ? card.ready_profiles
+      .filter((p) => p && String(p.profile || '').trim()) : [];
+    const reason = String(card.reason_text || 'причина не распознана — смотрите журнал исполнителя').trim();
+    const fix = String(card.what_to_do || '').trim();
+    const box0 = h('div', { class: 'req-reply__executor' },
+      h('div', { class: 'small req-reply__executor-reason', 'data-executor-reason': '1' },
+        'Исполнитель не запускается: ' + reason),
+      fix ? h('div', { class: 'small muted req-reply__executor-fix', 'data-executor-fix': '1' }, fix) : null);
+    const pick = h('select', { class: 'req-reply__select', 'aria-label': 'Кому передать карточку' });
+    if (!profiles.length) {
+      const empty = h('option', { value: '' }, 'Нет готовых участников');
+      empty.disabled = true;
+      empty.selected = true;
+      pick.appendChild(empty);
+    } else {
+      for (const p of profiles) {
+        pick.appendChild(h('option', { value: String(p.profile) }, String(p.label || p.profile)));
+      }
+    }
+    const reassign = h('button', {
+      type: 'button', class: 'btn btn--primary btn--sm', 'data-blocked-action': 'reassign-ready',
+      title: 'Передать карточку участнику с готовым профилем и снять паузу',
+    }, 'Передать другому исполнителю');
+    reassign.addEventListener('click', async () => {
+      if (reassign.disabled) return;
+      const profile = String(pick.value || '').trim();
+      if (!profile) { toast('Выберите участника с готовым профилем', 'warn'); return; }
+      reassign.disabled = true;
+      const ok = await run('reassign', { action: 'reassign', task_id: taskId, profile },
+        'Карточка передана: ' + profile);
+      if (!ok) reassign.disabled = false;
+    });
+    const retry = h('button', {
+      type: 'button', class: 'btn btn--secondary btn--sm', 'data-blocked-action': 'retry-after-fix',
+      title: 'Повторить запуск, только если причина устранена',
+    }, 'Повторить после исправления');
+    retry.addEventListener('click', async () => {
+      if (retry.disabled) return;
+      retry.disabled = true;
+      const ok = await run('retry', { action: 'retry_after_fix', task_id: taskId },
+        'Карточка перезапущена после исправления');
+      if (!ok) retry.disabled = false;
+    });
+    box.appendChild(h('div', { class: 'req-reply__executor-acts' }, pick, reassign, retry));
+    box.appendChild(formHost);
+    box0.appendChild(box);
+    return box0;
+  }
+
   /** Поле указания с микрофоном: набрал или надиктовал — «Отправить». */
   function instructForm() {
     const area = h('textarea', {

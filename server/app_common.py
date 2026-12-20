@@ -114,8 +114,12 @@ ACTION_ALLOWED = ("dispatch", "comment", "answer", "unblock", "reassign", "rewor
                   # правилом темы, возвращается в список (отметка в реестре ответов).
                   # 1.15.2: «Вернуть» согласие/автоподтверждение из свёрнутой строки
                   # «Принято, передано руководителю» (target{kind,id}).
-                  "question_unrepeat", "consent_undo")
+                  "question_unrepeat", "consent_undo",
+                  # 1.15.3: «Повторить после исправления» — перезапуск карточки,
+                  # остановившейся серией падений, только когда причина устранена.
+                  "retry_after_fix")
 ACTION_REQUIRED = {"answer": ("question_id",), "reassign": ("task_id", "profile"),
+                   "retry_after_fix": ("task_id",),
                    "answer_remind": ("question_id",), "step_drop": ("step_id",),
                    "step_agree": ("step_id",), "step_comment": ("step_id",),
                    "step_move": ("step_id",), "decision": ("decision_id",),

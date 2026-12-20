@@ -135,6 +135,17 @@ class ProjectRoutes:
             detail["board_column"] = lc.get("column") or detail.get("board_column")
             detail["stage_reason"] = lc.get("stage_reason") or ""
             detail["allowed_moves"] = board_mod.allowed_moves(detail.get("board_column"))
+            # 1.15.3: готовность исполнителей открытых карточек (навыки) — для
+            # экрана задачи и проверки «без тупиков».
+            try:
+                try:
+                    from . import executor_health as exec_mod
+                except ImportError:         # pragma: no cover - плоский импорт
+                    import executor_health as exec_mod  # type: ignore
+                exec_mod.readiness_for_detail(self.cfg, room.get("board") or self.board,
+                                              detail, room)
+            except Exception as exc:        # noqa: BLE001 - готовность вторична
+                self.log.warning("готовность исполнителей %s: %s" % (rid, exc))
             conds = lc.get("conditions") if isinstance(lc.get("conditions"), dict) else {}
             if isinstance(conds.get("open"), dict):
                 detail["open_counts"] = dict(conds["open"])

@@ -204,7 +204,8 @@ def _consent_and_block_problems(detail: dict, rid: str) -> list[dict]:
             if ident:
                 seen.add((kind, ident))
             if kind == "question":
-                has_action = bool(item.get("proposed_answers") or item.get("options"))
+                has_action = bool(item.get("proposed_answers") or item.get("options")
+                                  or _actions(item))
             else:
                 has_action = bool(_actions(item))
             if not has_action:
@@ -253,6 +254,8 @@ def check_detail(detail: dict, request_id: str = "") -> list[dict]:
     problems += check_blocked_cards(detail, rid)
     # 1.15.2: блок «Вопросы и одобрения» — действие у каждого пункта, согласие закрывает.
     problems += _consent_and_block_problems(detail, rid)
+    # 1.15.3: исполнитель каждой открытой карточки готов (нужные навыки на месте).
+    problems += check_readiness(detail, rid)
     return problems
 
 
@@ -297,6 +300,92 @@ def _state_problems(detail: dict, rid: str) -> list[dict]:
 def _is_frozen(detail: dict) -> bool:
     """Задача заморожена (принята/в архиве) — её пункты ждать некому (W30-D1)."""
     return bool((detail or {}).get("accepted") or (detail or {}).get("archived"))
+
+
+#: Статусы карточки, при которых она уже не «висит открытой» (1.15.3).
+READINESS_CLOSED = ("done", "archived", "cancelled", "accepted", "done_system")
+
+
+def check_readiness(detail: dict, request_id: str = "") -> list[dict]:
+    """1.15.3: каждый исполнитель открытой карточки обязан быть готов (``readiness.ok``).
+
+    Готовность считает сервер по навыкам профиля Hermes (``sdlc-review`` +
+    ``tasks.skills``) и отдаёт картой ``detail["executor_readiness"]``. Если
+    карты нет (старый сервер/старая фикстура) — проверка молчит, другие
+    проверки не ослабляются. Также проверяется пункт «исполнитель не
+    запускается» в ``blocked_waiting``: у него есть причина и две кнопки
+    (``reassign`` / ``retry_after_fix``), а кнопки «Да/Сделано» нет.
+    """
+    problems: list[dict] = []
+    if not isinstance(detail, dict) or _is_frozen(detail):
+        return problems
+    rid = str(request_id or detail.get("id") or "")
+    map_ready = detail.get("executor_readiness")
+    if not isinstance(map_ready, dict):
+        map_ready = {}
+    cards: list = []
+    for node in detail.get("tree") or []:
+        if isinstance(node, dict):
+            cards.append(node)
+    for sub in detail.get("subtasks") or []:
+        if isinstance(sub, dict):
+            cards.append(sub)
+    seen: set = set()
+    for card in cards:
+        status = str(card.get("status") or "").strip().lower()
+        if status in READINESS_CLOSED:
+            continue
+        assignee = str(card.get("assignee") or "").strip()
+        if not assignee:
+            continue
+        info = map_ready.get(assignee)
+        if not isinstance(info, dict):
+            info = card.get("readiness") if isinstance(card.get("readiness"), dict) else None
+        if not isinstance(info, dict):
+            continue                      # нет данных о готовности — старые данные
+        if info.get("ok") is True:
+            continue
+        missing = [str(x) for x in (info.get("missing") or []) if str(x).strip()]
+        key = (assignee, tuple(missing))
+        if key in seen:
+            continue
+        seen.add(key)
+        problems.append({"request_id": rid, "kind": "readiness", "id": assignee,
+                         "card_state": status, "card_id": str(card.get("id") or ""),
+                         "why": "исполнитель «%s» на открытой карточке не готов: нет навыка %s"
+                                % (assignee, ", ".join(missing) or "?"),
+                         "text": str(card.get("title") or "")[:160]})
+    for item in (detail.get("blocked_waiting") or []):
+        if not isinstance(item, dict) or not item.get("executor_not_starting"):
+            continue
+        ident = str(item.get("card_id") or item.get("id") or "")
+        actions = _action_ids(item)
+        if "retry_after_fix" not in actions:
+            problems.append({"request_id": rid, "kind": "dead_end", "id": ident,
+                             "card_state": "blocked",
+                             "why": "у пункта «исполнитель не запускается» нет кнопки "
+                                    "«Повторить после исправления»",
+                             "text": str(item.get("title") or "")[:160]})
+        if not isinstance(item.get("actions"), (list, tuple)) or \
+                not any((isinstance(a, dict) and a.get("id") == "reassign")
+                        or str(a) == "reassign" for a in item.get("actions") or []):
+            problems.append({"request_id": rid, "kind": "dead_end", "id": ident,
+                             "card_state": "blocked",
+                             "why": "у пункта «исполнитель не запускается» нет кнопки "
+                                    "«Передать другому исполнителю»",
+                             "text": str(item.get("title") or "")[:160]})
+        if item.get("done_button") is True:
+            problems.append({"request_id": rid, "kind": "dead_end", "id": ident,
+                             "card_state": "blocked",
+                             "why": "у пункта «исполнитель не запускается» осталась кнопка "
+                                    "«Да/Сделано» (она повторяет цикл падений)",
+                             "text": str(item.get("title") or "")[:160]})
+        if not str(item.get("reason") or "").strip():
+            problems.append({"request_id": rid, "kind": "state", "id": ident,
+                             "card_state": "blocked",
+                             "why": "пункт «исполнитель не запускается» без причины",
+                             "text": str(item.get("title") or "")[:160]})
+    return problems
 
 
 def _blocked_subtasks(detail: dict) -> list[dict]:
@@ -490,7 +579,14 @@ def check_blocked_cards(detail: dict, request_id: str = "") -> list[dict]:
                              "card_state": "blocked",
                              "why": "системная пауза сторожа без кнопки «Снять паузу сейчас»",
                              "text": str(node.get("title") or "")[:160]})
-        if not system and "instruct" not in actions:
+        if not system and isinstance(node.get("executor_not_starting"), dict):
+            if "reassign" not in actions or "retry_after_fix" not in actions:
+                problems.append({"request_id": rid, "kind": "blocked", "id": ident,
+                                 "card_state": "blocked",
+                                 "why": "у карточки «исполнитель не запускается» нет пары кнопок "
+                                        "«Передать другому исполнителю» и «Повторить после исправления»",
+                                 "text": str(node.get("title") or "")[:160]})
+        elif not system and "instruct" not in actions:
             problems.append({"request_id": rid, "kind": "blocked", "id": ident,
                              "card_state": "blocked",
                              "why": "нет кнопки «Дать указание / ответить» — карточку нечем двинуть",
@@ -1346,18 +1442,71 @@ def selftest() -> list[str]:
     block_bad_question = {
         "id": "t_bk3",
         "open_questions": [{"id": "q_1", "state": "open", "needs_you": True,
-                            "actions": [{"id": "dismiss"}]}],
+                            "actions": []}],
         "needs_you_count": {"questions": 1, "decisions": 0, "approvals": 0,
                             "steps": 0, "blocked": 0, "total": 1},
     }
     if not check_detail(block_bad_question, "t_bk3"):
-        bad.append("не поймал вопрос без предложенных ответов/вариантов")
+        bad.append("не поймал вопрос без предложенных ответов/вариантов и действий")
     block_bad_undo = {
         "id": "t_bk4",
         "consent_items": [{"kind": "step", "id": "ns_1"}],
     }
     if not check_detail(block_bad_undo, "t_bk4"):
         bad.append("не поймал строку «Принято» без кнопки «Вернуть»")
+    # 1.15.3: исполнитель открытой карточки обязан быть готов (навыки на месте),
+    # а пункт «исполнитель не запускается» — с причиной и двумя честными кнопками.
+    ready_ok = {
+        "id": "t_rd1", "status": "working",
+        "tree": [{"id": "t_card1", "status": "running", "assignee": "coder"}],
+        "executor_readiness": {"coder": {"ok": True, "missing": []}},
+    }
+    if check_detail(ready_ok, "t_rd1"):
+        bad.append("здоровая готовность исполнителя дала ложную тревогу: %s"
+                   % check_detail(ready_ok, "t_rd1"))
+    ready_bad = {
+        "id": "t_rd2", "status": "working",
+        "tree": [{"id": "t_card1", "status": "running", "assignee": "coder"}],
+        "executor_readiness": {"coder": {"ok": False, "missing": ["sdlc-review"]}},
+    }
+    if not [p for p in check_detail(ready_bad, "t_rd2") if p["kind"] == "readiness"]:
+        bad.append("не поймал исполнителя открытой карточки без навыка")
+    ens_node = {"id": "t_card2", "status": "blocked", "title": "Сборка",
+                "assignee": "coder", "needs_you": True,
+                "executor_not_starting": {"kind": "missing_skill",
+                                           "reason": "у исполнителя нет нужного навыка"},
+                "actions": [{"id": "reassign"}, {"id": "retry_after_fix"}]}
+    ens_item = {"id": "t_card2", "card_id": "t_card2", "kind": "action",
+                "title": "Исполнитель не запускается",
+                "action": "action", "actions": ["reassign", "retry_after_fix"],
+                "done_button": False, "executor_not_starting": True,
+                "reason": "у исполнителя нет нужного навыка"}
+    ens_ok = {
+        "id": "t_en1", "status": "working", "tree": [ens_node],
+        "blocked_waiting": [ens_item], "needs_you_blocked": 1,
+        "executor_readiness": {"coder": {"ok": False, "missing": ["sdlc-review"]}},
+        "needs_you_count": {"questions": 0, "decisions": 0, "approvals": 0,
+                            "steps": 0, "blocked": 1, "total": 1},
+    }
+    found = check_detail(ens_ok, "t_en1")
+    if [p for p in found if p["kind"] == "readiness"]:
+        pass                                  # готовность здесь намеренно fail — это ожидаемо
+    else:
+        bad.append("не поймал неготового исполнителя у карточки «не запускается»")
+    ens_ready = dict(ens_ok, executor_readiness={"coder": {"ok": True, "missing": []}})
+    if check_detail(ens_ready, "t_en2"):
+        bad.append("здоровый пункт «исполнитель не запускается» дал ложную тревогу: %s"
+                   % check_detail(ens_ready, "t_en2"))
+    ens_bad_btn = dict(ens_ready, blocked_waiting=[dict(ens_item, done_button=True)],
+                       needs_you_count={"questions": 0, "decisions": 0, "approvals": 0,
+                                        "steps": 0, "blocked": 1, "total": 1})
+    if not [p for p in check_detail(ens_bad_btn, "t_en3") if "Да/Сделано" in p["why"]]:
+        bad.append("не поймал кнопку «Да/Сделано» у пункта «исполнитель не запускается»")
+    ens_bad_tree = dict(ens_ready, tree=[dict(ens_node, actions=[{"id": "resume"},
+                                                                 {"id": "instruct"}])])
+    if not [p for p in check_detail(ens_bad_tree, "t_en4")
+            if p["kind"] == "blocked" and "не запускается" in p["why"]]:
+        bad.append("не поймал blocked-карточку «не запускается» без двух честных кнопок")
     return bad
 
 

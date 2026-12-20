@@ -41,6 +41,11 @@ try:  # W29-P2 п.2: системная пауза сторожа — не «ж�
 except ImportError:  # pragma: no cover
     import stale as _stale  # type: ignore
 
+try:  # 1.15.3: «исполнитель не запускается» — чтение журнала воркера и попыток
+    from . import executor_health as _executor
+except ImportError:  # pragma: no cover
+    import executor_health as _executor  # type: ignore
+
 # --- раскладка по файлам: перенесённые имена доступны отсюда, как и раньше ---
 try:
     from .engine_db import (ACTIVE, CLOSED, EVENT_TEXT, EngineError, FAILED_STATUS, MAX_DEPTH, MAX_NODES,
@@ -431,6 +436,12 @@ def _load(cfg, board, root_id, room=None, extra_cards=None, enabled=None, answer
     with _conn(cfg, board) as con:
         ctx = _collect(con, root_id)
         nodes = _tree(ctx, room_dict, extra, cfg, board)
+        # 1.15.3: карточка, остановившаяся серией падений, получает честный
+        # диагноз (журнал воркера + готовность навыков) до разметки кнопок.
+        try:
+            _executor.attach_nodes(cfg, board, con, nodes, ctx, room_dict)
+        except Exception:                   # noqa: BLE001 - диагноз вторичен
+            pass
         # W29-P2 п.2: системная пауза сторожа моделей — отдельным полем `hold`,
         # чтобы интерфейс и счётчики не считали её «ждёт вашего решения».
         try:

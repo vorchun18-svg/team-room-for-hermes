@@ -697,6 +697,10 @@ class WriteRoutes:
             # W23-MG1 §2.8: действия над ОДНОЙ карточкой — остановить работу, продолжить,
             # сменить модель. Свой обработчик: тело другое (task_id, model, provider, note).
             return self._card_action(room, rec, rid, body, action)
+        if action == "retry_after_fix":
+            # 1.15.3: «Повторить после исправления» — не делать работы, пока причина
+            # «исполнитель не запускается» (нет навыка / профиль не готов) ещё есть.
+            return self._retry_after_fix_action(room, rec, rid, dict(body))
         kw: dict = {}
         for field in ("task_id", "question_id", "profile", "step_id", "decision_id"):
             if field in body and body.get(field) is not None:
@@ -3072,6 +3076,46 @@ class WriteRoutes:
         return 200, payload, {"Cache-Control": "no-store"}
 
     # --- карточка: остановить / продолжить / сменить модель (W23-MG1 §2.8) ---
+
+    def _retry_after_fix_action(self, room: dict, rec: dict, rid: str, body: dict):
+        """``{action:"retry_after_fix", task_id}`` — повторить, только если причина устранена.
+
+        Причина «исполнитель не запускается» проверяется чтением (``mode=ro``):
+        если профиль всё ещё не готов (нет навыка) — 409 с честным текстом и
+        никакой работы; если причина устранена (или её не было) — штатный
+        перезапуск карточки через ``engine_write`` (`retry`: unblock/promote).
+        """
+        task_id = body.get("task_id")
+        if not isinstance(task_id, str) or not TASK_ID_RE.fullmatch(task_id.strip()):
+            raise err(400, "Нужен task_id карточки (t_ и 8 hex-символов)", field="task_id")
+        task_id = task_id.strip()
+        board = room.get("board") or self.board
+        try:
+            self.mod("engine_write").assert_owned(self.cfg, board, rid, task_id)
+        except Exception as exc:            # noqa: BLE001 - чужое дерево/нет карточки → 404
+            raise err(404, "Карточка не из этого запроса", task_id=task_id) from exc
+        try:
+            try:
+                from . import executor_health as exec_mod
+            except ImportError:             # pragma: no cover - плоский импорт
+                import executor_health as exec_mod  # type: ignore
+            diag = exec_mod.diagnose_card(self.cfg, board, task_id, room)
+        except Exception:                   # noqa: BLE001 - проверка вторична
+            exec_mod, diag = None, None
+        if isinstance(diag, dict) and not (diag.get("readiness") or {}).get("ok"):
+            message = exec_mod.guard_message(diag)
+            raise err(409, message, code="executor_not_ready", task_id=task_id,
+                      assignee=diag.get("assignee") or "",
+                      reason_kind=diag.get("kind") or "",
+                      reason=diag.get("reason") or "",
+                      missing=(diag.get("readiness") or {}).get("missing") or [])
+        with self.engine():
+            res = self.call("engine_write", "act",
+                            ((self.cfg, board, rid, "retry"), {"task_id": task_id})) or {}
+        payload = dict(res) if isinstance(res, dict) else {}
+        payload.update({"ok": True, "action": "retry_after_fix", "task_id": task_id,
+                        "message": "Карточка перезапущена после исправления."})
+        return 200, payload, {"Cache-Control": "no-store"}
 
     def _card_action(self, room: dict, rec: dict, rid: str, body: dict, action: str):
         """Действия над одной карточкой запроса: остановить, продолжить, сменить модель.

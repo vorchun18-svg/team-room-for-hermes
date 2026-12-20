@@ -710,6 +710,9 @@ def mark_blocked_actions(nodes) -> int:
     Один список действий на сервер, интерфейс и проверку «без тупиков»: если у
     узла нет кнопок, `tools/check_dead_ends.py` это увидит. Системная пауза
     сторожа получает только «Снять паузу сейчас» — остальное сделает сторож.
+    Карточка с диагнозом «исполнитель не запускается» вместо общих кнопок
+    получает две честные: «Передать другому исполнителю» и «Повторить после
+    исправления» (1.15.3).
     Возвращает число размеченных узлов.
     """
     marked = 0
@@ -721,6 +724,10 @@ def mark_blocked_actions(nodes) -> int:
         if is_system_pause(node):
             node["actions"] = [{"id": "resume", "label": "Снять паузу сейчас", "kind": "system"}]
             node["needs_you"] = False
+        elif isinstance(node.get("executor_not_starting"), dict):
+            node["actions"] = [{"id": "reassign", "label": "Передать другому исполнителю"},
+                               {"id": "retry_after_fix", "label": "Повторить после исправления"}]
+            node["needs_you"] = True
         else:
             node["actions"] = [{"id": ident} for ident in BLOCKED_ACTIONS]
             node["needs_you"] = True
@@ -778,6 +785,33 @@ def blocked_waiting(detail) -> list:
             continue                      # по этой карточке уже есть плашка лимита
         if cid:
             seen.add(cid)
+        diag = node.get("executor_not_starting") \
+            if isinstance(node.get("executor_not_starting"), dict) else None
+        if diag:
+            reason = str(diag.get("reason") or "причина не распознана")
+            what = str(diag.get("what_to_do") or "")
+            title = str(diag.get("title") or "Исполнитель не запускается")
+            instruction = ("Причина: %s. %s" % (reason, what)).strip()
+            ready = [row for row in (diag.get("ready_profiles") or [])
+                     if isinstance(row, dict) and row.get("profile")]
+            row = {"id": cid, "title": title,
+                   "assignee": str(diag.get("assignee") or node.get("assignee") or ""),
+                   "actions": ["reassign", "retry_after_fix"], "kind": "action", "card_id": cid,
+                   "instruction": instruction, "who": "owner", "done_button": False,
+                   "custom_answer": False, "yes_label": "", "no_label": "",
+                   "block_kind": "executor_not_starting",
+                   "blocking": True,
+                   "executor_not_starting": True,
+                   "reason_kind": str(diag.get("kind") or "unknown"),
+                   "reason": reason,
+                   "exception": str(diag.get("exception") or ""),
+                   "what_to_do": what,
+                   "failures": int(diag.get("failures") or 0),
+                   "limit": int(diag.get("limit") or 0),
+                   "readiness": dict(diag.get("readiness") or {}),
+                   "ready_profiles": ready}
+            out.append(row)
+            continue
         reason = str(node.get("last_failure_error") or "").strip()
         if not reason:
             reason = str(node.get("blocked_reason") or node.get("block_reason") or "").strip()

@@ -393,14 +393,24 @@ export function blockedCards(details, o = {}) {
       if (!node || node.status !== 'blocked' || seen.has(node.id)) continue;
       if (!includeSystem && isSystemPause(node)) continue;
       seen.add(node.id);
+      const diag = node.executor_not_starting && typeof node.executor_not_starting === 'object'
+        ? node.executor_not_starting : null;
       out.push({
         task_id: node.id,
         text: String(node.title || 'Заблокированная задача'),
-        hint: String(node.summary_md || '').trim(),
+        hint: String(diag
+          ? ('Причина: ' + String(diag.reason || 'причина не распознана') + '. ' + String(diag.what_to_do || '')).trim()
+          : (node.summary_md || '')).trim(),
         request_id: detail.id || null,
         request_title: String(detail.title || ''),
         assignee: node.assignee || null,
         since: node.started_at || null,
+        executor_not_starting: diag ? true : false,
+        reason_kind: diag ? String(diag.kind || '') : '',
+        reason_text: diag ? String(diag.reason || '') : '',
+        what_to_do: diag ? String(diag.what_to_do || '') : '',
+        ready_profiles: diag && Array.isArray(diag.ready_profiles) ? diag.ready_profiles : [],
+        readiness: diag ? diag.readiness : null,
       });
     }
     // W38 K2/критик-фикс: заблокированные подзадачи проекта (в т.ч. сироты вне
