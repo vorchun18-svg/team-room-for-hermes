@@ -1023,7 +1023,13 @@ def apply_policy(cfg, room, rid: str, detail: dict, rec: dict | None = None,
                 queue_state["card_id"] = created_id or queue_state.get("card_id") or ""
                 queue_state["policy"] = policy_why if not queue_state["card_id"] else "ok"
             req["queue"] = queue_state
-        elif queue_state:
+        elif queue_state and (queue_state.get("items") or queue_state.get("signature")
+                              or queue_state.get("card_id") or queue_state.get("policy")):
+            # W42: пустая очередь с прежним ``at`` — уже каноническая запись.
+            # Раньше сюда попадало любое непустое словарь-состояние, и чтение
+            # переписывало importance.json с новым ``at`` на каждом GET: mtime
+            # менялся → отпечаток read_cache менялся → «Сегодня» пересобиралась
+            # заново на каждом запросе (тёплый ответ 3,4 с вместо 0,01 с).
             req["queue"] = {"at": now, "items": [], "signature": "", "card_id": "", "policy": ""}
 
     # --- прозрачный список «Решил руководитель (N)» ---------------------------

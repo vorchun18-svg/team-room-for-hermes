@@ -321,7 +321,12 @@ def _read_first_text(cfg, profile: str, sid: str) -> str:
 
 
 def _session_meta(cfg, profile: str, sid: str) -> dict:
-    """Строка ``sessions``: время начала/конца, счётчики."""
+    """Строка ``sessions``: время начала/конца, счётчики (кеш по свежести файла)."""
+    return _cached("meta", (str(profile), str(sid), _db_stamp(cfg, profile)),
+                   lambda: _read_session_meta(cfg, profile, sid))
+
+
+def _read_session_meta(cfg, profile: str, sid: str) -> dict:
     con = _connect_state(cfg, profile)
     if con is None:
         return {}
@@ -336,6 +341,139 @@ def _session_meta(cfg, profile: str, sid: str) -> dict:
         return {}
     return {"started_at": wl._int(row["started_at"]), "ended_at": wl._int(row["ended_at"]),
             "messages": wl._int(row["message_count"]), "tools": wl._int(row["tool_call_count"])}
+
+
+def _session_metas(cfg, profile: str, sids: list) -> dict:
+    """Меты набора сессий одним запросом (W42: вместо запроса на каждую сессию)."""
+    sids = [str(s) for s in sids if str(s)]
+    out: dict = {}
+    if not sids:
+        return out
+    stamp = _db_stamp(cfg, profile)
+    pending: list = []
+    for sid in sids:
+        key = ("meta", str(profile), str(sid), stamp)
+        if key in _SCAN:
+            out[sid] = dict(_SCAN[key] or {})
+        else:
+            pending.append(sid)
+    if not pending:
+        return out
+    con = _connect_state(cfg, profile)
+    if con is None:
+        return out
+    try:
+        for start in range(0, len(pending), 400):
+            chunk = pending[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            rows = con.execute(
+                "SELECT id, started_at, ended_at, message_count, tool_call_count "
+                "FROM sessions WHERE id IN (%s)" % marks, tuple(chunk)).fetchall()
+            for row in rows:
+                out[str(row["id"])] = {
+                    "started_at": wl._int(row["started_at"]),
+                    "ended_at": wl._int(row["ended_at"]),
+                    "messages": wl._int(row["message_count"]),
+                    "tools": wl._int(row["tool_call_count"])}
+    except Exception:                        # noqa: BLE001 - старая схема
+        for sid in pending:
+            try:
+                out[sid] = _read_session_meta(cfg, profile, sid)
+            except Exception:                # noqa: BLE001
+                out[sid] = {}
+    finally:
+        con.close()
+    for sid in pending:
+        _SCAN[("meta", str(profile), str(sid), stamp)] = dict(out.get(sid) or {})
+    return out
+
+
+def _recent_sessions_bulk(cfg, profile: str, after: int, limit: int) -> list[dict]:
+    """Последние сессии профиля разом (для запасного поиска по всем карточкам дерева).
+
+    W42: раньше на каждую карточку шёл отдельный запрос к ``sessions`` и по запросу
+    на каждую кандидат-сессию (``_first_user_text``) — на дереве из 134 карточек
+    это больше тысячи обращений к ``state.db``. Здесь один запрос на профиль.
+    """
+    con = _connect_state(cfg, profile)
+    if con is None:
+        return []
+    try:
+        rows = con.execute(
+            "SELECT id, started_at, ended_at, last_activity_at, message_count, tool_call_count "
+            "FROM sessions WHERE started_at >= ? ORDER BY started_at DESC LIMIT ?",
+            (int(after), max(1, int(limit)))).fetchall()
+    except Exception:                        # noqa: BLE001 - старая схема без счётчиков
+        try:
+            rows = con.execute(
+                "SELECT id, started_at, last_activity_at FROM sessions "
+                "WHERE started_at >= ? ORDER BY started_at DESC LIMIT ?",
+                (int(after), max(1, int(limit)))).fetchall()
+        except Exception:                    # noqa: BLE001 - совсем старая схема
+            rows = []
+    finally:
+        con.close()
+    out: list[dict] = []
+    for r in rows:
+        item = {"id": str(r["id"]), "started_at": wl._int(r["started_at"]),
+                "last_activity_at": wl._int(r["last_activity_at"])}
+        # мета для _session_meta-совместимого слияния (если колонки есть)
+        try:
+            item["_meta"] = {"started_at": wl._int(r["started_at"]),
+                             "ended_at": wl._int(r["ended_at"]),
+                             "messages": wl._int(r["message_count"]),
+                             "tools": wl._int(r["tool_call_count"])}
+        except Exception:                    # noqa: BLE001
+            pass
+        out.append(item)
+    return out
+
+
+def _first_user_texts(cfg, profile: str, sids: list) -> dict:
+    """Первые реплики пользователя для набора сессий — одним запросом на пачку.
+
+    Возвращает ``{session_id: content}``. Результат кладём в тот же кеш «first»,
+    что и одиночное чтение: следующие вызовы не трогают ``state.db``.
+    """
+    sids = [str(s) for s in sids if str(s)]
+    out: dict = {sid: "" for sid in sids}
+    if not sids:
+        return out
+    stamp = _db_stamp(cfg, profile)
+    pending: list = []
+    for sid in sids:
+        key = ("first", str(profile), str(sid), stamp)
+        if key in _SCAN:
+            out[sid] = str(_SCAN[key] or "")
+        else:
+            pending.append(sid)
+    if not pending:
+        return out
+    con = _connect_state(cfg, profile)
+    if con is None:
+        return out
+    try:
+        for start in range(0, len(pending), 400):   # SQLite: ≤ ~999 параметров
+            chunk = pending[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            rows = con.execute(
+                "SELECT m.session_id AS sid, m.content AS content FROM messages m "
+                "JOIN (SELECT session_id, MIN(id) AS mid FROM messages "
+                "      WHERE role = 'user' AND session_id IN (%s) GROUP BY session_id) f "
+                "ON m.id = f.mid" % marks, tuple(chunk)).fetchall()
+            for row in rows:
+                out[str(row["sid"])] = str(row["content"] or "")
+    except Exception:                        # noqa: BLE001 - старая схема/индексы
+        for sid in pending:
+            try:
+                out[sid] = _read_first_text(cfg, profile, sid)
+            except Exception:                # noqa: BLE001
+                out[sid] = ""
+    finally:
+        con.close()
+    for sid in pending:
+        _SCAN[("first", str(profile), str(sid), stamp)] = out.get(sid, "")
+    return out
 
 
 def _sessions(cfg, board: str, cards: dict) -> dict:
@@ -368,26 +506,72 @@ def _sessions(cfg, board: str, cards: dict) -> dict:
     by_card: dict = {}
     for sid, item in out.items():
         by_card.setdefault(item["card_id"], set()).add(sid)
+    # W42: запасной поиск «сессия упоминает карточку» — пачкой на профиль,
+    # а не по запросу на каждую карточку/сессию. Семантика прежняя: для каждой
+    # карточки берутся 8 последних сессий профиля с started_at >= base-900, и
+    # карточка считается найденной, если её id есть в первой реплике пользователя.
+    by_profile: dict = {}
     for cid, card in sorted(cards.items()):
         profile = str(card.get("assignee") or "")
         if not profile:
             continue
         base = wl._int(card.get("started_at")) or wl._int(card.get("created_at"))
+        by_profile.setdefault(profile, []).append((cid, max(0, base - 900)))
+    for profile, rows in by_profile.items():
+        min_after = min(after for _cid, after in rows)
         try:
-            recent = _recent_sessions(cfg, profile, after=max(0, base - 900))
+            stamp = _db_stamp(cfg, profile)
+            limit = min(2000, max(8, 8 * len(rows)))
+            sessions = _cached("recent_bulk", (profile, int(min_after), int(limit), stamp),
+                               lambda p=profile, a=min_after, l=limit:
+                               _recent_sessions_bulk(cfg, p, a, l))
         except Exception:                    # noqa: BLE001 - доска недоступна
-            recent = []
-        for session in recent:
-            sid = str(session.get("id") or "")
-            if not sid or sid in out:
-                continue
-            if cid and cid in _first_user_text(cfg, profile, sid):
-                out[sid] = {"session_id": sid, "profile": profile, "card_id": cid,
+            sessions = []
+        picked_by_card: dict = {}
+        candidates: list = []
+        seen_cand: set = set()
+        for cid, after in rows:
+            picked = [s for s in sessions
+                      if int(s.get("started_at") or 0) >= after][:8]
+            picked_by_card[cid] = picked
+            for session in picked:
+                sid = str(session.get("id") or "")
+                if sid and sid not in out and sid not in seen_cand:
+                    seen_cand.add(sid)
+                    candidates.append(sid)
+        try:
+            texts = _first_user_texts(cfg, profile, candidates) if candidates else {}
+        except Exception:                    # noqa: BLE001 - чтение сессий вторично
+            texts = {}
+        for cid, picked in picked_by_card.items():
+            for session in picked:
+                sid = str(session.get("id") or "")
+                if not sid or sid in out:
+                    continue
+                if cid and cid in str(texts.get(sid) or ""):
+                    item = {"session_id": sid, "profile": profile, "card_id": cid,
                             "source": "message", "started_at": session.get("started_at")}
-                by_card.setdefault(cid, set()).add(sid)
+                    if isinstance(session.get("_meta"), dict):
+                        item["_meta"] = dict(session["_meta"])
+                    out[sid] = item
+                    by_card.setdefault(cid, set()).add(sid)
+    missing: dict = {}
     for sid, item in out.items():
-        item.update({k: v for k, v in _session_meta(cfg, item["profile"], sid).items()
-                     if k not in item or not item.get(k)})
+        meta = item.pop("_meta", None)
+        if isinstance(meta, dict):
+            item.update({k: v for k, v in meta.items() if k not in item or not item.get(k)})
+        else:
+            missing.setdefault(str(item.get("profile") or ""), []).append(sid)
+    for profile, sids in missing.items():
+        if not profile:
+            continue
+        metas = _session_metas(cfg, profile, sids)
+        for sid in sids:
+            item = out.get(sid)
+            if not isinstance(item, dict):
+                continue
+            item.update({k: v for k, v in (metas.get(sid) or {}).items()
+                         if k not in item or not item.get(k)})
     return out
 
 
@@ -624,6 +808,8 @@ def registry_path(cfg, room_id) -> Path:
 #: Любая запись в `state.db` меняет mtime/размер → кеш сам становится недействительным,
 #: поэтому «устаревших» ответов не бывает: пока файл не менялся, ответ тот же.
 _SCAN: dict = {}
+#: W42: разобранные ``command_allowlist`` по (путь, sha1 текста) — YAML не парсим заново.
+_ALLOW_CACHE: dict = {}
 
 
 def _db_stamp(cfg, profile) -> tuple:
@@ -658,6 +844,7 @@ def _cached(kind: str, key: tuple, build):
 def reset_cache() -> None:
     """Сбросить кеш чтения сессий (тесты, ручная перепроверка)."""
     _SCAN.clear()
+    _ALLOW_CACHE.clear()
 
 
 def _registry(cfg, room_id) -> dict:
@@ -803,17 +990,33 @@ def _find_command(calls: list, kind: str) -> tuple:
     return "", ""
 
 
-def _session_messages(cfg, profile: str, sid: str, limit: int = MAX_ROWS) -> list:
-    """Последние строки сессии (``mode=ro``): только ассистент и результаты инструментов."""
+def _session_messages(cfg, profile: str, sid: str, limit: int = MAX_ROWS,
+                      blocks_only: bool = False) -> list:
+    """Последние строки сессии (``mode=ro``): только ассистент и результаты инструментов.
+
+    W42: ``blocks_only=True`` отдаёт только ассистентские реплики с вызовами
+    инструментов и результаты, в которых есть слово ``BLOCKED``. Раньше на каждую
+    сессию дерева читались все реплики (до 400 строк) и каждая разбиралась как
+    JSON — на 333 сессиях это 0,8 с только на ``json.loads``.
+    """
     con = _connect_state(cfg, profile)
     if con is None:
         return []
     try:
-        rows = con.execute(
-            "SELECT id, role, content, tool_calls, tool_name, timestamp FROM messages "
-            "WHERE session_id = ? AND role IN ('assistant', 'tool') "
-            "AND COALESCE(active, 1) = 1 AND COALESCE(compacted, 0) = 0 "
-            "ORDER BY id DESC LIMIT ?", (sid, max(1, int(limit)))).fetchall()
+        if blocks_only:
+            rows = con.execute(
+                "SELECT id, role, content, tool_calls, tool_name, timestamp FROM messages "
+                "WHERE session_id = ? AND ("
+                "  (role = 'assistant' AND TRIM(COALESCE(tool_calls, '')) NOT IN ('', '[]', 'null'))"
+                "  OR (role = 'tool' AND (content GLOB '*BLOCKED:*' OR content GLOB '*BLOCKED (*'))"
+                ") AND COALESCE(active, 1) = 1 AND COALESCE(compacted, 0) = 0 "
+                "ORDER BY id DESC LIMIT ?", (sid, max(1, int(limit)))).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT id, role, content, tool_calls, tool_name, timestamp FROM messages "
+                "WHERE session_id = ? AND role IN ('assistant', 'tool') "
+                "AND COALESCE(active, 1) = 1 AND COALESCE(compacted, 0) = 0 "
+                "ORDER BY id DESC LIMIT ?", (sid, max(1, int(limit)))).fetchall()
     except Exception:                       # noqa: BLE001 - старая схема
         rows = []
     finally:
@@ -866,7 +1069,7 @@ def _parse_blocks(cfg, profile: str, sid: str) -> list[dict]:
     """Все блокировки сессии — по порядку, как они случились (без привязки к карточке)."""
     out: list[dict] = []
     calls: list = []
-    for row in _session_messages(cfg, profile, sid):
+    for row in _session_messages(cfg, profile, sid, blocks_only=True):
         role = str(row["role"] or "")
         if role == "assistant":
             calls = wl.tool_calls(row["tool_calls"]) or calls
@@ -946,6 +1149,44 @@ def actions_for(mode: str, state: str) -> list[dict]:
 
 
 
+def _read_blocked_session_ids(cfg, profile: str, sids: list):
+    """Сессии из набора, где есть строка ``tool`` со словом ``BLOCKED`` (один запрос)."""
+    con = _connect_state(cfg, profile)
+    if con is None:
+        return set()
+    out: set = set()
+    try:
+        for start in range(0, len(sids), 400):
+            chunk = sids[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            rows = con.execute(
+                "SELECT DISTINCT session_id FROM messages WHERE role = 'tool' "
+                "AND session_id IN (%s) "
+                "AND (content GLOB '*BLOCKED:*' OR content GLOB '*BLOCKED (*') "
+                "AND COALESCE(active, 1) = 1 AND COALESCE(compacted, 0) = 0" % marks,
+                tuple(chunk)).fetchall()
+            out.update(str(r["session_id"]) for r in rows)
+    except Exception:                        # noqa: BLE001 - старая схема
+        return None
+    finally:
+        con.close()
+    return out
+
+
+def _blocked_session_ids(cfg, profile: str, sids):
+    """Кешированный ответ «в каких сессиях вообще есть блокировки».
+
+    W42: до этого каждая сессия дерева читалась и разбиралась целиком, хотя
+    блокировка есть в единицах сессий из сотен. Фильтр по слову ``BLOCKED``
+    отсекает пустые сессии одним SQL-запросом на профиль.
+    """
+    ordered = sorted(str(s) for s in sids if str(s))
+    if not ordered:
+        return set()
+    return _cached("has_blocks", (str(profile), tuple(ordered), _db_stamp(cfg, profile)),
+                   lambda: _read_blocked_session_ids(cfg, profile, ordered))
+
+
 def find(cfg, room, root_id: str, extra=None) -> list[dict]:
     """Найденные блокировки карточек запроса (без состояния — только факты)."""
     room = room if isinstance(room, dict) else {}
@@ -973,11 +1214,30 @@ def find(cfg, room, root_id: str, extra=None) -> list[dict]:
         by_card.setdefault(card_id, []).append((sid, profile))
     # у перезапущенной карточки бывает несколько прогонов (сессий) — `_sessions` уже
     # добирает их по первой реплике пользователя с id карточки
+    # W42: сначала одним запросом на профиль узнаём, в каких сессиях вообще есть
+    # блокировки; пустые сессии не разбираем (было 333 разбора на один /api/today).
+    by_profile: dict = {}
+    for pairs in by_card.values():
+        for sid, profile in pairs:
+            by_profile.setdefault(profile, set()).add(sid)
+    blocked_ids: dict = {}
+    unknown: set = set()
+    for profile, sids in by_profile.items():
+        try:
+            found_ids = _blocked_session_ids(cfg, profile, sids)
+        except Exception:                    # noqa: BLE001 - проверка вторична
+            found_ids = None
+        if found_ids is None:
+            unknown.add(profile)
+        else:
+            blocked_ids[profile] = found_ids
     found: dict = {}
     for card_id, pairs in sorted(by_card.items()):
         card = cards.get(card_id) or {}
         finished = str(card.get("status") or "") in FINISHED
         for sid, profile in pairs:
+            if profile not in unknown and sid not in blocked_ids.get(profile, set()):
+                continue                     # в сессии нет ни одной блокировки
             # «агент прямо написал о блокировке» — только по последней реплике, не догадка
             stopped = finished and bool(_SAYS_BLOCKED_RE.search(_final_text(cfg, profile, sid)))
             for block in _session_blocks(cfg, profile, sid, card_id):
@@ -1939,14 +2199,25 @@ def _registry_lock(cfg, room_id):
 
 
 def _read_allowlist(cfg, profile: str) -> list[str]:
-    """``command_allowlist`` профиля (только чтение, ``yaml.safe_load``)."""
+    """``command_allowlist`` профиля (только чтение, ``yaml.safe_load``).
+
+    W42: разбор YAML кешируется по содержимому файла. На каждом чтении детали
+    ``approval_gate.collect_grants`` читал конфиги всех участников комнаты заново
+    (88 разборов YAML на один /api/today — ~0,5 с). Файл маленький, поэтому
+    читаем текст и сверяем хеш: правка конфига видна сразу, без ожидания mtime.
+    """
     path = config_path(cfg, profile)
-    if not path.is_file():
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError:
         return []
+    key = (str(path), hashlib.sha1(text.encode("utf-8", "replace")).hexdigest())
+    hit = _ALLOW_CACHE.get(key)
+    if isinstance(hit, list):
+        return list(hit)
     try:
         import yaml                                        # noqa: PLC0415 - есть не всегда
-        with open(path, "r", encoding="utf-8-sig") as fh:
-            data = yaml.safe_load(fh) or {}
+        data = yaml.safe_load(text) or {}
     except Exception:                                       # noqa: BLE001 - конфиг мог быть пуст
         return _raw_allowlist(path)
     raw = data.get("command_allowlist") if isinstance(data, dict) else None
@@ -1957,8 +2228,13 @@ def _read_allowlist(cfg, profile: str) -> list[str]:
         except Exception:                                  # noqa: BLE001
             raw = []
     if not isinstance(raw, list):
-        return []
-    return [str(item) for item in raw if isinstance(item, str)]
+        clean: list = []
+    else:
+        clean = [str(item) for item in raw if isinstance(item, str)]
+    if len(_ALLOW_CACHE) > 128:
+        _ALLOW_CACHE.clear()
+    _ALLOW_CACHE[key] = list(clean)
+    return clean
 
 
 def _raw_allowlist(path: Path) -> list[str]:

@@ -702,7 +702,7 @@ class App(GuardRoutes, ReadRoutes, WriteRoutes, RoomOrderRoutes, SttRoutes):
                                                    rec.get("critic"), rec.get("answers")),
                     lambda detail, stored: self.mod("questions").shape(
                         detail, room_id=str(room.get("id") or room_id),
-                        cfg=self.cfg, stored=stored),
+                        cfg=self.cfg, stored=stored, persist=False),
                     room_id=room_id, log=self.log)
             except Exception as exc:  # noqa: BLE001 - повторы вторичны для вкладки
                 self.log.warning("бэклог: повторы задач %s: %s" % (room_id, exc))

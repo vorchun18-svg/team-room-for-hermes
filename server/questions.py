@@ -1528,7 +1528,7 @@ def card_title_of(text, titles) -> str:
     return best if score >= 2 else ""
 
 
-def shape(detail: dict, room_id: str = "", cfg=None, stored=None) -> dict:
+def shape(detail: dict, room_id: str = "", cfg=None, stored=None, persist: bool = True) -> dict:
     """Довести вопросы запроса до контракта W30 §1 (одно место для всех чтений).
 
     Делает: переписывание машинных формулировок для показа (:func:`humanize`),
@@ -1546,7 +1546,7 @@ def shape(detail: dict, room_id: str = "", cfg=None, stored=None) -> dict:
         detail["questions_summary"]["repeats"] = 0
         detail["questions_repeat"] = {"hidden_count": 0, "items": []}
         detail["stage_hint"] = ""
-        _attach_question_gate(detail, room_id, cfg, stored)
+        _attach_question_gate(detail, room_id, cfg, stored, persist=persist)
         return detail
     topics = read_topics(cfg, room_id) if (cfg is not None and room_id) else {}
     task_title = detail.get("title_short") or detail.get("title") or ""
@@ -1634,7 +1634,7 @@ def shape(detail: dict, room_id: str = "", cfg=None, stored=None) -> dict:
         detail["questions"] = visible
     detail["questions_summary"] = summary(visible, hidden, topics)
     detail["questions_summary"]["repeats"] = len(repeats)
-    _attach_question_gate(detail, room_id, cfg, stored)
+    _attach_question_gate(detail, room_id, cfg, stored, persist=persist)
     try:
         from . import stale as stale_mod
     except ImportError:  # pragma: no cover
@@ -1643,7 +1643,7 @@ def shape(detail: dict, room_id: str = "", cfg=None, stored=None) -> dict:
     return detail
 
 
-def _attach_question_gate(detail: dict, room_id: str, cfg, stored) -> None:
+def _attach_question_gate(detail: dict, room_id: str, cfg, stored, persist: bool = True) -> None:
     """W38-P2 (K3, Д119): привратник вопросов — понятность, дубли, автозакрытие.
 
     Модуль отдельный (``server/question_gate.py``), вызов безопасный: сбой
@@ -1654,7 +1654,7 @@ def _attach_question_gate(detail: dict, room_id: str, cfg, stored) -> None:
             from . import question_gate as gate_mod
         except ImportError:  # pragma: no cover - «плоский» импорт
             import question_gate as gate_mod  # type: ignore
-        gate_mod.attach(detail, room_id=room_id, cfg=cfg, stored=stored)
+        gate_mod.attach(detail, room_id=room_id, cfg=cfg, stored=stored, persist=persist)
     except Exception:  # noqa: BLE001 - привратник вторичен для чтения задачи
         detail.setdefault("questions_open", [])
         detail.setdefault("questions_closed_auto", [])

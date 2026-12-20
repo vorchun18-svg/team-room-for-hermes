@@ -865,15 +865,23 @@ def apply_gate(cfg, room, rid: str, detail: dict, rec: dict | None = None) -> di
     detail["approval_gate"] = out
     detail["approvals_returned"] = out["unclear"]
     if any(out[key] for key in ("auto_confirmed", "duplicates", "unclear", "suspect", "auto_closed")):
-        try:
-            gate.log_decision(cfg, room_id, {"rid": rid, "kind": "approval_gate",
-                                             "auto_confirmed": [x["id"] for x in out["auto_confirmed"]],
-                                             "duplicates": [x["id"] for x in out["duplicates"]],
-                                             "suspect": [x["id"] for x in out["suspect"]],
-                                             "unclear": [x["id"] for x in out["unclear"]],
-                                             "auto_closed": [x["id"] for x in out["auto_closed"]]})
-        except Exception:  # noqa: BLE001 - журнал вторичен
-            pass
+        # W42: журнал причин — только когда наборы правда изменились. Раньше
+        # запись добавлялась на каждом чтении детали (журнал пух на каждый GET).
+        sig_lists = {key: [x["id"] for x in out[key]]
+                     for key in ("auto_confirmed", "duplicates", "suspect", "unclear", "auto_closed")}
+        sig = repr(sorted((key, sorted(str(v) for v in values))
+                          for key, values in sig_lists.items()))
+        if req.get("gate_log_sig") != sig:
+            req["gate_log_sig"] = sig
+            try:
+                gate.log_decision(cfg, room_id, {"rid": rid, "kind": "approval_gate",
+                                                 "auto_confirmed": sig_lists["auto_confirmed"],
+                                                 "duplicates": sig_lists["duplicates"],
+                                                 "suspect": sig_lists["suspect"],
+                                                 "unclear": sig_lists["unclear"],
+                                                 "auto_closed": sig_lists["auto_closed"]})
+            except Exception:  # noqa: BLE001 - журнал вторичен
+                pass
     if cfg is not None and room_id:
         gate._write_state(cfg, room_id, state)
     return detail

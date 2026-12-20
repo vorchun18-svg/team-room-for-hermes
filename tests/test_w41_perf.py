@@ -340,6 +340,9 @@ class SpendBatchTest(unittest.TestCase):
         # s1: 100+1000+50=1150, s2: 50+500+10=560, s3: 10+100+5=115 → 1825
         self.assertEqual(first["room"]["total"]["tokens"], 1825)
         # сессия изменилась (state.db переписан) — отпечаток другой, пересчёт
+        # (пауза: на Windows mtime обновляется тиками ~15,6 мс, иначе UPDATE
+        # в том же тике не меняет отпечаток и тест ложно падает)
+        time.sleep(0.05)
         sc = sqlite3.connect(str(self.state_db))
         sc.execute("UPDATE sessions SET output_tokens=500 WHERE id='s1'")
         sc.commit()
@@ -564,32 +567,56 @@ class DeployTodaySpeedTest(unittest.TestCase):
 
     def test_fast_warm_ok(self):
         sleeps = []
-        with self._mono([0.0, 5.0, 5.1, 5.3]):
+        # холодный 5.0 → прогрев 2-й 0.2 (в пороге), два замера 0.2/0.2
+        with self._mono([0.0, 5.0, 5.1, 5.3, 5.4, 5.6, 5.7, 5.9]):
             res = dl.probe_today_speed(9000, limit_s=2.5, get=lambda path, t: (200, {}),
                                        sleep=sleeps.append)
         self.assertTrue(res["ok"])
-        self.assertEqual(res["attempts"], [0.2])
+        self.assertEqual(res["attempts"], [0.2, 0.2])
+        self.assertEqual(res["warmup"], [5.0, 0.2])
+        self.assertEqual(res["seconds"], 0.2)
         self.assertEqual(sleeps, [])
 
-    def test_slow_first_warm_retried_once_then_ok(self):
+    def test_cold_warms_up_to_three_requests_then_measures(self):
+        calls = {"n": 0}
+
+        def get(path, t):
+            calls["n"] += 1
+            return 200, {}
+
         sleeps = []
-        with self._mono([0.0, 3.0, 3.1, 6.5, 7.0, 7.2]):
+        # 3 медленных прогрева (3.0, 3.1, 3.1), затем два быстрых замера
+        with self._mono([0.0, 3.0, 3.0, 6.1, 6.1, 9.2, 9.2, 9.4, 9.4, 9.6]):
+            res = dl.probe_today_speed(9000, limit_s=2.5, get=get, sleep=sleeps.append)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(calls["n"], 5)
+        self.assertEqual(len(res["warmup"]), 3)
+        self.assertEqual(res["attempts"], [0.2, 0.2])
+        self.assertEqual(sleeps, [])
+
+    def test_noisy_first_measure_retried_then_ok(self):
+        sleeps = []
+        # прогрев: 5.0 (медленно), 0.2 (в пороге); замер 3.1 (шум) → повтор 0.2
+        with self._mono([0.0, 5.0, 5.1, 5.3, 5.4, 8.5, 6.6, 6.8]):
             res = dl.probe_today_speed(9000, limit_s=2.5, get=lambda path, t: (200, {}),
                                        sleep=sleeps.append)
         self.assertTrue(res["ok"], res)
-        self.assertEqual(len(res["attempts"]), 2)
-        self.assertGreater(res["attempts"][0], 2.5)
-        self.assertLessEqual(res["attempts"][1], 2.5)
+        self.assertEqual(res["attempts"], [3.1, 0.2])
+        self.assertEqual(res["seconds"], 0.2)
         self.assertEqual(sleeps, [dl.TODAY_RETRY_PAUSE_S])
 
-    def test_slow_twice_fails(self):
+    def test_slow_twice_fails_with_explanation(self):
         sleeps = []
-        with self._mono([0.0, 3.0, 3.1, 6.5, 7.0, 10.5]):
+        # все прогревы медленные (3.0/3.1/3.1), оба замера ~3.1/3.2 — реальные 3 с не проходят
+        with self._mono([0.0, 3.0, 3.0, 6.1, 6.1, 9.2, 9.2, 12.3, 12.3, 15.5]):
             res = dl.probe_today_speed(9000, limit_s=2.5, get=lambda path, t: (200, {}),
                                        sleep=sleeps.append)
         self.assertFalse(res["ok"])
         self.assertEqual(len(res["attempts"]), 2)
+        self.assertEqual(len(res["warmup"]), 3)
         self.assertIn(">", res["error"])
+        self.assertIn("измерения", res["error"])
+        self.assertIn("прогрев", res["error"])
         self.assertEqual(len(sleeps), 1)
 
     def test_warmup_failure_fails_without_retry(self):

@@ -794,6 +794,11 @@ def match_answer(question, event_text, settings: dict | None = None, qid: str = 
 # --------------------------------------------------------------- состояние ---
 
 def _question_snapshot(question: dict, extra: dict | None = None) -> dict:
+    # W42: ``answer_state`` — представление реестра ответов, а не факт доски:
+    # на одном и том же вопросе оно разное у пути бэклога и у пути детали
+    # («sent»/«received»/«applied»/«open»). В снимок состояния его не кладём,
+    # иначе question_gate.json переписывался на каждом чтении (mtime/размер
+    # гуляли, состояние не сходилось).
     q = question if isinstance(question, dict) else {}
     row = {
         "id": str(q.get("id") or ""), "text": _qtext(q),
@@ -801,7 +806,7 @@ def _question_snapshot(question: dict, extra: dict | None = None) -> dict:
         "why": str(q.get("why") or ""), "blocking": bool(q.get("blocking")),
         "source": str(q.get("source") or "card"),
         "answered": bool(q.get("answered")), "answer": str(q.get("answer") or ""),
-        "answered_at": q.get("answered_at"), "answer_state": str(q.get("answer_state") or ""),
+        "answered_at": q.get("answered_at"),
         "agent": str(q.get("agent") or q.get("from") or ""),
         "card_id": str(q.get("card_id") or ""),
         "asked_at": q.get("asked_at") or q.get("at") or None,
@@ -1602,7 +1607,7 @@ def _apply_attach_result(detail: dict, all_items: list, result: dict) -> dict:
     return detail
 
 
-def attach(detail, room_id="", cfg=None, stored=None, deliver=None) -> dict:
+def attach(detail, room_id="", cfg=None, stored=None, deliver=None, persist: bool = True) -> dict:
     """Наложить привратника на деталь задачи (см. K3).
 
     Пишет только своё состояние комнаты (``question_gate.json``); в доску —
@@ -2011,7 +2016,7 @@ def attach(detail, room_id="", cfg=None, stored=None, deliver=None) -> dict:
     if isinstance(summary.get("repeats"), int) and linked_total and not detail.get("questions_repeat"):
         summary["repeats"] = 0
 
-    if cfg is not None and room_id:
+    if cfg is not None and room_id and persist:
         _write_state(cfg, room_id, state)
     result = {"questions_open": questions_open, "closed_auto": closed_auto, "returned": returned,
               "hidden_ids": sorted(hidden_ids), "summary_updates": summary_updates,

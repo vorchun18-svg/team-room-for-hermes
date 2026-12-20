@@ -69,6 +69,13 @@ HEALTH_TIMEOUT_S = 5.0
 TODAY_WARM_LIMIT_S = 2.5
 TODAY_PROBE_TIMEOUT_S = 20.0
 TODAY_RETRY_PAUSE_S = 1.0
+#: 1.18.3: после перезапуска сервер может собирать первые ответы с нуля (холодный
+#: старт + кеши деталей). Греем до трёх запросов подряд; как только ответ уложился
+#: в порог, прогрев прекращаем. Затем два измерения — порог проверяем по лучшему
+#: из последних двух: одиночный шумный замер не повод откатывать перенос, а
+#: настоящие 3 с не проходят (оба замера медленные → провал с объяснением).
+TODAY_WARMUP_MAX = 3
+TODAY_MEASURE_COUNT = 2
 #: Обходы, которые не считаются файлами сборки и не копируются на боевой.
 IGNORE_PARTS = {"__pycache__", ".git", "node_modules", ".pytest_cache", ".mypy_cache",
                 "data", "logs", ".venv", "venv"}
@@ -1039,16 +1046,17 @@ def probe_routes(port: int) -> dict:
 
 def probe_today_speed(port: int, limit_s: float | None = None,
                       timeout_s: float | None = None, get=None, sleep=None) -> dict:
-    """Скорость ``/api/today``: прогрев, замер тёплого ответа, один повтор.
+    """Скорость ``/api/today``: прогрев до 3 GET, два замера, лучший из последних двух.
 
-    Первый GET — прогрев: после перезапуска сервер собирает ответ с нуля
-    (холодный старт), и его время в порог не входит. Затем замер тёплого ответа
-    с разумным тайм-аутом ``TODAY_PROBE_TIMEOUT_S``; если он дольше порога
-    ``TODAY_WARM_LIMIT_S`` (или не ответил), после короткой паузы — ровно один
-    повтор. Провал только если и повтор медленный: один шумный замер на
-    загруженной машине не повод откатывать перенос.
+    После перезапуска сервер собирает ответ с нуля, поэтому первые запросы —
+    прогрев (до ``TODAY_WARMUP_MAX`` подряд; если ответ уже в пороге, прогрев
+    прекращается). Затем ``TODAY_MEASURE_COUNT`` замера тёплого ответа с
+    тайм-аутом ``TODAY_PROBE_TIMEOUT_S``; порог ``TODAY_WARM_LIMIT_S``
+    проверяется по ЛУЧШЕМУ из последних двух. Одиночный шумный замер не повод
+    откатывать перенос, но реальные 3 с не проходят: оба замера медленные —
+    провал с перечнем времён (прогрев + измерения).
 
-    Возвращает ``{ok, seconds, attempts, limit, timeout, error}``.
+    Возвращает ``{ok, seconds, attempts, warmup, limit, timeout, error}``.
     """
     limit = float(TODAY_WARM_LIMIT_S if limit_s is None else limit_s)
     timeout = float(TODAY_PROBE_TIMEOUT_S if timeout_s is None else timeout_s)
@@ -1060,30 +1068,41 @@ def probe_today_speed(port: int, limit_s: float | None = None,
         code, _data = fetch(path, timeout)
         return int(code or 0), time.monotonic() - t0
 
-    code, warm = timed("/api/today")
-    if code != 200:
-        return {"ok": False, "seconds": round(warm, 3), "attempts": [],
-                "limit": limit, "timeout": timeout,
-                "error": "прогрев /api/today: код %s" % code}
-    attempts: list = []
-    last_code = 200
-    for attempt in range(2):
+    warmup: list = []
+    for index in range(TODAY_WARMUP_MAX):
         code, spent = timed("/api/today")
-        last_code = code
+        warmup.append(round(spent, 3))
+        if code != 200:
+            return {"ok": False, "seconds": round(spent, 3), "attempts": [],
+                    "warmup": warmup, "limit": limit, "timeout": timeout,
+                    "error": "прогрев /api/today: код %s (попытка %d)" % (code, index + 1)}
+        if spent <= limit:
+            break
+    attempts: list = []
+    codes: list = []
+    for index in range(TODAY_MEASURE_COUNT):
+        code, spent = timed("/api/today")
+        codes.append(code)
         attempts.append(round(spent, 3))
-        if code == 200 and spent <= limit:
-            return {"ok": True, "seconds": round(spent, 3), "attempts": attempts,
-                    "limit": limit, "timeout": timeout, "error": ""}
-        if attempt == 0:
+        if index == 0 and (code != 200 or spent > limit):
             wait(TODAY_RETRY_PAUSE_S)
-    if last_code != 200:
-        error = "тёплый /api/today: код %s" % last_code
-    else:
-        error = "тёплый /api/today %.2f с > %.1f с (попытки: %s)" % (
-            attempts[-1] if attempts else 0.0, limit,
-            ", ".join("%.2f" % a for a in attempts))
-    return {"ok": False, "seconds": attempts[-1] if attempts else None,
-            "attempts": attempts, "limit": limit, "timeout": timeout, "error": error}
+    good = [sec for sec, code in zip(attempts, codes) if code == 200]
+    if not good:
+        error = "тёплый /api/today: код %s" % (codes[-1] if codes else 0)
+        return {"ok": False, "seconds": attempts[-1] if attempts else None,
+                "attempts": attempts, "warmup": warmup, "limit": limit,
+                "timeout": timeout, "error": error}
+    best = min(good)
+    if best <= limit:
+        return {"ok": True, "seconds": round(best, 3), "attempts": attempts,
+                "warmup": warmup, "limit": limit, "timeout": timeout, "error": ""}
+    error = ("тёплый /api/today: лучший из %d = %.2f с > %.1f с "
+             "(измерения: %s; прогрев: %s)" % (
+                 len(attempts), best, limit,
+                 ", ".join("%.2f" % a for a in attempts),
+                 ", ".join("%.2f" % a for a in warmup)))
+    return {"ok": False, "seconds": round(best, 3), "attempts": attempts,
+            "warmup": warmup, "limit": limit, "timeout": timeout, "error": error}
 
 
 def check_dead_ends(live: Path, port: int, report_path: Path) -> dict:
