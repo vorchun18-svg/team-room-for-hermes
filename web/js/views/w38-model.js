@@ -135,6 +135,128 @@ export function acceptedConsentLine(count) {
   return n > 0 ? 'Принято, передано руководителю (' + n + ')' : '';
 }
 
+/* ───────────────────────────────────────── важность и доверие (1.17.0) */
+
+export const IMPORTANCE_LEVELS = ['routine', 'medium', 'important', 'critical'];
+export const IMPORTANCE_RU = {
+  routine: 'простое',
+  medium: 'среднее',
+  important: 'важное',
+  critical: 'необратимое',
+};
+export const IMPORTANCE_HINT = {
+  routine: 'Техническое и обратимое: слияния/PR, проверки, карточки, порядок шагов, переименования.',
+  medium: 'Обратимые продуктовые и архитектурные выборы, правки ТЗ, выбор без рекомендации.',
+  important: 'Бизнес-цели и объём, смена направления, деньги и лимиты, внешние контакты, право.',
+  critical: 'Необратимое: удаление, force-push, публикация, секреты, оплата, письма людям, конфиги Hermes.',
+};
+export const TRUST_RU = {
+  0: 'Всё решаю я',
+  1: 'Простое решает руководитель',
+  2: 'Простое и среднее',
+  3: 'Всё, кроме важного и необратимого',
+  4: 'Всё, кроме необратимого',
+};
+
+/** Важность пункта: `{level, label, why, rule_id}` или null (старые данные). */
+export function importanceOf(item) {
+  const it = item && typeof item === 'object' ? item : {};
+  const raw = it.raw && typeof it.raw === 'object' ? it.raw : {};
+  const imp = (it.importance && typeof it.importance === 'object' ? it.importance : null)
+    || (raw.importance && typeof raw.importance === 'object' ? raw.importance : null);
+  if (!imp || !imp.level) return null;
+  const level = String(imp.level).toLowerCase();
+  if (!IMPORTANCE_LEVELS.includes(level)) return null;
+  return {
+    level,
+    label: String(imp.label || IMPORTANCE_RU[level] || '').trim(),
+    why: String(imp.why || '').trim(),
+    rule_id: String(imp.rule_id || '').trim(),
+    undone: Boolean(it.importance_undone || raw.importance_undone),
+    review_state: String(it.review_state || raw.review_state || '').trim(),
+  };
+}
+
+/** Видимый текст без сырых id (t_…, q_…, d_…, ns_…, ap_…). */
+export function cleanVisibleText(value) {
+  return String(value == null ? '' : value)
+    .replace(/\b(?:t_[0-9a-fA-F]{3,}|q_[0-9A-Za-z_-]{2,}|d_[0-9A-Za-z_-]{2,}|ns_[0-9A-Za-z_-]+|ap_[0-9A-Za-z_-]+)\b/g, 'пункт')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Пункты, которые решил руководитель (авто): список с решением, правилом и временем. */
+export function leaderDecidedOf(detail) {
+  const d = detail && typeof detail === 'object' ? detail : {};
+  const raw = Array.isArray(d.leader_decided_items) ? d.leader_decided_items : [];
+  return raw.filter((x) => x && typeof x === 'object').map((x) => ({
+    kind: String(x.kind || ''),
+    kind_label: String(x.kind_label || ''),
+    id: String(x.id || ''),
+    title: cleanVisibleText(x.title || x.id || ''),
+    decision: String(x.decision || ''),
+    decision_label: String(x.decision_label || '').trim(),
+    decision_text: String(x.decision_text || '').trim(),
+    rule_id: String(x.rule_id || '').trim(),
+    why: String(x.why || '').trim(),
+    level: String(x.level || 'medium').toLowerCase(),
+    level_label: String(x.level_label || IMPORTANCE_RU[String(x.level || '').toLowerCase()] || '').trim(),
+    at: Number(x.at || 0) || 0,
+    time_text: String(x.time_text || '').trim(),
+    actor: String(x.actor || 'leader_auto'),
+    undo: x.undo && typeof x.undo === 'object' ? x.undo
+      : { action: 'leader_undo', target: { kind: String(x.kind || ''), id: String(x.id || '') } },
+  })).filter((x) => x.id);
+}
+
+export function leaderDecidedCount(detail) {
+  const d = detail && typeof detail === 'object' ? detail : {};
+  if (d.leader_decided_count !== undefined) return intOf(d.leader_decided_count, 0);
+  return leaderDecidedOf(d).length;
+}
+
+/** Очередь «Решить за владельца: …» (неоднозначные пункты ≤ шкалы доверия). */
+export function leaderQueueOf(detail) {
+  const d = detail && typeof detail === 'object' ? detail : {};
+  const q = d.leader_auto_queue && typeof d.leader_auto_queue === 'object' ? d.leader_auto_queue : {};
+  const items = Array.isArray(q.items) ? q.items.filter((x) => x && typeof x === 'object') : [];
+  return {
+    at: Number(q.at || 0) || 0,
+    card_id: String(q.card_id || ''),
+    policy: String(q.policy || ''),
+    items: items.map((x) => ({
+      kind: String(x.kind || ''),
+      kind_label: String(x.kind_label || ''),
+      id: String(x.id || ''),
+      title: cleanVisibleText(x.title || x.id || ''),
+      level: String(x.level || 'medium').toLowerCase(),
+      level_label: String(x.level_label || ''),
+      why: String(x.why || ''),
+      recommendation: String(x.recommendation || ''),
+      options: Array.isArray(x.options) ? x.options : [],
+      codes: Array.isArray(x.codes) ? x.codes.map(String) : [],
+    })),
+    count: items.length,
+  };
+}
+
+/** Шкала доверия задачи (комната + переопределение). */
+export function decisionTrustOf(detail) {
+  const d = detail && typeof detail === 'object' ? detail : {};
+  const block = d.decision_trust && typeof d.decision_trust === 'object' ? d.decision_trust : null;
+  if (block) {
+    return {
+      room: intOf(block.room, 2),
+      task: block.task === null || block.task === undefined ? null : intOf(block.task, 0),
+      effective: intOf(block.effective, 2),
+      label: String(block.label || TRUST_RU[intOf(block.effective, 2)] || ''),
+      floor: String(block.floor || 'critical'),
+    };
+  }
+  const level = intOf(d.decision_trust, 2);
+  return { room: level, task: null, effective: level, label: TRUST_RU[level] || '', floor: 'critical' };
+}
+
 /* ─────────────────────────────────────────────────────────── подзадачи */
 
 export const SUBTASK_STAGE_RU = {
@@ -432,6 +554,11 @@ export function normalizeQuestion(raw, legacy = false) {
       ? { id: String(q.blocked_card.id), title: String(q.blocked_card.title || q.blocked_card.id) }
       : null,
     suggest_close: suggest,
+    importance: q.importance && typeof q.importance === 'object' ? q.importance : null,
+    importance_undone: Boolean(q.importance_undone),
+    review_state: String(q.review_state || '').trim(),
+    leader_auto: Boolean(q.leader_auto),
+    leader_queue: Boolean(q.leader_queue),
     legacy,
   };
 }
@@ -533,6 +660,7 @@ function normalizeNeedItem(raw, fallbackKind = '') {
       profile: String(it.profile || it.assignee || '').trim(),
       provider: String(it.provider || '').trim(),
       model: String(it.model || '').trim(),
+      importance: it.importance && typeof it.importance === 'object' ? it.importance : null,
       change_model: true,
       done_button: false,
     };
@@ -547,6 +675,7 @@ function normalizeNeedItem(raw, fallbackKind = '') {
     profile: String(it.profile || it.assignee || '').trim(),
     provider: '',
     model: '',
+    importance: it.importance && typeof it.importance === 'object' ? it.importance : null,
     change_model: false,
     done_button: it.done_button !== false,
     executor_not_starting: it.executor_not_starting === true,
@@ -816,6 +945,9 @@ export function waitingModel(detail) {
         || 'Руководитель предлагает решение — примите, отклоните или обсудите.').trim(),
       why: String(raw.why || '').trim(),
       actions: Array.isArray(raw.actions) ? raw.actions : [],
+      importance: raw.importance && typeof raw.importance === 'object' ? raw.importance : null,
+      importance_undone: Boolean(raw.importance_undone),
+      review_state: String(raw.review_state || '').trim(),
       suspect: raw.gate_suspect && typeof raw.gate_suspect === 'object' ? raw.gate_suspect : null,
       linked_duplicates: Array.isArray(raw.linked_duplicates) ? raw.linked_duplicates : [],
       auto_confirm: raw.auto_confirmed ? String(raw.auto_confirm_text || '') : '',
@@ -832,6 +964,9 @@ export function waitingModel(detail) {
       instruction: String(raw.command || raw.note || '').trim(),
       profile: String(raw.profile || raw.member_title || '').trim(),
       actions: Array.isArray(raw.actions) ? raw.actions : [],
+      importance: raw.importance && typeof raw.importance === 'object' ? raw.importance : null,
+      importance_undone: Boolean(raw.importance_undone),
+      review_state: String(raw.review_state || '').trim(),
       suspect: raw.gate_suspect && typeof raw.gate_suspect === 'object' ? raw.gate_suspect : null,
       linked_duplicates: Array.isArray(raw.linked_duplicates) ? raw.linked_duplicates : [],
       raw,
@@ -851,6 +986,9 @@ export function waitingModel(detail) {
       due: raw.due || null,
       owner: String(raw.owner || '').trim(),
       linked_question: raw.question && typeof raw.question === 'object' ? raw.question : null,
+      importance: raw.importance && typeof raw.importance === 'object' ? raw.importance : null,
+      importance_undone: Boolean(raw.importance_undone),
+      review_state: String(raw.review_state || '').trim(),
       suspect: raw.gate_suspect && typeof raw.gate_suspect === 'object' ? raw.gate_suspect : null,
       linked_duplicates: Array.isArray(raw.linked_duplicates) ? raw.linked_duplicates : [],
       no_reply_note: raw.returned_no_reply || raw.no_reply_note
@@ -895,6 +1033,9 @@ export function waitingModel(detail) {
       kind: 'blocked', id: cardId, card_id: cardId, title,
       instruction: reason || 'Карточка остановлена и ждёт вашего ответа.',
       assignee: String(raw.assignee || raw.profile || '').trim(),
+      importance: raw.importance && typeof raw.importance === 'object' ? raw.importance : null,
+      importance_undone: Boolean(raw.importance_undone),
+      review_state: String(raw.review_state || '').trim(),
       block_kind: String(raw.block_kind || (raw.blocked && raw.blocked.kind) || 'needs_input'),
       yes_label: blockedYesLabel({ title, instruction: reason, yes_label: raw.yes_label }),
       no_label: String(raw.no_label || 'Нет'),

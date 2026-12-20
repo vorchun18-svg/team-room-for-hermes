@@ -167,7 +167,7 @@ def proposed_answers(question: dict) -> list[dict]:
     rec_text = str(q.get("recommendation") or "").strip()
     out: list[dict] = []
 
-    def add(label, recommended=False, why="", option_id="", kind=""):
+    def add(label, recommended=False, why="", option_id="", kind="", generated=False):
         value = _clip(label, 200)
         if not value or any(_norm_label(value) == _norm_label(x["text"]) for x in out):
             return
@@ -177,6 +177,10 @@ def proposed_answers(question: dict) -> list[dict]:
             row["option_id"] = option_id
         if kind:
             row["kind"] = kind
+        if generated:
+            # 1.17.0: автоматически предложенные «Да/Нет» — не рекомендация
+            # руководителя; автоматика не вправе отвечать по ним за владельца.
+            row["generated"] = True
         out.append(row)
 
     options = [o for o in (q.get("options") or []) if isinstance(o, dict) and (o.get("label") or o.get("text"))]
@@ -205,8 +209,8 @@ def proposed_answers(question: dict) -> list[dict]:
         leans_no = bool(_NEG_YES.search(text))
         # «Да» рекомендуется, если вопрос про подтверждение/одобрение/запуск и
         # нет отрицания; «Нет» — если контекст про отмену/запрет.
-        add("Да", not leans_no, "согласиться и продолжить")
-        add("Нет", leans_no, "отказаться")
+        add("Да", not leans_no, "согласиться и продолжить", generated=True)
+        add("Нет", leans_no, "отказаться", generated=True)
 
     if not out:
         add(DISCRETION_TEXT, False, DISCRETION_WHY, kind="discretion")

@@ -9318,3 +9318,122 @@ noticed, healed, escalated, paused, dismissed, skipped, errors, at}}`.
 (`supervision_closed`) не считаются ждущими и обязаны иметь кнопку «Вернуть».
 
 Тесты: `tests/test_w39_supervision.py`, `tests/w39-supervision.test.mjs`.
+
+---
+
+## Версия 1.17.0 — шкала важности и доверия руководителю
+
+### Классификатор важности (`server/importance.py`, без LLM)
+
+Каждый пункт «Вопросов и одобрений» (`open_questions[]`, `questions_open[]`,
+`next_steps[]`, `decisions[]`, `approvals[]`, `blocked_waiting[]`) получает:
+
+```json
+"importance": {
+  "level": "routine | medium | important | critical",
+  "label": "простое | среднее | важное | необратимое",
+  "rule_id": "critical_delete | routine_merge | medium_spec | …",
+  "why": "правило «…»: в тексте есть «…»"
+}
+```
+
+* `routine` (простое) — слияния/PR и проверка CI, нарезка/создание карточек,
+  запуск проверок и тестов, порядок шагов, переименования, пуш в приватный
+  репозиторий после проверки секретов, выбор при готовой рекомендации;
+* `medium` (среднее) — обратимые продуктовые/архитектурные выборы, правки ТЗ
+  без смены цели, выбор между вариантами без рекомендации;
+* `important` (важное) — бизнес-цели/объём работ, смена направления, траты
+  денег/лимитов, внешние контакты/рассылки, юридическое/налоговое;
+* `critical` (необратимое) — удаление данных/файлов/worktree/веток, force-push,
+  публикация наружу, секреты/доступы/токены, оплата, письма и сообщения людям,
+  изменение профилей/конфигов Hermes. **Всегда у владельца на любом уровне.**
+
+Правила — данные (`importance.RULES`), порядок `critical → important → medium →
+routine`; если правила не уверены — уровень `medium`. Авто-предложенные
+привратником «Да/Нет» (`generated: true`) рекомендацией не считаются.
+
+### Шкала доверия (`room.decision_trust`, 0…4; по умолчанию 2)
+
+| Уровень | Подпись | Что решает руководитель автоматически |
+|---|---|---|
+| 0 | Всё решаю я | ничего |
+| 1 | Простое решает руководитель | `routine` |
+| 2 | Простое и среднее (по умолчанию) | `routine`, `medium` (однозначные) |
+| 3 | Всё, кроме важного и необратимого | `routine`, `medium` |
+| 4 | Всё, кроме необратимого | `routine`, `medium`, `important` |
+
+`critical` не входит ни в один уровень (пол безопасности). Переопределение на
+задачу — `rec.decision_trust` (или `null` — как в комнате).
+
+### `POST /api/requests/{rid}/actions` — `leader_undo`
+
+`{action: "leader_undo", target: {kind: "step|decision|approval|question", id}}` —
+кнопка «Изменить» у пункта, решённого руководителем автоматически: пункт
+возвращается владельцу со статусом «пересмотреть» (`review_state:
+"пересмотреть"`, `importance_undone: true`) и больше не решается автоматически.
+Ответ: `200 {ok, action: "leader_undo", target, restored: true, review_state:
+"пересмотреть", request}`.
+
+### `GET /api/requests/{rid}` — новые поля
+
+```json
+"leader_decided_items": [{
+  "kind": "step", "kind_label": "Шаг", "id": "ns_…", "title": "…",
+  "decision": "agree", "decision_label": "Согласен", "decision_text": "…",
+  "rule_id": "routine_merge", "why": "правило «…»",
+  "level": "routine", "level_label": "простое",
+  "at": 1797000000, "time_text": "01.01 в 10:00", "actor": "leader_auto",
+  "undo": {"action": "leader_undo", "target": {"kind": "step", "id": "ns_…"}}
+}],
+"leader_decided_count": 1,
+"leader_auto_queue": {"at": 0, "card_id": "t_…", "signature": "…", "policy": "ok",
+  "items": [{"kind": "question", "id": "q_…", "title": "…", "level": "medium",
+             "why": "…", "options": [], "recommendation": "", "codes": ["answer"]}],
+  "count": 1},
+"leader_queue_count": 1,
+"decision_trust": {"room": 2, "task": null, "effective": 2,
+  "label": "Простое и среднее", "hint": "…", "floor": "critical",
+  "levels": [{"level": 0, "label": "…", "allowed": []}, …], "criteria": […]},
+"importance_summary": {"room_level": 2, "task_level": null, "effective_level": 2,
+  "allowed_rank": 1, "allowed_levels": ["routine", "medium"],
+  "safety_floor": "critical", "by_level": {"routine": 2, "medium": 1,
+  "important": 1, "critical": 1}, "classified": 5,
+  "leader_decided": 3, "leader_queue": 0, "owner": 2, "leader_total": 3}
+```
+
+* `needs_you_count` считает только пункты, которые реально ждут владельца;
+  `leader_decided_count` — отдельная цифра «решил руководитель»; `consent_items`
+  автоматические решения руководителя не включает.
+* Неоднозначные пункты (`medium`, вариантов >1, рекомендации нет) в блок
+  владельца не попадают: одна карточка «Решить за владельца: …» руководителю
+  (минимальный контекст, ответ только кодом из `codes`), лимит по
+  `autorun_policy` (`kind = "leader_decision"`, `MIN_GAP_S = 600`).
+* Журнал — `timeline` с `kind: "leader_auto"` и `journal.jsonl` комнаты.
+* Политика применяется на чтении (`_stale_view`) и к уже висящим пунктам, без
+  ручной миграции; состояние решений — `data/state/<room>/importance.json`.
+
+### `GET/POST /api/rooms/{id}/decision-trust`, `POST /api/requests/{rid}/decision-trust`
+
+* `GET /api/rooms/{id}/decision-trust` → `{room, level, level_label, hint,
+  levels: [{level, label, hint, allowed, allowed_labels}], criteria,
+  preview: {total, tasks, levels: [{level, label, hint, owner, leader, queue,
+  owner_samples, leader_samples}], criteria, safety_floor, note}, safety_floor,
+  note}` — примеры «что попадёт к вам / что решит руководитель» на открытых
+  пунктах последних активных задач комнаты (числа считает сервер).
+* `POST /api/rooms/{id}/decision-trust {level: 0…4}` — сохранить шкалу комнаты
+  (то же, что `PATCH /api/rooms/{id} {decision_trust}`).
+* `POST /api/requests/{rid}/decision-trust {level: 0…4|null}` — переопределение
+  на задачу (`null` — как в комнате); то же через
+  `PATCH /api/requests/{rid} {decision_trust}`.
+
+### Интерфейс
+
+* В «Настройках комнаты» → «Работа» → «Доверие руководителю»: пять уровней,
+  критерии важности и примеры с числами с сервера; сохраняется общей кнопкой
+  «Сохранить».
+* У каждого пункта блока «Вопросы и одобрения» — метка важности
+  (`data-importance`, подсказка «Почему: …»).
+* Сворачиваемый подраздел «Решил руководитель (N)»: пункт, решение, правило,
+  время, кнопка «Изменить» (`data-action="leader-undo"`).
+
+Тесты: `tests/test_w39_autonomy.py`, `tests/w39-autonomy.test.mjs`.

@@ -111,6 +111,12 @@ class _Base(unittest.TestCase):
         ew.subprocess = cls.shim
         cls.app = app_mod.App(cls.cfg, port=0)
         cls.app.call("rooms", "seed_defaults", ((cls.cfg,), {}))
+        # 1.17.0: старые тесты проверяют путь владельца — шкала доверия 0
+        # («Всё решаю я»), чтобы рутина не решалась автоматически.
+        try:
+            cls.app.call("rooms", "update_room", ((cls.cfg, ROOM, {"decision_trust": 0}), {}))
+        except Exception:
+            pass
 
     @classmethod
     def tearDownClass(cls):

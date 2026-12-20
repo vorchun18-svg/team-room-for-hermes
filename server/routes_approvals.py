@@ -131,10 +131,42 @@ class ApprovalRoutes:
                              detail, rec)
         except Exception as exc:            # noqa: BLE001 - привратник одобрений вторичен
             self.log.warning("привратник одобрений %s: %s" % (detail.get("id"), exc))
+        # 1.17.0: шкала важности и доверия руководителю — до подсчёта счётчиков:
+        # рутина и среднее решаются автоматически от имени руководителя
+        # (actor=leader_auto), необратимое всегда у владельца.
+        try:
+            try:
+                from . import importance as imp_mod
+            except ImportError:             # pragma: no cover
+                import importance as imp_mod  # type: ignore
+            rid = str((rec or {}).get("root_id") or detail.get("id") or "")
+            creator = None
+            raw = str(__import__("os").environ.get("TEAMROOM_GATE_DELIVER") or "").strip()
+            deliver = (raw.lower() not in ("0", "off", "false", "no", "none")
+                       if raw else not bool(getattr(self.cfg, "sandbox", False)))
+            if deliver and room and room.get("orchestrator"):
+                def creator(title, body, idem, _room=room, _rid=rid):
+                    with self.engine():
+                        return self.call(
+                            "engine_write", "create_child_card",
+                            ((self.cfg, _room, _room.get("board") or self.board, _rid,
+                              _room.get("orchestrator"), title, body, "leader_decision"),
+                             {"idem_key": idem})) or ""
+            imp_mod.apply_policy(self.cfg, room, rid, detail, rec, card_creator=creator)
+        except Exception as exc:            # noqa: BLE001 - важность вторична для страницы
+            self.log.warning("важность решений %s: %s" % (detail.get("id"), exc))
         try:
             stale_mod.decorate(detail)
         except Exception as exc:            # noqa: BLE001 - страница важнее разметки
             self.log.warning("состояния пунктов %s: %s" % (detail.get("id"), exc))
+        try:
+            try:
+                from . import importance as imp_mod
+            except ImportError:             # pragma: no cover
+                import importance as imp_mod  # type: ignore
+            imp_mod.finalize(detail)
+        except Exception:                   # noqa: BLE001 - сводка вторична
+            pass
 
     # --- массовое «Закрыть все неактуальные» (W27-E1 §1) ---------------------
     def h_dismiss_stale(self, query, body, room):

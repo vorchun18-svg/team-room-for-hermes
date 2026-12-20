@@ -41,7 +41,9 @@ PATCH_FIELDS = {"title", "icon", "orchestrator", "critic", "context_files", "pro
                 # W17-R §1 (B-8): этапы проекта — свойство комнаты, правятся в её настройках.
                 "phases",
                 # W24 §3.2: дежурства комнаты — только привязка id заданий Hermes.
-                "duties"}
+                "duties",
+                # 1.17.0: шкала доверия руководителю (0…4).
+                "decision_trust"}
 ACTION_ALLOWED = ("dispatch", "comment", "answer", "unblock", "reassign", "rework", "retry",
                   "archive", "clone", "decompose", "critique", "revise",
                   # W14-D §2/§4: «Напомнить руководителю» и «Убрать» шаг
@@ -120,7 +122,9 @@ ACTION_ALLOWED = ("dispatch", "comment", "answer", "unblock", "reassign", "rewor
                   "question_unrepeat", "consent_undo",
                   # 1.15.3: «Повторить после исправления» — перезапуск карточки,
                   # остановившейся серией падений, только когда причина устранена.
-                  "retry_after_fix")
+                  # 1.17.0: «Изменить» у решения руководителя (авто) — вернуть владельцу
+                  # со статусом «пересмотреть» (target{kind,id}).
+                  "retry_after_fix", "leader_undo")
 ACTION_REQUIRED = {"answer": ("question_id",), "reassign": ("task_id", "profile"),
                    "retry_after_fix": ("task_id",),
                    "answer_remind": ("question_id",), "step_drop": ("step_id",),

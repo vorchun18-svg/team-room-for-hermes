@@ -267,6 +267,10 @@ export async function openRoomDialog(ctx, room = null, opts = {}) {
   if (launchMode !== 'plan_first' && launchMode !== 'auto') launchMode = 'plan_first';
   let maxStreams = Number(full && full.max_parallel_streams);
   if (!Number.isInteger(maxStreams) || maxStreams < 1 || maxStreams > 4) maxStreams = 2;
+  // 1.17.0: шкала доверия руководителю (0…4); у старой комнаты поля нет — «Простое и среднее» (2).
+  const trustInitialRaw = full ? Number(full.decision_trust) : NaN;
+  const trustInitial = Number.isInteger(trustInitialRaw) ? trustInitialRaw : 2;
+  let trustLevel = trustInitial >= 0 && trustInitial <= 4 ? trustInitial : 2;
   // Один термин вместо «направление» (B-10): «часть работы».
   const STREAM_FORMS = ['часть работы', 'части работы', 'частей работы'];
 
@@ -395,6 +399,39 @@ export async function openRoomDialog(ctx, room = null, opts = {}) {
         autonomyHost.appendChild(h('div', { class: 'roomdlg__hint' },
           'Не удалось открыть уровень автономии. Закройте окно и откройте «Настройки комнаты» '
           + 'заново — уровень, список «только с моего да» и журнал подтянутся.'));
+      });
+  }
+
+  /* ── 1.17.0 «Доверие» (в разделе «Работа») ────────────────────────────
+     Шкала: сколько решений руководитель принимает сам (0…4). Числа «что
+     попадёт к вам / что решит руководитель» — с сервера, на открытых пунктах
+     комнаты. Необратимое всегда у владельца (пол безопасности). */
+  const trustSection = h('div', { class: 'roomdlg__section', 'data-trust-section': '1' },
+    h('h3', { class: 'roomdlg__section-title' }, 'Доверие руководителю'));
+  workPanel.appendChild(trustSection);
+  if (!isEdit) {
+    trustSection.appendChild(h('div', { class: 'roomdlg__hint' },
+      'Новая комната начнёт со шкалы «Простое и среднее»: рутина и обратимые выборы '
+      + 'решаются сами, важное и необратимое — у вас. Шкалу можно поменять здесь же '
+      + 'после создания комнаты.'));
+  } else {
+    const trustHost = h('div', { class: 'roomdlg__trust' });
+    trustSection.appendChild(trustHost);
+    import('./decision-trust.js')
+      .then((m) => m.mountTrustPanel(trustHost, { api, toast, store, navigate }, roomId, {
+        level: trustLevel,
+        onChange: (value) => {
+          const next = Number(value);
+          if (!Number.isInteger(next) || next === trustLevel) return;
+          trustLevel = next;
+          try { markDirty(); } catch { /* черновик вторичен */ }
+        },
+      }))
+      .catch(() => {
+        trustHost.replaceChildren();
+        trustHost.appendChild(h('div', { class: 'roomdlg__hint' },
+          'Не удалось открыть шкалу доверия. Закройте окно и откройте «Настройки комнаты» '
+          + 'заново — уровни и примеры подтянутся.'));
       });
   }
 
@@ -1503,6 +1540,8 @@ export async function openRoomDialog(ctx, room = null, opts = {}) {
       })(),
       // W23-MG2: контроль моделей — «строго» (по умолчанию) или «только предупреждать».
       model_guard: guardField.value(),
+      // 1.17.0: шкала доверия руководителю (0…4).
+      decision_trust: trustLevel,
     };
 
     const projectWas = full && full.project_mode !== undefined ? Boolean(full.project_mode) : true;

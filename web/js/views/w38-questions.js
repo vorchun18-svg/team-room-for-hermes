@@ -30,6 +30,7 @@ import {
   consentItemsOf, acceptedConsentLine, proposedAnswersOf,
   blockedYesLabel, limitExplain, closedAutoLine, normalizeQuestion,
   executorReasonOf, retryAfterFixBody, reassignReadyBody,
+  importanceOf, leaderDecidedOf, leaderQueueOf, cleanVisibleText,
 } from './w38-model.js';
 import { personName } from './request-util.js';
 
@@ -192,6 +193,34 @@ export function explainNode(item) {
   return box;
 }
 
+/** Маленькая метка важности пункта с пояснением «почему» (1.17.0). */
+export function importanceBadge(item) {
+  const imp = importanceOf(item);
+  if (!imp) return null;
+  const label = imp.label || ({ routine: 'простое', medium: 'среднее',
+    important: 'важное', critical: 'необратимое' }[imp.level] || imp.level);
+  const why = imp.why || '';
+  const undone = imp.undone || /пересмотр/i.test(String(imp.review_state || ''));
+  const title = 'Важность: ' + label + (why ? '. Почему: ' + why : '')
+    + (undone ? '. Статус: пересмотреть (возвращено вам)' : '');
+  return h('span', {
+    class: 'w38-imp w38-imp--' + imp.level + (undone ? ' w38-imp--review' : ''),
+    'data-importance': imp.level, 'data-importance-why': why,
+    'data-review-state': undone ? 'пересмотреть' : '',
+    title, 'aria-label': title,
+  }, label + (undone ? ' · пересмотреть' : ''));
+}
+
+/** Тело кнопки «Изменить» в блоке «Решил руководитель»: вернуть владельцу. */
+export function leaderUndoBody(item) {
+  const it = item && typeof item === 'object' ? item : {};
+  const undo = it.undo && typeof it.undo === 'object' ? it.undo : null;
+  const target = undo && undo.target && typeof undo.target === 'object'
+    ? undo.target : { kind: String(it.kind || ''), id: String(it.id || '') };
+  return { action: 'leader_undo', target: { kind: String(target.kind || it.kind || ''),
+    id: String(target.id || it.id || '') } };
+}
+
 export function buildQuestionsBlock(detail, deps = {}) {
   const d = detail && typeof detail === 'object' ? detail : {};
   const o = deps || {};
@@ -211,7 +240,9 @@ export function buildQuestionsBlock(detail, deps = {}) {
   const openQs = wait.items.filter((it) => it.kind === 'question').map((it) => it.question);
   const closedAuto = model.closedAuto;
   const waitItems = wait.items;
-  if (!waitItems.length && !closedAuto.length && totalWaiting === 0 && !accepted.length) return null;
+  const hasLeader = leaderDecidedOf(d).length > 0 || leaderQueueOf(d).count > 0;
+  if (!waitItems.length && !closedAuto.length && totalWaiting === 0 && !accepted.length
+      && !hasLeader) return null;
 
   async function post(path, body, okText) {
     if (!api || typeof api.post !== 'function') {
@@ -301,6 +332,8 @@ export function buildQuestionsBlock(detail, deps = {}) {
       ? (item.title || (item.profile ? item.profile + ' остановлен: кончился лимит провайдера ' + (item.provider || '') : 'Участник остановлен: кончился лимит'))
       : (item.title || 'Нужно ваше действие');
     box.appendChild(h('div', { class: 'w38-need__title' }, title));
+    const impNeed = importanceBadge(item);
+    if (impNeed) box.appendChild(impNeed);
     const explain = isLimit
       ? (item.instruction || limitExplain(item))
       : item.instruction;
@@ -453,6 +486,8 @@ export function buildQuestionsBlock(detail, deps = {}) {
       return box;
     }
     box.appendChild(h('div', { class: 'w38-need__title' }, item.title || 'Заблокированная задача'));
+    const impBlocked = importanceBadge(item);
+    if (impBlocked) box.appendChild(impBlocked);
     const reason = item.instruction || 'Карточка остановлена и ждёт вашего ответа.';
     box.appendChild(h('div', { class: 'w38-need__instruction', 'data-block-reason': '1', title: reason }, reason));
     const meta = [];
@@ -569,6 +604,8 @@ export function buildQuestionsBlock(detail, deps = {}) {
       'data-wait-kind': 'decision', 'data-need-id': item.id || '',
     });
     box.appendChild(h('div', { class: 'w38-need__title' }, 'Решение ждёт вашего слова: ' + (item.title || '')));
+    const impDec = importanceBadge(item);
+    if (impDec) box.appendChild(impDec);
     const explainD = explainNode(item);
     if (explainD) box.appendChild(explainD);
     if (item.instruction) {
@@ -640,6 +677,8 @@ export function buildQuestionsBlock(detail, deps = {}) {
       'data-wait-kind': 'step', 'data-need-id': item.id || '',
     });
     box.appendChild(h('div', { class: 'w38-need__title' }, item.title || 'Шаг плана'));
+    const impStep = importanceBadge(item);
+    if (impStep) box.appendChild(impStep);
     const explainS = explainNode(item);
     if (explainS) box.appendChild(explainS);
     box.appendChild(h('div', { class: 'w38-need__instruction' },
@@ -719,6 +758,8 @@ export function buildQuestionsBlock(detail, deps = {}) {
       'data-wait-kind': 'approval', 'data-need-id': item.id || '',
     });
     box.appendChild(h('div', { class: 'w38-need__title' }, item.title || 'Разрешение участнику'));
+    const impAppr = importanceBadge(item);
+    if (impAppr) box.appendChild(impAppr);
     const explainA = explainNode(item);
     if (explainA) box.appendChild(explainA);
     if (item.instruction) box.appendChild(h('div', { class: 'w38-need__instruction' }, item.instruction));
@@ -771,7 +812,8 @@ export function buildQuestionsBlock(detail, deps = {}) {
         : h('span', { class: 'chip chip--muted' }, 'Можно ответить позже'),
       q.from ? h('span', { class: 'chip chip--outline', title: 'Кто спрашивает' }, personName(q.from) || q.from) : null,
       q.source ? h('span', { class: 'chip chip--muted', title: 'Откуда вопрос' },
-        q.source === 'card' ? 'из карточки' : (q.source === 'candidate' ? 'из сообщения руководителя' : String(q.source))) : null);
+        q.source === 'card' ? 'из карточки' : (q.source === 'candidate' ? 'из сообщения руководителя' : String(q.source))) : null,
+      importanceBadge(q));
     const text = h('p', { class: 'w38-q__text' }, q.text);
     const why = q.why
       ? h('div', { class: 'w38-q__why', 'data-question-why': '1' }, 'Зачем это нужно: ' + q.why)
@@ -952,6 +994,61 @@ export function buildQuestionsBlock(detail, deps = {}) {
     h('div', { class: 'w38-auto__rows' }, rows));
   }
 
+  /** Свёрнутый подраздел «Решил руководитель (N)» с кнопкой «Изменить» (1.17.0). */
+  function leaderBlock() {
+    const decided = leaderDecidedOf(d);
+    const queue = leaderQueueOf(d);
+    if (!decided.length && !queue.count) return null;
+    const rows = decided.map((item) => {
+      const btn = h('button', {
+        type: 'button', class: 'btn btn--ghost btn--sm', 'data-action': 'leader-undo',
+        'data-leader-kind': item.kind || '', 'data-leader-id': item.id || '',
+        title: 'Вернуть пункт вам — он снова появится в списке со статусом «пересмотреть»',
+      }, icon('history', { size: 12 }), 'Изменить');
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await post('/api/requests/' + enc(rid) + '/actions', leaderUndoBody(item),
+            'Пункт возвращён вам — статус «пересмотреть»');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+      const timeText = item.time_text || (item.at ? timeAgo(item.at) : '');
+      const bits = [item.kind_label, item.decision_label, item.decision_text,
+        item.rule_id ? 'правило: ' + item.rule_id : '', item.level_label ? 'важность: ' + item.level_label : '',
+        timeText].filter(Boolean);
+      return h('div', {
+        class: 'w38-leader__row',
+        'data-leader-item': String(item.kind || '') + ':' + String(item.id || ''),
+        'data-leader-level': item.level || '',
+      },
+      h('div', { class: 'w38-leader__text' },
+        h('div', { class: 'w38-leader__title' }, cleanVisibleText(item.title || item.id || '')),
+        h('div', { class: 'w38-leader__why', title: item.why || '' }, bits.join(' · ')),
+        item.why ? h('div', { class: 'w38-leader__why', 'data-leader-why': '1' }, 'Почему: ' + item.why) : null),
+      btn);
+    });
+    const queueNode = queue.count
+      ? h('div', { class: 'w38-leader__queue', 'data-leader-queue': String(queue.count) },
+        'Решает руководитель (ожидает решения): ' + queue.count
+        + (queue.card_id ? ' · карточка ' + cleanVisibleText(queue.card_id) : '')
+        + (queue.items.length
+          ? ' — ' + queue.items.map((x) => cleanVisibleText(x.title)).filter(Boolean).join('; ')
+          : ''))
+      : null;
+    const summary = 'Решил руководитель (' + decided.length + ')'
+      + (queue.count ? ' · ждёт руководителя: ' + queue.count : '');
+    return h('details', {
+      class: 'w38-leader', 'data-leader-list': String(decided.length),
+      'data-leader-count': String(decided.length),
+    },
+    h('summary', { class: 'w38-auto__summary' }, summary),
+    h('div', { class: 'w38-leader__rows' }, rows),
+    queueNode);
+  }
+
   /** Свёрнутая строка «Принято, передано руководителю (N)» с временем и «Вернуть». */
   function acceptedBlock() {
     if (!accepted.length) return null;
@@ -1010,6 +1107,8 @@ export function buildQuestionsBlock(detail, deps = {}) {
     if (groups.approve.length) list.appendChild(section('approve', 'Согласовать', groups.approve));
     content.push(list);
   }
+  const leaderBox = leaderBlock();
+  if (leaderBox) content.push(leaderBox);
   const acceptedBox = acceptedBlock();
   if (acceptedBox) content.push(acceptedBox);
   const autoBox = autoClosedBlock();
@@ -1035,6 +1134,7 @@ export function buildQuestionsBlock(detail, deps = {}) {
              'data-wait-total': String(totalWaiting),
              'data-wait-items': String(waitItems.length),
              'data-accepted-count': String(accepted.length),
+             'data-leader-count': String(leaderDecidedOf(d).length),
              'aria-label': 'Вопросы и одобрения' },
     content: () => content,
   });
@@ -1042,4 +1142,5 @@ export function buildQuestionsBlock(detail, deps = {}) {
 }
 
 export default { buildQuestionsBlock, questionActionPath, answerBodyForQuestion, needDoneBody,
-  cardAnswerPosts, revealWaitingBlock, normalizeQuestion, proposedAnswerBody, consentUndoBody };
+  cardAnswerPosts, revealWaitingBlock, normalizeQuestion, proposedAnswerBody, consentUndoBody,
+  importanceBadge, leaderUndoBody };

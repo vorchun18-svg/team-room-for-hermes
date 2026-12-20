@@ -523,6 +523,10 @@ class App(GuardRoutes, ReadRoutes, WriteRoutes, RoomOrderRoutes, SttRoutes):
                 "launch_mode": str(room.get("launch_mode") or "plan_first"),
                 "max_parallel_streams": int(room.get("max_parallel_streams") or 2),
                 "project_mode": bool(room.get("project_mode")),
+                # 1.17.0: шкала доверия руководителю (0…4) — в списке комнат.
+                "decision_trust": int(room.get("decision_trust")
+                                      if room.get("decision_trust") is not None else 2),
+                "decision_trust_label": room.get("decision_trust_label") or "",
                 # Этапы комнаты — в списке, чтобы карта не делала лишний запрос.
                 "phases": phases,
                 # W20 §1.7: предложение этапов руководителем — состояние и подпись
@@ -556,6 +560,9 @@ class App(GuardRoutes, ReadRoutes, WriteRoutes, RoomOrderRoutes, SttRoutes):
                        # W20 §1.7: предложение этапов и его короткая подпись — в карточке комнаты.
                        "phases_proposal": summary.get("phases_proposal"),
                        "phases_proposal_text": summary.get("phases_proposal_text") or "",
+                       # 1.17.0: шкала доверия руководителю (0…4, по умолчанию 2).
+                       "decision_trust": int(room.get("decision_trust")
+                                             if room.get("decision_trust") is not None else 2),
                        "dispatcher": self._dispatcher_short()})
         # Модель/провайдер/мышление участников (WAVE10): model_settings + agent_default
         # у каждого участника и общая карта agent_models_meta. Модуль не готов — Room без них.
@@ -949,6 +956,14 @@ install_results_routes(App, ROUTES)
 from server.routes_autonomy import install_autonomy_routes                        # noqa: E402
 
 install_autonomy_routes(App, ROUTES)
+
+# --- шкала важности и доверия руководителю (1.17.0) ----------------------------
+# ``GET/POST /api/rooms/{id}/decision-trust``, ``POST /api/requests/{rid}/decision-trust``
+# — server/importance.py (классификатор без LLM, политика автоматических решений
+# руководителя), server/routes_importance.py. Профили Hermes не меняются.
+from server.routes_importance import install_importance_routes                      # noqa: E402
+
+install_importance_routes(App, ROUTES)
 
 # --- вложения человека: окно выбора файлов (W28-A, дефект 4) -------------------
 # ``POST /api/files/pick``, ``…/attach-check``, ``…/attach-open`` —

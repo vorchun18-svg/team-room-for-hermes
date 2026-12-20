@@ -693,6 +693,10 @@ class WriteRoutes:
             # 1.15.2: «Вернуть» из свёрнутой строки «Принято, передано руководителю»
             # (согласие по шагу/решению/разрешению и автоподтверждение).
             return self._consent_undo_action(room, rec, rid, body)
+        if action == "leader_undo":
+            # 1.17.0: «Изменить» у пункта, решённого руководителем автоматически:
+            # вернуть владельцу со статусом «пересмотреть».
+            return self._leader_undo_action(room, rec, rid, body)
         if action == "supervision_restore":
             # 1.16.0: «Вернуть» из закрытых надзором (служебная блокировка/вопрос).
             # Только отметка в состоянии комнаты — в доску ничего не пишется.
@@ -1174,8 +1178,35 @@ class WriteRoutes:
         room, rec = self._find_record(rid)
         has_title = "title" in body
         has_pinned = "pinned" in body
-        if not has_title and not has_pinned:
-            raise err(400, "Нужно поле title или pinned", field="title")
+        has_trust = "decision_trust" in body
+        if not has_title and not has_pinned and not has_trust:
+            raise err(400, "Нужно поле title, pinned или decision_trust", field="title")
+        if has_trust:
+            # 1.17.0: переопределение шкалы доверия на задачу (null — как в комнате).
+            raw_trust = body.get("decision_trust")
+            if raw_trust is None:
+                value = None
+            elif isinstance(raw_trust, bool) or not isinstance(raw_trust, int) \
+                    or not 0 <= raw_trust <= 4:
+                raise err(400, "decision_trust: целое от 0 до 4 или null",
+                          field="decision_trust", value=raw_trust)
+            else:
+                value = int(raw_trust)
+            try:
+                self.call("registry", "update",
+                          ((self.cfg, room.get("id"), rid, {"decision_trust": value}), {}))
+            except Exception as exc:        # noqa: BLE001 - реестр недоступен
+                raise ApiError(503, "Не удалось сохранить шкалу доверия — попробуйте ещё раз",
+                               detail={"rid": rid, "error": str(exc)[:200]}) from exc
+            rec = self.call("registry", "get", ((self.cfg, room.get("id"), rid), {})) or rec
+            if not has_title and not has_pinned:
+                summary = self._summary_or_local(
+                    room, rid, rec.get("text") or "", rec.get("title") or "",
+                    bool(rec.get("critic")), rec.get("mode") or "auto", rec.get("answers"))
+                self._title_view(summary, rec)
+                return 200, {"ok": True, "action": "decision_trust",
+                             "decision_trust": value, "request": summary}, \
+                    {"Cache-Control": "no-store"}
         if has_pinned:
             value = body.get("pinned")
             if value is None or isinstance(value, (dict, list)):
@@ -1985,6 +2016,34 @@ class WriteRoutes:
                    "request": self._summary_or_local(
                        room, rid, rec.get("text") or "", rec.get("title") or "",
                        bool(rec.get("critic")), rec.get("mode") or "auto", answers)}
+        return 200, payload, {"Cache-Control": "no-store"}
+
+    def _leader_undo_action(self, room: dict, rec: dict, rid: str, body: dict):
+        """«Изменить»: отменить решение руководителя (авто), вернуть пункт владельцу."""
+        body = body if isinstance(body, dict) else {}
+        target = body.get("target") if isinstance(body.get("target"), dict) else {}
+        kind = str(target.get("kind") or body.get("kind") or "").strip().lower()
+        ident = str(target.get("id") or body.get("id") or "").strip()
+        if kind not in stale_mod.KINDS:
+            raise err(400, "kind: question|decision|approval|step", field="target.kind",
+                      allowed=list(stale_mod.KINDS), value=kind[:40])
+        if not ident:
+            raise err(400, "Нужен id пункта", field="target.id")
+        try:
+            try:
+                from . import importance as imp_mod
+            except ImportError:             # pragma: no cover
+                import importance as imp_mod  # type: ignore
+            result = imp_mod.undo(self.cfg, room, rid, kind, ident)
+        except Exception as exc:            # noqa: BLE001 - понятная ошибка вместо 500
+            raise ApiError(503, "Не удалось вернуть пункт — попробуйте ещё раз",
+                           detail={"rid": rid, "error": str(exc)[:200]}) from exc
+        payload = {"ok": True, "action": "leader_undo", "target": {"kind": kind, "id": ident},
+                   "restored": True, "review_state": "пересмотреть",
+                   "message": result.get("message") or "Пункт возвращён вам — статус «пересмотреть»."}
+        payload["request"] = self._summary_or_local(
+            room, rid, rec.get("text") or "", rec.get("title") or "",
+            bool(rec.get("critic")), rec.get("mode") or "auto", rec.get("answers"))
         return 200, payload, {"Cache-Control": "no-store"}
 
     def _consent_undo_action(self, room: dict, rec: dict, rid: str, body: dict):

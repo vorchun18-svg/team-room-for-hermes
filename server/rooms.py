@@ -67,7 +67,10 @@ UPDATABLE = ("title", "icon", "orchestrator", "critic", "context_files", "projec
              # Уровень автономии комнаты (W27-E5 §2): `{level, never, updated_at}`.
              # Пишется ТОЛЬКО маршрутом `POST /api/rooms/{id}/autonomy` (после записи
              # в профили) — интерфейс комнаты поле не редактирует.
-             "autonomy")
+             "autonomy",
+             # 1.17.0: шкала доверия руководителю (0…4): что он решает сам, а что
+             # остаётся владельцу. Одна на комнату, у задачи может быть своё значение.
+             "decision_trust")
 IMMUTABLE = ("id", "board", "tenant")
 DEFAULT_BOARD = "team"
 DEFAULT_MAX_ROUNDS = 1
@@ -87,6 +90,28 @@ DEFAULT_DIGEST_MIN = 2
 #: Дежурства комнаты (W24 §3.2): сколько id заданий можно привязать и как они выглядят.
 MAX_ROOM_DUTIES = 40
 _DUTY_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+# --- шкала доверия руководителю (1.17.0) ------------------------------------
+DEFAULT_DECISION_TRUST = 2
+
+
+def _norm_decision_trust(value) -> int:
+    """Чтение шкалы доверия: мусор → умолчание «Простое и среднее» (2)."""
+    if isinstance(value, bool) or value is None or value == "":
+        return DEFAULT_DECISION_TRUST
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_DECISION_TRUST
+    return number if 0 <= number <= 4 else DEFAULT_DECISION_TRUST
+
+
+def _check_decision_trust(value) -> int:
+    """Проверка поля decision_trust: целое 0…4 (иначе понятная ошибка 400)."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 4:
+        raise RoomsError("Шкала доверия: целое от 0 до 4", "bad_request",
+                         {"field": "decision_trust", "value": value, "min": 0, "max": 4})
+    return int(value)
 
 # --- порядок комнат в меню (W29-P7) ----------------------------------------
 # Порядок, закрепление и группы живут в реестре комнат (`data/rooms.json`), а не
@@ -1011,6 +1036,13 @@ def _norm_room(room: dict) -> dict:
         # Уровень автономии (W27-E5 §2): у старых комнат поля нет — «Рабочий» по умолчанию,
         # но профили НЕ меняются: уровень применяется только по действию человека.
         "autonomy": _norm_autonomy(room.get("autonomy")),
+        # 1.17.0: шкала доверия руководителю решений — у старых комнат «Простое и среднее».
+        "decision_trust": _norm_decision_trust(room.get("decision_trust")),
+        "decision_trust_label": {0: "Всё решаю я", 1: "Простое решает руководитель",
+                                 2: "Простое и среднее",
+                                 3: "Всё, кроме важного и необратимого",
+                                 4: "Всё, кроме необратимого"}.get(
+            _norm_decision_trust(room.get("decision_trust")), "Простое и среднее"),
         "created_at": int(room.get("created_at") or 0),
         # Порядок комнат в меню (W29-P7): порядок, закрепление и группа — поля реестра.
         "order": _norm_order(room.get("order")),
@@ -1275,6 +1307,9 @@ def create_room(cfg, data: dict) -> dict:
                         else DEFAULT_MODEL_GUARD),
         # Дежурства (W24 §3.2): при создании обычно пусто — привязка идёт отдельным PUT.
         "duties": _check_duties(data.get("duties")),
+        # 1.17.0: шкала доверия руководителю (0…4), по умолчанию «Простое и среднее».
+        "decision_trust": (_check_decision_trust(data["decision_trust"])
+                           if "decision_trust" in data else DEFAULT_DECISION_TRUST),
         "created_at": now,
         # W29-P7: новая комната встаёт в конец меню, без закрепления и без группы.
         "order": 0,
@@ -1418,6 +1453,9 @@ def update_room(cfg, room_id: str, patch: dict, *, warnings=None) -> dict:
                     # W27-E5 §2: выбор уровня автономии. Пишет только маршрут
                     # `POST /api/rooms/{id}/autonomy` — после записи в профили.
                     room["autonomy"] = _check_autonomy(value)
+                elif key == "decision_trust":
+                    # 1.17.0: шкала доверия руководителю (0…4).
+                    room["decision_trust"] = _check_decision_trust(value)
                 else:
                     room[key] = value
             if "project_dir" in patch:

@@ -291,7 +291,9 @@ class _Base(unittest.TestCase):
         cls.app.call("rooms", "seed_defaults", ((cls.cfg,), {}))
         cls.room = rooms_mod.create_room(cls.cfg, {
             "title": "Комната демо", "orchestrator": LEAD,
-            "members": [{"profile": "worker-profile", "role": "worker"}]})
+            "members": [{"profile": "worker-profile", "role": "worker"}],
+            # 1.17.0: старые тесты проверяют путь владельца — шкала 0.
+            "decision_trust": 0})
 
     @classmethod
     def tearDownClass(cls):

@@ -173,6 +173,9 @@ def question_state(item: dict) -> str:
         # W38 K3: вопрос скрыт привратником (непонятен — возвращён автору, дубль
         # привязан, ответ уже дан) — владельцу он не показывается и не ждёт его.
         return "dismissed"
+    # 1.17.0: вопрос решён руководителем автоматически — владельцу не ждёт.
+    if item.get("leader_auto"):
+        return "answered"
     answer = str(item.get("answer_state") or item.get("status") or "").strip().lower()
     if answer == "dismissed":
         return "dismissed"
@@ -329,7 +332,8 @@ def _apply(kind: str, item: dict, close: bool, archived: bool = False,
     # 1.15.2: скрытое привратником (дубль/непонятное/автоподтверждённое) и
     # согласие с шагом не ждут владельца и не входят в счётчик.
     hidden = bool(item.get("gate_hidden") or item.get("gate_duplicate")
-                  or item.get("gate_unclear") or item.get("auto_confirmed"))
+                  or item.get("gate_unclear") or item.get("auto_confirmed")
+                  or item.get("leader_auto") or item.get("leader_queue"))
     waiting = (not hidden and waits(kind, state)
                and (kind != "approval" or bool(item.get("actions") or [])))
     item["needs_you"] = bool(waiting)
@@ -560,6 +564,8 @@ def _consent_items(detail: dict) -> list[dict]:
     for step in (detail or {}).get("next_steps") or []:
         if not isinstance(step, dict) or not step.get("id"):
             continue
+        if step.get("leader_auto") or step.get("leader_queue"):
+            continue
         state = str(step.get("state") or "")
         if step.get("auto_confirmed"):
             src = step.get("auto_confirm_source") if isinstance(step.get("auto_confirm_source"), dict) else {}
@@ -575,6 +581,8 @@ def _consent_items(detail: dict) -> list[dict]:
                 or (step.get("user_action") or {}).get("at"), False)
     for decision in (detail or {}).get("decisions") or []:
         if not isinstance(decision, dict) or not decision.get("id"):
+            continue
+        if decision.get("leader_auto") or decision.get("leader_queue"):
             continue
         status = str(decision.get("status") or "").lower()
         if status != "accepted":
@@ -592,6 +600,8 @@ def _consent_items(detail: dict) -> list[dict]:
                 decision.get("answered_at"), False)
     for approval in (detail or {}).get("approvals") or []:
         if not isinstance(approval, dict) or not approval.get("id"):
+            continue
+        if approval.get("leader_auto") or approval.get("leader_queue"):
             continue
         state = str(approval.get("state") or "").lower()
         if state not in ("granted_once", "granted_always"):
@@ -831,6 +841,8 @@ def blocked_waiting(detail) -> list:
                 "kind": "action", "card_id": cid,
                 "instruction": instruction, "who": "owner", "done_button": True,
                 "block_kind": block_kind}
+        if isinstance(node.get("importance"), dict):
+            item["importance"] = dict(node["importance"])
         item.update(_blocked_card_fields(title, instruction))
         out.append(item)
     # W38 крит-фикс: подзадачи проекта K2 (в т.ч. сироты) не входят в detail.tree,
@@ -858,6 +870,8 @@ def blocked_waiting(detail) -> list:
                "actions": ["resume"], "kind": "action", "card_id": cid,
                "instruction": instruction, "who": "owner", "done_button": True,
                "block_kind": block_kind}
+        if isinstance(item.get("importance"), dict):
+            row["importance"] = dict(item["importance"])
         row.update(_blocked_card_fields(title, instruction))
         out.append(row)
     return out
