@@ -38,6 +38,7 @@ import json
 import re as _re
 import sqlite3
 import statistics
+import threading
 import time
 from pathlib import Path
 
@@ -76,6 +77,76 @@ def _ro(path) -> sqlite3.Connection:
     """Открыть SQLite только на чтение (чужой state.db не меняется никогда)."""
     uri = "file:%s?mode=ro" % str(path).replace("\\", "/")
     return sqlite3.connect(uri, uri=True, timeout=2.0)
+
+
+#: 1.18.2: соединения только на чтение к state.db — на поток и путь. Раньше
+#: каждый вызов `session_usage` открывал базу заново: на большой доске это
+#: 1500+ открытий и 1,5–2 с на один запрос расхода (N+1 к sqlite).
+_CONNS = threading.local()
+_ROW_FIELDS = ("model", "api_call_count", "input_tokens", "cache_read_tokens",
+               "cache_write_tokens", "output_tokens", "reasoning_tokens",
+               "estimated_cost_usd", "cost_status")
+
+
+def _conn_ro(path, fresh: bool = False):
+    """Read-only соединение к state.db из кэша потока (None — не открылось)."""
+    if not path:
+        return None
+    name = str(path)
+    cache = getattr(_CONNS, "by_path", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        _CONNS.by_path = cache
+    con = None if fresh else cache.get(name)
+    if con is not None:
+        return con
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % name.replace("\\", "/"),
+                              uri=True, timeout=2.0, check_same_thread=False)
+    except sqlite3.Error:
+        return None
+    if len(cache) >= 32:
+        for key in [k for k in cache if k != name][:16]:
+            try:
+                cache.pop(key).close()
+            except Exception:               # noqa: BLE001
+                cache.pop(key, None)
+    cache[name] = con
+    return con
+
+
+def _usage_from_row(row) -> dict:
+    return {"model": str(row[1] or ""), "calls": _int(row[2]), "input": _int(row[3]),
+            "cache_read": _int(row[4]), "cache_write": _int(row[5]), "output": _int(row[6]),
+            "reasoning": _int(row[7]), "cost_usd": round(_num(row[8]), 6),
+            "cost_status": str(row[9] or "")}
+
+
+def session_usage_many(db_path, session_ids) -> dict:
+    """``{session_id: строка sessions}`` одним-двумя запросами на базу (1.18.2).
+
+    Вместо открытия state.db на каждую сессию (N+1) — одно соединение из кэша
+    потока и ``WHERE id IN (…)`` порциями по 400.
+    """
+    ids = [str(s) for s in (session_ids or []) if s]
+    out: dict = {}
+    if not db_path or not ids:
+        return out
+    con = _conn_ro(db_path)
+    if con is None:
+        return out
+    for start in range(0, len(ids), 400):
+        chunk = ids[start:start + 400]
+        marks = ",".join("?" for _ in chunk)
+        try:
+            rows = con.execute(
+                "SELECT id, %s FROM sessions WHERE id IN (%s)"
+                % (", ".join(_ROW_FIELDS), marks), chunk).fetchall()
+        except sqlite3.Error:
+            continue
+        for row in rows:
+            out[str(row[0] or "")] = _usage_from_row(row)
+    return out
 
 
 def _int(value, default: int = 0) -> int:
@@ -159,24 +230,18 @@ def session_usage(db_path, session_id) -> dict | None:
     """Строка ``sessions`` по id сессии: токены, модель, стоимость (только чтение)."""
     if not db_path or not session_id:
         return None
-    try:
-        con = _ro(db_path)
-    except sqlite3.Error:
+    con = _conn_ro(db_path)
+    if con is None:
         return None
     try:
         row = con.execute(
-            "SELECT model, api_call_count, input_tokens, cache_read_tokens, cache_write_tokens, "
-            "output_tokens, reasoning_tokens, estimated_cost_usd, cost_status "
-            "FROM sessions WHERE id = ?", (str(session_id),)).fetchone()
+            "SELECT id, %s FROM sessions WHERE id = ?" % ", ".join(_ROW_FIELDS),
+            (str(session_id),)).fetchone()
     except sqlite3.Error:
         row = None
-    con.close()
     if not row:
         return None
-    return {"model": str(row[0] or ""), "calls": _int(row[1]), "input": _int(row[2]),
-            "cache_read": _int(row[3]), "cache_write": _int(row[4]), "output": _int(row[5]),
-            "reasoning": _int(row[6]), "cost_usd": round(_num(row[7]), 6),
-            "cost_status": str(row[8] or "")}
+    return _usage_from_row(row)
 
 
 def base_estimate(state_dir) -> dict:

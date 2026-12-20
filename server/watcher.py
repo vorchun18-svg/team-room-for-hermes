@@ -1038,12 +1038,18 @@ class Watcher:
         board = room.get("board") or self.app.board
         extra = list(rec.get("extra_cards") or [])
         answers = rec.get("answers") if isinstance(rec.get("answers"), dict) else {}
-        detail = self.app.call("engine_read", "request_detail",
-                               ((self.cfg, board, root_id, room, extra),
-                                {"answers": answers}),
-                               ((self.cfg, board, root_id, room, extra), {}),
-                               ((self.cfg, board, root_id, room.get("id"), extra), {}),
-                               ((self.cfg, board, root_id, room.get("id")), {}))
+        # 1.18.2: та же деталь, что у страницы задачи, и через её кэш по отпечатку
+        # доски: тик не пересобирает дерево/факты попыток для каждого запроса.
+        app_detail = getattr(self.app, "_detail", None)
+        if callable(app_detail):
+            detail = app_detail(room, root_id, extra, None, answers)
+        else:
+            detail = self.app.call("engine_read", "request_detail",
+                                   ((self.cfg, board, root_id, room, extra),
+                                    {"answers": answers}),
+                                   ((self.cfg, board, root_id, room, extra), {}),
+                                   ((self.cfg, board, root_id, room.get("id"), extra), {}),
+                                   ((self.cfg, board, root_id, room.get("id")), {}))
         if not isinstance(detail, dict) or not detail:
             raise RuntimeError("engine_read.request_detail вернул пустой ответ")
         # W22-AP1 §2.1: «Нужен ваш ответ» и счётчики комнаты учитывают и ожидающие

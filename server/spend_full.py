@@ -20,8 +20,10 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -29,6 +31,13 @@ try:  # пакетный и «плоский» импорт
     from . import usage as usage_mod
 except ImportError:  # pragma: no cover
     import usage as usage_mod  # type: ignore
+
+#: 1.18.2: кэш строк расхода всей доски по отпечатку (max id доски + mtime state.db).
+#: Раньше каждый GET детали/расхода/надзора заново читал все события доски и
+#: открывал state.db на каждую сессию (N+1): 1,5–2 с на вызов на большой доске.
+_ROWS_CACHE: dict = {}
+_ROWS_LOCK = threading.Lock()
+_ROWS_TTL = 30.0
 
 #: Пустые/повторные исходы запуска → потеря.
 EMPTY_OUTCOMES = ("reclaimed", "rate_limited", "blocked", "crashed", "timed_out",
@@ -269,16 +278,47 @@ def _session_rows(cfg, board_path: Path, task_ids: list | None = None,
 
 
 def _sessions_spend(events: list, meta: dict) -> list:
-    """Соединить события сессий с токенами `state.db` и атрибуцией к запускам/карточкам."""
+    """Соединить события сессий с токенами `state.db` и атрибуцией к запускам/карточкам.
+
+    1.18.2: сессии одного ``state.db`` читаются одним запросом
+    (``usage.session_usage_many``), а не открытием базы на каждую сессию.
+    """
     rows = []
     seen = set()
-    per_task_index: dict = {}
+    unique: list = []
     for event in events:
         sid = event.get("session_id") or ""
         if not sid or sid in seen:
             continue
         seen.add(sid)
-        usage_row = usage_mod.session_usage(event.get("db"), sid)
+        unique.append(event)
+    by_db: dict = {}
+    for event in unique:
+        db = str(event.get("db") or "")
+        if db:
+            by_db.setdefault(db, []).append(str(event.get("session_id") or ""))
+    usages: dict = {}
+    many = getattr(usage_mod, "session_usage_many", None)
+    for db, sids in by_db.items():
+        found: dict = {}
+        if callable(many):
+            try:
+                found = many(db, sids) or {}
+            except Exception:               # noqa: BLE001 - расход вторичен
+                found = {}
+        else:                              # старый модуль без пакетного чтения
+            for sid in sids:
+                try:
+                    one = usage_mod.session_usage(db, sid)
+                except Exception:           # noqa: BLE001
+                    one = None
+                if one:
+                    found[sid] = one
+        usages[db] = found
+    per_task_index: dict = {}
+    for event in unique:
+        sid = event.get("session_id") or ""
+        usage_row = (usages.get(str(event.get("db") or "")) or {}).get(sid)
         if not usage_row:
             continue
         task_id = event.get("task_id") or ""
@@ -303,7 +343,79 @@ def _sessions_spend(events: list, meta: dict) -> list:
             "tokens": tokens,
             "cost_usd": _num(usage_row.get("cost_usd")),
             "calls": _int(usage_row.get("calls")),
+            "at": _int(event.get("at")),
         })
+    return rows
+
+
+def _board_mark(path: Path) -> str:
+    """Отпечаток для кэша расхода: max id доски + mtime/размер state.db сессий."""
+    parts: list = []
+    try:
+        con = _ro(path)
+    except sqlite3.Error:
+        return ""
+    try:
+        for query in ("SELECT COALESCE(MAX(id), 0) FROM task_events",
+                      "SELECT COALESCE(MAX(id), 0) FROM task_runs",
+                      "SELECT COALESCE(MAX(id), 0) FROM task_comments",
+                      "SELECT COUNT(*) FROM tasks"):
+            try:
+                parts.append(int(con.execute(query).fetchone()[0] or 0))
+            except sqlite3.Error:
+                parts.append(0)
+        dbs: set = set()
+        try:
+            rows = con.execute(
+                "SELECT DISTINCT json_extract(payload, '$.db') FROM task_events "
+                "WHERE kind IN ('owner_admitted', 'reclaimed')").fetchall()
+            dbs = {str(r[0]) for r in rows if r and r[0]}
+        except sqlite3.Error:
+            try:
+                for (payload,) in con.execute(
+                        "SELECT payload FROM task_events "
+                        "WHERE kind IN ('owner_admitted', 'reclaimed')").fetchall():
+                    db = str(_payload(payload).get("db") or "")
+                    if db:
+                        dbs.add(db)
+            except sqlite3.Error:
+                dbs = set()
+    finally:
+        try:
+            con.close()
+        except sqlite3.Error:
+            pass
+    for db in sorted(dbs):
+        try:
+            info = Path(db).stat()
+            parts.append((db, info.st_mtime_ns, info.st_size))
+        except OSError:
+            parts.append((db, 0, 0))
+    return hashlib.sha1(json.dumps(parts, ensure_ascii=False, default=str)
+                        .encode("utf-8")).hexdigest()[:16]
+
+
+def _all_rows(cfg, board_path: Path, since: int = 0) -> list:
+    """Строки расхода всей доски из кэша по отпечатку (1.18.2)."""
+    if not board_path or not board_path.is_file():
+        return []
+    mark = _board_mark(board_path)
+    key = str(board_path)
+    now = time.time()
+    rows = None
+    with _ROWS_LOCK:
+        hit = _ROWS_CACHE.get(key)
+    if hit and mark and hit[0] == mark and now - hit[1] < _ROWS_TTL:
+        rows = [dict(r) for r in hit[2]]
+    if rows is None:
+        events, meta = _session_rows(cfg, board_path, task_ids=None, since=0)
+        rows = _sessions_spend(events, meta)
+        with _ROWS_LOCK:
+            if len(_ROWS_CACHE) >= 8:
+                _ROWS_CACHE.clear()
+            _ROWS_CACHE[key] = (mark, now, [dict(r) for r in rows])
+    if since:
+        rows = [r for r in rows if not r.get("at") or int(r.get("at") or 0) >= since]
     return rows
 
 
@@ -386,8 +498,11 @@ def collect(cfg, board: str = "team", *, task_ids: list | None = None,
     path = _board_path(cfg, board)
     if path is None or not path.is_file():
         return _empty_result()
-    events, meta = _session_rows(cfg, path, task_ids=task_ids, since=since)
-    rows = _sessions_spend(events, meta)
+    if task_ids:
+        events, meta = _session_rows(cfg, path, task_ids=task_ids, since=since)
+        rows = _sessions_spend(events, meta)
+    else:
+        rows = _all_rows(cfg, path, since=since)
     if not rows:
         result = _empty_result()
         result["source"] = "none"
@@ -445,8 +560,7 @@ def levels(cfg, board: str, rooms: list | None = None, *, room: dict | None = No
     path = _board_path(cfg, board)
     if path is None or not path.is_file():
         return {"task": _empty_result(), "room": _empty_result(), "board": _empty_result()}
-    events, meta = _session_rows(cfg, path, task_ids=None, since=0)
-    all_rows = _sessions_spend(events, meta)
+    all_rows = _all_rows(cfg, path)
 
     def slice_rows(pred) -> dict:
         picked = [r for r in all_rows if pred(r)]
@@ -559,8 +673,7 @@ def loss_share(cfg, board: str, *, tenant: str = "", since: int = 0) -> dict:
     if path is None or not path.is_file():
         return {"available": False, "share": 0.0, "percent": 0.0, "tokens": 0,
                 "loss_tokens": 0, "cost_usd": 0.0, "loss_cost_usd": 0.0, "top": []}
-    events, meta = _session_rows(cfg, path, task_ids=None, since=since)
-    rows = _sessions_spend(events, meta)
+    rows = _all_rows(cfg, path, since=since)
     if tenant:
         rows = [r for r in rows if r.get("tenant") == tenant]
     if not rows:

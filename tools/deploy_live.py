@@ -63,6 +63,12 @@ LOCK_NAME = "deploy.lock"
 RC_WAIT_TIMEOUT = 6
 GUARD_WAIT_S = 120
 HEALTH_TIMEOUT_S = 5.0
+#: 1.18.2: порог скорости /api/today после запуска. Первый GET — прогрев (после
+#: перезапуска сервер собирает ответ с нуля), в замер идёт тёплый ответ; один
+#: повтор после паузы, чтобы разовый шум на машине не откатывал перенос.
+TODAY_WARM_LIMIT_S = 2.5
+TODAY_PROBE_TIMEOUT_S = 20.0
+TODAY_RETRY_PAUSE_S = 1.0
 #: Обходы, которые не считаются файлами сборки и не копируются на боевой.
 IGNORE_PARTS = {"__pycache__", ".git", "node_modules", ".pytest_cache", ".mypy_cache",
                 "data", "logs", ".venv", "venv"}
@@ -1031,6 +1037,55 @@ def probe_routes(port: int) -> dict:
     return {"paths": len(results), "bad": bad, "results": results, "ok": not bad}
 
 
+def probe_today_speed(port: int, limit_s: float | None = None,
+                      timeout_s: float | None = None, get=None, sleep=None) -> dict:
+    """Скорость ``/api/today``: прогрев, замер тёплого ответа, один повтор.
+
+    Первый GET — прогрев: после перезапуска сервер собирает ответ с нуля
+    (холодный старт), и его время в порог не входит. Затем замер тёплого ответа
+    с разумным тайм-аутом ``TODAY_PROBE_TIMEOUT_S``; если он дольше порога
+    ``TODAY_WARM_LIMIT_S`` (или не ответил), после короткой паузы — ровно один
+    повтор. Провал только если и повтор медленный: один шумный замер на
+    загруженной машине не повод откатывать перенос.
+
+    Возвращает ``{ok, seconds, attempts, limit, timeout, error}``.
+    """
+    limit = float(TODAY_WARM_LIMIT_S if limit_s is None else limit_s)
+    timeout = float(TODAY_PROBE_TIMEOUT_S if timeout_s is None else timeout_s)
+    fetch = get or (lambda path, t: http_get(port, path, timeout=t))
+    wait = sleep or time.sleep
+
+    def timed(path: str) -> tuple:
+        t0 = time.monotonic()
+        code, _data = fetch(path, timeout)
+        return int(code or 0), time.monotonic() - t0
+
+    code, warm = timed("/api/today")
+    if code != 200:
+        return {"ok": False, "seconds": round(warm, 3), "attempts": [],
+                "limit": limit, "timeout": timeout,
+                "error": "прогрев /api/today: код %s" % code}
+    attempts: list = []
+    last_code = 200
+    for attempt in range(2):
+        code, spent = timed("/api/today")
+        last_code = code
+        attempts.append(round(spent, 3))
+        if code == 200 and spent <= limit:
+            return {"ok": True, "seconds": round(spent, 3), "attempts": attempts,
+                    "limit": limit, "timeout": timeout, "error": ""}
+        if attempt == 0:
+            wait(TODAY_RETRY_PAUSE_S)
+    if last_code != 200:
+        error = "тёплый /api/today: код %s" % last_code
+    else:
+        error = "тёплый /api/today %.2f с > %.1f с (попытки: %s)" % (
+            attempts[-1] if attempts else 0.0, limit,
+            ", ".join("%.2f" % a for a in attempts))
+    return {"ok": False, "seconds": attempts[-1] if attempts else None,
+            "attempts": attempts, "limit": limit, "timeout": timeout, "error": error}
+
+
 def check_dead_ends(live: Path, port: int, report_path: Path) -> dict:
     script = live / "tools" / "check_dead_ends.py"
     if not script.is_file():
@@ -1251,6 +1306,13 @@ def deploy(args, live: Path, build: Path, version: str, report: Report) -> int:
     probes = probe_routes(port) if started.get("up") else {"ok": False, "bad": [], "paths": 0}
     report.step("19 маршрутов", probes.get("ok"),
                 "проверено %d, сбоев %d" % (probes.get("paths"), len(probes.get("bad") or [])))
+    today_speed = (probe_today_speed(port) if started.get("up")
+                   else {"ok": False, "seconds": None, "attempts": [], "error": "сервер не поднялся"})
+    report.step("Скорость /api/today", today_speed.get("ok"),
+                ("тёплый ответ %.2f с (порог %.1f с, попытки: %s)" % (
+                    float(today_speed.get("seconds") or 0.0), today_speed.get("limit") or 0.0,
+                    ", ".join("%.2f" % a for a in today_speed.get("attempts") or [])))
+                if today_speed.get("ok") else str(today_speed.get("error") or "медленно")[:200])
     dead_path = Path(args.dead_ends_json) if args.dead_ends_json else (
         Path(target) / "dead-ends.json" if target.exists() else Path(os.environ.get("TEMP", ".")) / "dead-ends.json")
     dead = check_dead_ends(live, port, dead_path) if started.get("up") else {"ok": None, "count": None}
@@ -1269,12 +1331,16 @@ def deploy(args, live: Path, build: Path, version: str, report: Report) -> int:
         "/api/health": ("сервер не ответил" if not got_version else
                         "версия %s — %s" % (got_version, "совпадает" if version_ok else "НЕ совпадает")),
         "маршруты без 5xx": "%d проверено, сбоев %d" % (probes.get("paths"), len(probes.get("bad") or [])),
+        "скорость /api/today": ("тёплый ответ %.2f с (порог %.1f с)" % (
+            float(today_speed.get("seconds") or 0.0), today_speed.get("limit") or 0.0)
+            if today_speed.get("ok") else str(today_speed.get("error") or "медленно")),
         "без тупиков": (str(dead.get("count")) if dead.get("count") is not None else "не проверено"),
         "плагин": plugin.get("detail", ""),
         "потеряно файлов": "ошибок копирования %d" % len(copied["errors"]),
     }
 
     failed = (not ok_copy or not version_ok or not started.get("up") or not probes.get("ok")
+              or not today_speed.get("ok")
               or dead.get("ok") is False or not compare["ok"])
     if not failed:
         report.step("Итог", True, "перенос выполнен")
@@ -1294,6 +1360,8 @@ def deploy(args, live: Path, build: Path, version: str, report: Report) -> int:
     if probes.get("bad"):
         reasons.append("5xx/нет ответа: %s" % ", ".join(
             "%s=%s" % (item["path"], item["code"]) for item in probes["bad"][:5]))
+    if not today_speed.get("ok"):
+        reasons.append("медленный /api/today: %s" % str(today_speed.get("error") or "порог"))
     if dead.get("ok") is False:
         reasons.append("тупики: %s" % dead.get("count"))
     reasons += compare["degraded"]

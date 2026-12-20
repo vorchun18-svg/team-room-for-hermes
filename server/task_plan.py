@@ -36,6 +36,7 @@ import hashlib
 import json
 import re
 import time
+from functools import lru_cache
 from pathlib import Path
 
 try:  # пакетный и «плоский» импорт (python server/app.py)
@@ -112,10 +113,19 @@ def _text(value, limit: int = 0) -> str:
     return clean
 
 
+_NORM_RE = re.compile(r"[^0-9a-zа-я]+")
+
+
+@lru_cache(maxsize=4096)
 def _norm_key(text: str) -> str:
-    """Ключ сравнения пунктов: регистр, ё→е, пунктуация, лишние пробелы."""
+    """Ключ сравнения пунктов: регистр, ё→е, пунктуация, лишние пробелы.
+
+    1.18.2: ключ считается по каждому комментарию ленты и каждому пункту плана;
+    на большой ленте (сотни сообщений) это были тысячи вызовов re.sub на
+    страницу. Чистая функция — кэшируем результат (maxsize ограничен).
+    """
     low = (text or "").lower().replace("ё", "е")
-    low = re.sub(r"[^0-9a-zа-я]+", " ", low)
+    low = _NORM_RE.sub(" ", low)
     return " ".join(low.split())
 
 
@@ -317,7 +327,12 @@ def _source(cfg, room, rid: str, thread=None, meta=None) -> dict:
                 if isinstance(item, dict) and str(item.get("author_kind") or "") != HUMAN_AUTHOR]
     found: dict = {"items": [], "signature": "", "comment_id": "", "at": 0}
     for item in comments:
-        payload = _json_payload(str(item.get("text") or ""))
+        body = str(item.get("text") or "")
+        # 1.18.2: блок плана всегда несёт ключ `plan_items`/`plan` — не гоняем
+        # json.loads по сотням обычных сообщений ленты.
+        if "{" not in body or "plan" not in body:
+            continue
+        payload = _json_payload(body)
         if not payload:
             continue
         items = _source_items(payload)
@@ -346,30 +361,47 @@ def _source(cfg, room, rid: str, thread=None, meta=None) -> dict:
 
 def _lead_replies(cfg, room, rid: str, items: list, thread=None) -> list:
     """Ответы руководителя ПО ПУНКТУ: комментарий после ответа человека, где есть
-    id пункта или начало его текста. Привязка к пункту, а не к общей ленте."""
+    id пункта или начало его текста. Привязка к пункту, а не к общей ленте.
+
+    1.18.2: лента разбирается ОДИН раз (JSON-блок плана и нормализованный ключ
+    комментария), а не заново для каждого пункта: на большой ленте это была
+    работа O(пункты × комментарии) с повторным json.loads и re.sub.
+    """
     out = []
-    comments = [item for item in _thread_items(cfg, room, rid, thread)
-                if isinstance(item, dict) and str(item.get("author_kind") or "") != HUMAN_AUTHOR]
+    plans: list = []
     for item in items:
         human = [e for e in item.get("thread") or [] if e.get("kind") != "reply"]
         since = max([int(e.get("at") or 0) for e in human] or [0])
         if not since:
             continue
-        known = {str(e.get("comment_id") or "") for e in item.get("thread") or [] if e.get("kind") == "reply"}
+        known = {str(e.get("comment_id") or "") for e in item.get("thread") or []
+                 if e.get("kind") == "reply"}
         fragment = _norm_key(item["text"])[:MATCH_PREFIX]
-        for comment in comments:
-            at = int(comment.get("at") or 0)
-            cid = str(comment.get("id") or "")
-            if at <= since or not cid or cid in known:
+        plans.append((item, since, known, fragment))
+    if not plans:
+        return out
+    min_since = min(row[1] for row in plans)
+    comments = [item for item in _thread_items(cfg, room, rid, thread)
+                if isinstance(item, dict) and str(item.get("author_kind") or "") != HUMAN_AUTHOR]
+    prepared = []
+    for comment in comments:
+        at = int(comment.get("at") or 0)
+        cid = str(comment.get("id") or "")
+        if at <= min_since or not cid:
+            continue
+        body = str(comment.get("text") or "")
+        if _source_items(_json_payload(body) or {}):
+            continue                     # сам блок плана — не ответ по пункту
+        author = str(comment.get("author") or "")
+        prepared.append((at, cid, body, _norm_key(body), author))
+    for item, since, known, fragment in plans:
+        for at, cid, body, key, author in prepared:
+            if at <= since or cid in known:
                 continue
-            body = str(comment.get("text") or "")
-            if _source_items(_json_payload(body) or {}):
-                continue                     # сам блок плана — не ответ по пункту
-            key = _norm_key(body)
             if item["id"] not in body and (not fragment or fragment not in key):
                 continue
             out.append((item["id"], {"id": "r_%s_%s" % (item["id"], cid), "at": at,
-                                     "by": _text(comment.get("author"), 64) or "agent",
+                                     "by": _text(author, 64) or "agent",
                                      "kind": "reply", "text": _text(body, MAX_TEXT),
                                      "attachments": [], "comment_id": cid}))
     return out
@@ -517,7 +549,10 @@ def attach(cfg, room, rec, detail: dict) -> None:
         return
     rid = str(detail.get("id") or (rec or {}).get("root_id") or "")
     try:
-        detail["plan"] = view(cfg, room, rid, meta=detail.get("metadata")) if rid else _none_view()
+        # 1.18.2: лента уже собрана в детали — не читаем её из доски второй раз.
+        thread = detail.get("thread") if isinstance(detail.get("thread"), list) else None
+        detail["plan"] = (view(cfg, room, rid, thread, detail.get("metadata"))
+                          if rid else _none_view())
     except Exception:                          # noqa: BLE001 - план вторичен для страницы
         detail.setdefault("plan", _none_view())
 

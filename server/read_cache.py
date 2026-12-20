@@ -48,14 +48,22 @@ except ImportError:  # pragma: no cover
 #: (разрешения в профилях агентов). Не «кэш на 30 секунд», а предел: отпечаток
 #: сбрасывает запись раньше.
 TTL_CEILING = 30.0
-#: Сколько ответов держим одновременно (комнат на машине единицы, ×2 вида ответа)
-MAX_ENTRIES = 24
+#: Потолок для видов, чьи входы целиком в отпечатке доски/файлов (1.18.2):
+#: «ждёт вас» по запросам комнаты, собранная деталь, расход по доске. Отпечаток
+#: сбрасывает запись раньше, потолок лишь страхует от забытых источников.
+TTL_LONG = 120.0
+#: Сколько ответов держим одновременно (комнаты, детали, расход — десятки записей)
+MAX_ENTRIES = 64
 #: События, которые не меняют ничего из показанного на доске.
 QUIET_EVENT_KINDS = ("heartbeat", "worker_bound")
 #: Колонки карточки, из которых складывается ответ (статус и модель важнее текста).
 CARD_COLUMNS = ("id", "status", "assignee", "started_at", "completed_at",
                 "model_override", "provider_override", "reasoning_effort",
-                "block_kind", "consecutive_failures", "current_run_id", "session_id")
+                "block_kind", "consecutive_failures", "current_run_id", "session_id",
+                # 1.18.2: смена названия/ошибки/приоритета/навыков меняет страницу
+                # задачи без нового события — они входят в отпечаток.
+                "title", "last_failure_error", "priority", "skills", "scheduled_until",
+                "created_at")
 
 _STORE: dict = {}
 _LOCK = threading.Lock()
@@ -103,13 +111,15 @@ def _quiet_ids_sql(column: str) -> str:
             % (column, ", ".join("'%s'" % k for k in QUIET_EVENT_KINDS)))
 
 
-def board_mark(cfg, board: str, card_ids=None) -> dict:
+def board_mark(cfg, board: str, card_ids=None, tenant: str | None = None) -> dict:
     """``{events, comments, runs, cards}`` — «дыхание» доски, без содержимого текстов.
 
     ``events`` — последнее событие, которое МЕНЯЕТ экран (heartbeat и привязка
     воркера пропускаются: они случаются каждые полминуты и не меняют ни статус,
     ни число пунктов). ``cards`` — свёртка карточек комнаты: статус и
     переопределения меняются без нового события (например, `set-model`).
+    1.18.2: в свёртку входят ВСЕ карточки комнаты (``tenant``) и связанные
+    ``card_ids`` — смена статуса подзадачи или дерева тоже меняет ответ.
     """
     mark = {"events": 0, "comments": 0, "runs": 0, "cards": ""}
     con = _board_conn(cfg, board)
@@ -126,20 +136,52 @@ def board_mark(cfg, board: str, card_ids=None) -> dict:
         return mark
     ids = sorted({str(c) for c in (card_ids or []) if c})
     rows = []
-    for start in range(0, len(ids), 400):           # SQLite: не больше ~999 параметров
-        chunk = ids[start:start + 400]
-        try:
-            rows.extend(con.execute(
-                "SELECT %s FROM tasks WHERE id IN (%s)"
-                % (", ".join(CARD_COLUMNS), ", ".join("?" for _ in chunk)),
-                tuple(chunk)).fetchall())
-        except sqlite3.Error:
-            _STATS["errors"] += 1
+    try:
+        have = _task_columns(con)
+        if not have:
             return mark
+        cols = [c for c in CARD_COLUMNS if c in have]
+        select = ", ".join(cols)
+        tenant = str(tenant or "")
+        if tenant and "tenant" in have:
+            rows.extend(con.execute(
+                "SELECT %s FROM tasks WHERE tenant = ? ORDER BY id" % select,
+                (tenant,)).fetchall())
+        for start in range(0, len(ids), 400):       # SQLite: не больше ~999 параметров
+            chunk = ids[start:start + 400]
+            marks = ", ".join("?" for _ in chunk)
+            if tenant and "tenant" in have:
+                rows.extend(con.execute(
+                    "SELECT %s FROM tasks WHERE id IN (%s) AND COALESCE(tenant, '') != ?"
+                    % (select, marks), tuple(chunk) + (tenant,)).fetchall())
+            else:
+                rows.extend(con.execute(
+                    "SELECT %s FROM tasks WHERE id IN (%s)" % (select, marks),
+                    tuple(chunk)).fetchall())
+    except sqlite3.Error:
+        _STATS["errors"] += 1
+        return mark
+    rows.sort(key=lambda r: str(r[0]))
     mark["cards"] = hashlib.sha1(
-        json.dumps([list(r) for r in rows], ensure_ascii=False, sort_keys=True)
+        json.dumps([list(r) for r in rows], ensure_ascii=False, sort_keys=True, default=str)
         .encode("utf-8")).hexdigest()[:16]
     return mark
+
+
+def _task_columns(con) -> set:
+    """Колонки таблицы ``tasks`` (один PRAGMA на соединение; схема не меняется)."""
+    cached = getattr(con, "_read_cache_cols", None)
+    if isinstance(cached, set) and cached:
+        return cached
+    try:
+        cols = {str(r[1]) for r in con.execute("PRAGMA table_info(tasks)").fetchall()}
+    except sqlite3.Error:
+        return set()
+    try:
+        con._read_cache_cols = cols
+    except Exception:                               # noqa: BLE001 - sqlite3.Connection без атрибутов
+        pass
+    return cols
 
 
 _VOLATILE_FILES = frozenset({"model_guard.json", "worklog_digest.json", "question_gate.json",
@@ -188,6 +230,7 @@ def fingerprint(cfg, room, records=None, board: str | None = None) -> str:
     room = room if isinstance(room, dict) else {}
     room_id = str(room.get("id") or "")
     board = board or str(room.get("board") or "")
+    tenant = str(room.get("tenant") or ("room:%s" % room_id if room_id else ""))
     card_ids = [str((rec or {}).get("root_id") or "") for rec in (records or [])
                 if isinstance(rec, dict)]
     for rec in records or []:
@@ -196,19 +239,30 @@ def fingerprint(cfg, room, records=None, board: str | None = None) -> str:
                 card_ids.append(str(extra["id"]))
     payload = {
         "board": board,
-        "mark": board_mark(cfg, board, card_ids),
+        "mark": board_mark(cfg, board, card_ids, tenant=tenant),
         "files": _files_mark(cfg, room_id),
         "room": [str(room.get("title") or ""), str(room.get("orchestrator") or ""),
                  str(room.get("critic") or ""), str(room.get("tenant") or ""),
-                 len(room.get("members") or [])],
+                 len(room.get("members") or []),
+                 # 1.18.2: настройки комнаты, влияющие на страницу (модели/критик/доверие)
+                 hashlib.sha1(json.dumps(
+                     [room.get("agent_models"), room.get("critic_mode"), room.get("critic_pass"),
+                      room.get("max_rounds"), room.get("decision_trust"),
+                      room.get("routine_model"), [m.get("profile") for m in (room.get("members") or [])
+                                                   if isinstance(m, dict)]],
+                     ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]],
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
 # ---------------------------------------------------------------- хранилище
-def lookup(kind: str, room_id: str, mark: str):
-    """Готовый ответ, если отпечаток совпал и запись не старше ``TTL_CEILING``."""
+def lookup(kind: str, room_id: str, mark: str, ttl: float | None = None):
+    """Готовый ответ, если отпечаток совпал и запись не старше ``ttl``/``TTL_CEILING``.
+
+    ``ttl`` — свой потолок для видов, чьи входы целиком входят в отпечаток
+    (например, ``today_waiting``); по умолчанию общий ``TTL_CEILING``.
+    """
     key = (str(kind), str(room_id))
     with _LOCK:
         hit = _STORE.get(key)
@@ -216,7 +270,8 @@ def lookup(kind: str, room_id: str, mark: str):
         _STATS["misses"] += 1
         return None
     at, seen, payload = hit
-    if seen != mark or time.time() - float(at) > TTL_CEILING:
+    ceiling = TTL_CEILING if ttl is None else float(ttl)
+    if seen != mark or time.time() - float(at) > ceiling:
         _STATS["misses"] += 1
         return None
     _STATS["hits"] += 1
@@ -258,5 +313,5 @@ def stats() -> dict:
     return dict(_STATS, size=size, ttl_ceiling=TTL_CEILING, max_entries=MAX_ENTRIES)
 
 
-__all__ = ["TTL_CEILING", "MAX_ENTRIES", "QUIET_EVENT_KINDS", "fingerprint", "board_mark",
+__all__ = ["TTL_CEILING", "TTL_LONG", "MAX_ENTRIES", "QUIET_EVENT_KINDS", "fingerprint", "board_mark",
            "lookup", "store", "invalidate", "stats"]

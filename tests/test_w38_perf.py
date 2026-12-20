@@ -132,6 +132,7 @@ class GateWriteAndCacheTest(unittest.TestCase):
         gate.write_state(self.cfg, self.room, copy.deepcopy(state))
         self.assertEqual(path.stat().st_mtime_ns, first.st_mtime_ns)
         state["settings"]["threshold"] = 0.7
+        time.sleep(0.02)                     # Windows: mtime пишется с шагом ~15 мс
         gate.write_state(self.cfg, self.room, state)
         self.assertNotEqual(path.stat().st_mtime_ns, first.st_mtime_ns)
 

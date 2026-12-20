@@ -21,6 +21,8 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 # --------------------------------------------------------------- жаргон ---
@@ -286,6 +288,14 @@ def describe_item(kind, item, level, detail=None, cfg=None, room=None) -> dict:
 
 # ------------------------------------------- опасные действия (часть D) ---
 
+#: 1.18.2: кэши автопроверки «сохранено ли» и счётчиков папок (см. `_dir_stats`).
+_PLAIN_LOCK = threading.Lock()
+_DIR_STATS_LIMIT = 5000
+_DIR_STATS_TTL = 30.0
+_DIR_STATS_CACHE: dict = {}
+_GIT_TTL = 60.0
+_GIT_CACHE: dict = {}
+
 #: Шаблон пути в тексте/команде.
 PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/][^\s«»\"'`,;]+|/[^\s«»\"'`,;]+)")
 EMPTY_OUTCOMES = ("reclaimed", "rate_limited", "blocked", "crashed", "timed_out",
@@ -303,12 +313,31 @@ def paths_of(text) -> list:
 
 
 def _dir_stats(path: Path) -> dict:
-    """Сколько файлов и байт внутри папки (только чтение, без обхода чужих корней)."""
+    """Сколько файлов и байт внутри папки (только чтение, без обхода чужих корней).
+
+    1.18.2: на боевом описании пункта «удалить папку» обход до 50 000 файлов
+    выполнялся на КАЖДОМ чтении страницы (2,5 с на пункт, тик сторожа вырастал
+    за 20 с). Теперь обход ограничен ``_DIR_STATS_LIMIT`` файлами, а результат
+    кэшируется на ``_DIR_STATS_TTL`` секунд по пути и его mtime/размеру.
+    """
     files = 0
     size = 0
+    capped = False
+    stamp = None
+    key = str(path)
     try:
         if path.is_file():
             return {"files": 1, "size": path.stat().st_size}
+        info = path.stat()
+        stamp = (info.st_mtime_ns, info.st_size)
+        now = time.time()
+        with _PLAIN_LOCK:
+            hit = _DIR_STATS_CACHE.get(key)
+        if hit and hit[0] == stamp and now - hit[1] < _DIR_STATS_TTL:
+            return dict(hit[2])
+    except OSError:
+        return {"files": 0, "size": 0}
+    try:
         for root, _dirs, names in os.walk(str(path)):
             for name in names:
                 try:
@@ -316,11 +345,22 @@ def _dir_stats(path: Path) -> dict:
                     size += (Path(root) / name).stat().st_size
                 except OSError:
                     continue
-            if files > 50000:              # предохранитель от гигантских деревьев
+                if files >= _DIR_STATS_LIMIT:
+                    capped = True
+                    break
+            if capped:
                 break
     except OSError:
         pass
-    return {"files": files, "size": size}
+    out = {"files": files, "size": size}
+    if capped:
+        out["capped"] = True
+    if stamp is not None:
+        with _PLAIN_LOCK:
+            if len(_DIR_STATS_CACHE) >= 64:
+                _DIR_STATS_CACHE.clear()
+            _DIR_STATS_CACHE[key] = (stamp, time.time(), dict(out))
+    return out
 
 
 def human_size(size: int) -> str:
@@ -359,12 +399,27 @@ def _git_saved(paths: list, cwd: Path | None = None) -> list:
         if not rel or rel == ".":
             continue
         try:
+            index = root / ".git" / "index"
+            index_stamp = index.stat().st_mtime_ns if index.exists() else 0
+        except OSError:
+            index_stamp = 0
+        cache_key = (str(root), rel, int(index_stamp))
+        now = time.time()
+        with _PLAIN_LOCK:
+            hit = _GIT_CACHE.get(cache_key)
+        if hit and now - hit[0] < _GIT_TTL:
+            if hit[1]:
+                found.append(dict(hit[1], path=raw))
+            continue
+        try:
             ok = subprocess.run(  # noqa: S603 - argv, без shell, только чтение
                 ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", rel],
                 capture_output=True, timeout=4)
         except (OSError, subprocess.SubprocessError):
             continue
         if ok.returncode != 0:
+            with _PLAIN_LOCK:
+                _GIT_CACHE[cache_key] = (now, None)
             continue
         try:
             log = subprocess.run(  # noqa: S603
@@ -375,8 +430,13 @@ def _git_saved(paths: list, cwd: Path | None = None) -> list:
             info = ""
         hh = info.split("|", 1)[0] if info else "?"
         subject = info.split("|", 1)[1] if "|" in info else ""
-        found.append({"path": raw, "where": "git",
-                      "detail": "сохранено в коммите %s%s" % (hh, (" (" + subject[:60] + ")") if subject else "")})
+        entry = {"path": raw, "where": "git",
+                 "detail": "сохранено в коммите %s%s" % (hh, (" (" + subject[:60] + ")") if subject else "")}
+        with _PLAIN_LOCK:
+            if len(_GIT_CACHE) >= 128:
+                _GIT_CACHE.clear()
+            _GIT_CACHE[cache_key] = (now, dict(entry))
+        found.append(entry)
     return found
 
 
@@ -462,8 +522,10 @@ def _what_will_be_removed(paths: list, text: str, cwd=None) -> str:
             continue
         stats = _dir_stats(path)
         if path.is_dir():
-            items.append("папка «%s» со всем содержимым: файлов %d, размер %s"
-                         % (raw, stats["files"], human_size(stats["size"])))
+            count_text = ("файлов не меньше %d" % stats["files"]) if stats.get("capped") \
+                else ("файлов %d" % stats["files"])
+            items.append("папка «%s» со всем содержимым: %s, размер %s"
+                         % (raw, count_text, human_size(stats["size"])))
         else:
             items.append("файл «%s» (%s)" % (raw, human_size(stats["size"])))
     if items:

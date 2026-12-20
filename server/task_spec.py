@@ -746,13 +746,17 @@ def _answers_mod():
     return answers_mod
 
 
-def open_items(cfg, room, rid: str, detail=None, thread=None) -> list:
+def open_items(cfg, room, rid: str, detail=None, thread=None, plan=None) -> list:
     """Перечень того, на что человек ещё не ответил (K3, Д77 г).
 
     Это то, что мешает «Согласовать»: открытые вопросы руководителя и пункты
     плана без ответа (``proposed``/``disputed``). Якорь у каждого — чтобы
     интерфейс прокрутил к месту и подсветил. Пункты ТЗ сюда НЕ входят: их
     статус — ход работы, а не ответ человека.
+
+    1.18.2: ``plan`` (уже собранный план из детали) не пересобираем заново —
+    иначе каждый GET страницы задачи дважды читал ленту и доску (план в
+    ``_plan_view`` и ещё раз здесь).
     """
     detail = detail if isinstance(detail, dict) else {}
     thread = thread if isinstance(thread, list) else detail.get("thread")
@@ -773,7 +777,8 @@ def open_items(cfg, room, rid: str, detail=None, thread=None) -> list:
                                    "title": _text(q.get("text"), 80)}})
     except Exception:                            # noqa: BLE001 - вопросы вторичны
         pass
-    plan = detail.get("plan")
+    if not isinstance(plan, dict):
+        plan = detail.get("plan")
     if not isinstance(plan, dict):
         try:
             plan = _plan_mod().view(cfg, room, rid, thread, detail.get("metadata"))
@@ -806,13 +811,13 @@ def _approve_flags(state: str, items_open: list) -> tuple:
     return True, ""
 
 
-def view(cfg, room, rid: str, thread=None, meta=None) -> dict:
+def view(cfg, room, rid: str, thread=None, meta=None, plan=None) -> dict:
     """Форма общего контракта K1 (полная, для GET …/spec)."""
     store = sync(cfg, room, rid, thread, meta)
     plan_approved, plan_discussing = _merge_plan_state(cfg, room, rid)
     final = _final_view(store)
     state = _state_of(store, plan_approved, plan_discussing)
-    items_open = open_items(cfg, room, rid, thread=thread)     # W34-C1 (K3)
+    items_open = open_items(cfg, room, rid, thread=thread, plan=plan)     # W34-C1 (K3)
     can_approve, block_reason = _approve_flags(state, items_open)
     declared = _declared_version(_comments(cfg, room, rid, thread))   # Д77 б
     version = int(store.get("version") or 0)
@@ -858,9 +863,9 @@ def view(cfg, room, rid: str, thread=None, meta=None) -> dict:
             "updated_at": int(store.get("updated_at") or 0)}
 
 
-def summary(cfg, room, rid: str, thread=None, meta=None) -> dict:
+def summary(cfg, room, rid: str, thread=None, meta=None, plan=None) -> dict:
     """Сводное `spec` для `GET /api/requests/<rid>`: состояние, версия, сверка, открытые пункты."""
-    full = view(cfg, room, rid, thread, meta)
+    full = view(cfg, room, rid, thread, meta, plan=plan)
     return {"state": full["state"], "version": full["version"],
             "passed": full["final_check"]["passed"], "total": full["final_check"]["total"],
             "open_items": full["open_items"], "can_approve": full["can_approve"],
@@ -880,9 +885,12 @@ def attach(cfg, room, rid: str, detail: dict, thread=None) -> None:
     if not isinstance(detail, dict):
         return
     try:
+        # 1.18.2: план уже собран `_plan_view` в этой же детали — передаём его,
+        # чтобы открытые пункты ТЗ не пересобирали план второй раз.
+        plan = detail.get("plan") if isinstance(detail.get("plan"), dict) else None
         detail["spec"] = summary(cfg, room, rid,
                                  thread if thread is not None else detail.get("thread"),
-                                 detail.get("metadata"))
+                                 detail.get("metadata"), plan=plan)
     except Exception:                            # noqa: BLE001 - ТЗ вторично для страницы
         detail.setdefault("spec", {"state": "none", "version": 0, "passed": 0, "total": 0})
 

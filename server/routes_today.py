@@ -29,15 +29,23 @@
 """
 from __future__ import annotations
 
+import copy as _copy
 import re as _re
+import threading
 import time
 
 try:  # пакетный и «плоский» импорт
+    from . import read_cache as _read_cache
     from . import today as today_mod
     from .app_common import err
 except ImportError:  # pragma: no cover
+    import read_cache as _read_cache  # type: ignore
     import today as today_mod  # type: ignore
     from app_common import err  # type: ignore
+
+#: 1.18.2: один расчёт «Сегодня» за раз. Три одновременных GET после истечения
+#: кэша раньше считали ответ трижды (на боевом 3×25 с); остальные ждут готовое.
+_TODAY_LOCK = threading.RLock()
 
 #: Сколько корней со статусом «ждёт вас» просматривать на предмет блокировок.
 #: Блокировка — редкое событие, а чтение сессий участников дорогое: ограничение
@@ -403,6 +411,19 @@ class LiveSources(today_mod.Sources):
                 return {}
             roots = [str(rec.get("root_id")) for rec in records]
             board = room.get("board") or getattr(self.app, "board", None)
+            # 1.18.2: «ждёт вас» по запросам комнаты — самый дорогой пересчёт на
+            # чтении (деталь+лента+ответы+разрешения по каждому запросу). Кэш по
+            # отпечатку доски и файлов комнаты: пока на доске ничего не изменилось,
+            # /api/today не пересчитывает это заново (TTL_LONG — только страховка).
+            mark = ""
+            try:
+                mark = _read_cache.fingerprint(self.cfg, room, records, board)
+                hit = _read_cache.lookup("today_waiting", room_id, mark,
+                                         ttl=_read_cache.TTL_LONG)
+                if isinstance(hit, dict):
+                    return _copy.deepcopy(hit)
+            except Exception:                  # noqa: BLE001 — кэш вторичен, точность важнее
+                mark = ""
             try:
                 candidates = self.app.call("engine_read", "waiting_candidates",
                                            ((self.cfg, board, roots), {}))
@@ -423,6 +444,11 @@ class LiveSources(today_mod.Sources):
                 # Ключ есть и у пустого списка: доска должна знать, что задача
                 # проверена (0 видимых вопросов), а не брать старый счёт из сводки.
                 out[root_id] = items
+            if mark:
+                try:
+                    _read_cache.store("today_waiting", room_id, mark, out)
+                except Exception:              # noqa: BLE001 — кэш вторичен
+                    pass
             return out
 
         return self._once(("waiting", room_id), build)
@@ -520,6 +546,29 @@ class TodayRoutes:
             setattr(self, "__today_cache", cache)
         return cache
 
+    def _today_mark(self, rooms) -> str:
+        """Отпечаток данных всех комнат «Сегодня» (доска + файлы состояния).
+
+        Пока он не изменился, готовый ответ отдаётся из кэша без пересборки;
+        после смены доски/файлов ключ меняется, и ответ собирается заново
+        (раньше ключом был только штамп последнего захода и TTL 10 с).
+        """
+        parts = []
+        for room in rooms or []:
+            room_id = str((room or {}).get("id") or "")
+            if not room_id:
+                continue
+            try:
+                records = self._records(room_id, quiet=True) or []
+            except Exception:                  # noqa: BLE001 — отпечаток вторичен
+                records = []
+            try:
+                parts.append(_read_cache.fingerprint(
+                    self.cfg, room, records, room.get("board") or self.board))
+            except Exception:                  # noqa: BLE001
+                parts.append("")
+        return "|".join(parts)
+
     def h_today(self, query, body):
         """`GET /api/today` — что ждёт человека по всем комнатам (контракт §3.1)."""
         mod = self.mod("today")
@@ -527,16 +576,28 @@ class TodayRoutes:
         last = mod.last_visit(self.cfg)
         cache = self._today_cache()
         started = time.monotonic()
-        hit = cache.get(last)
+        rooms = [room for room in self._rooms(include_archived=False)
+                 if isinstance(room, dict) and room.get("id") and not room.get("archived")]
+        mark = self._today_mark(rooms)
+        key = "%s|%s" % (last, mark)
+        hit = cache.get(key)
+        # Потолок 10 с — как у контракта: разрешения из профилей агентов не входят
+        # в отпечаток доски, поэтому даже при том же ключе ответ пересобирается
+        # не реже раза в CACHE_TTL_S (сам пересбор дешёвый: «ждёт вас» и детали
+        # уже в кэше по отпечатку).
         if hit and started - hit[0] < mod.CACHE_TTL_S:
             return 200, hit[1], {"Cache-Control": "no-store"}
-        with self.engine():
-            payload = mod.build(LiveSources(self), last_visit_at=last, now=now)
-        spent = time.monotonic() - started
-        if spent > 0.2:                     # контракт: ответ ≤ 200 мс — честно предупреждаем
-            self.log.warning("сегодня: сборка ответа %.0f мс" % (spent * 1000))
-        cache.clear()
-        cache[last] = (started, payload)
+        with _TODAY_LOCK:                      # один расчёт на всех одновременных
+            hit = cache.get(key)
+            if hit and started - hit[0] < mod.CACHE_TTL_S:
+                return 200, hit[1], {"Cache-Control": "no-store"}
+            with self.engine():
+                payload = mod.build(LiveSources(self), last_visit_at=last, now=now)
+            spent = time.monotonic() - started
+            if spent > 0.2:                     # контракт: ответ ≤ 200 мс — честно предупреждаем
+                self.log.warning("сегодня: сборка ответа %.0f мс" % (spent * 1000))
+            cache.clear()
+            cache[key] = (time.monotonic(), payload)
         return 200, payload, {"Cache-Control": "no-store"}
 
     def h_today_seen(self, query, body):

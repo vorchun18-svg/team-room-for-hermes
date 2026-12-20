@@ -819,6 +819,9 @@ class ReadRoutes:
             return
         try:
             mod = self.mod("thread_usage")
+            # 1.18.2: здесь был NameError (`rid` не параметр) — разбивка расхода
+            # падала на каждой странице и в логе оставалось «name 'rid' is not defined».
+            rid = str(detail.get("id") or (rec or {}).get("root_id") or "")
             ids = mod.usage_ids(detail)
             for extra in (rec or {}).get("extra_cards") or []:
                 if isinstance(extra, dict) and extra.get("id") and extra["id"] not in ids:

@@ -10,7 +10,10 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import copy
+import hashlib
 import importlib
+import json
 import os
 import re
 import secrets
@@ -32,6 +35,7 @@ if str(_PROJECT_DIR) not in sys.path:
 import server.config as config                      # noqa: E402
 import server.http_util as http_util                # noqa: E402
 import server.phase_book as phase_book              # noqa: E402
+import server.read_cache as read_cache              # noqa: E402  # 1.18.2: кэш по отпечатку
 from server.http_util import ApiError, Raw, err     # noqa: E402
 from server.watcher import Watcher                  # noqa: E402
 from server.routes_read import ReadRoutes           # noqa: E402
@@ -407,7 +411,36 @@ class App(GuardRoutes, ReadRoutes, WriteRoutes, RoomOrderRoutes, SttRoutes):
 
     def _detail(self, room: dict, root_id: str, extra=None, critic=None, answers=None,
                 include_heartbeat: bool = False) -> dict:
+        """Деталь задачи из движка + карта проекта.
+
+        1.18.2: сборка детали — самый дорогой пересчёт на чтении (доска, дерево,
+        факты попыток); отдаём её из кэша по отпечатку доски и файлов комнаты.
+        Отпечаток меняется от нового события/комментария/прогона/статуса карточки
+        — тогда деталь собирается заново; потолок ``TTL_LONG`` страхует от
+        источников в профилях (сессии, разрешения). Возвращаем копию: вызывающие
+        дописывают поля в деталь.
+        """
         board = room.get("board") or self.board
+        cache_kind = ""
+        cache_mark = ""
+        cache_room = str((room or {}).get("id") or "") if isinstance(room, dict) else ""
+        if cache_room and root_id:
+            try:
+                recs = [{"root_id": root_id, "extra_cards": list(extra or [])}]
+                cache_mark = read_cache.fingerprint(self.cfg, room, recs, board)
+                answers_key = hashlib.sha1(json.dumps(
+                    answers or {}, ensure_ascii=False, sort_keys=True, default=str)
+                    .encode("utf-8")).hexdigest()[:10]
+                cache_kind = "detail_core:%s:%d:%d:%s" % (
+                    root_id, 1 if include_heartbeat else 0,
+                    1 if critic else 0, answers_key)
+                hit = read_cache.lookup(cache_kind, cache_room, cache_mark,
+                                        ttl=read_cache.TTL_LONG)
+                if isinstance(hit, dict):
+                    return copy.deepcopy(hit)
+            except Exception:  # noqa: BLE001 - кэш вторичен, деталь важнее
+                cache_kind = ""
+                cache_mark = ""
         res = self.call("engine_read", "request_detail",
                         ((self.cfg, board, root_id, room, list(extra or [])),
                          {"critic": critic, "answers": answers,
@@ -427,6 +460,11 @@ class App(GuardRoutes, ReadRoutes, WriteRoutes, RoomOrderRoutes, SttRoutes):
             res.setdefault("brief", False)
             res.setdefault("plan_link", None)
             res.setdefault("streams_summary", None)
+        if cache_kind and cache_mark:
+            try:
+                read_cache.store(cache_kind, cache_room, cache_mark, copy.deepcopy(res))
+            except Exception:  # noqa: BLE001 - кэш вторичен
+                pass
         return res
 
     def _local_summary(self, room: dict, root_id: str, text: str = "", title: str = "",
