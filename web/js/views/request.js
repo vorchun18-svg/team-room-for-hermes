@@ -68,6 +68,8 @@ import { fetchInterrupted, buildInterruptedBanner } from './w38-interrupted.js';
 import { newQuestionIds, waitingCountAll, projectModel } from './w38-model.js';
 import { reactionQuestionsCard } from './w36-reaction.js';
 import { notifyQuestion } from '../shell-features.js';
+// 1.16.0: «Надзор руководителя» — что заметил/сделал/ждёт, закрытое с «Вернуть».
+import { buildSupervisionBlock, supervisionModel } from './w39-supervision.js';
 
 const FINAL = new Set(['done', 'failed']);
 // WAVE17-P4: опрос реже, чем раньше (было 2 с): 304 по ETag дешёвый, но и он
@@ -1097,6 +1099,32 @@ export async function mount(el, ctx) {
           summary: g.chips,
         });
         main.append(folded || guardFeed);
+      }
+
+      // 1.16.0: «Надзор руководителя» — сворачиваемый блок: бейдж «надзор
+      // работает/выключен», что заметил, что сделал, результат и что ждёт.
+      // Служебное, закрытое надзором, лежит здесь же с кнопкой «Вернуть» и в
+      // «Вопросы и одобрения» не попадает.
+      const supervision = block('supervision', sliceSig(['supervision']),
+        () => safePart('renderSupervision', buildSupervisionBlock, detail, {
+          requestId: rid, api: ctx && ctx.api, toast: ctx && ctx.toast,
+          refresh: (opts) => refresh(opts || { force: true }),
+        }));
+      if (supervision) {
+        const supModel = supervisionModel(detail);
+        const closedN = supModel.closed.length;
+        const folded = foldBlock(supervision, {
+          key: 'supervision', title: 'Надзор руководителя',
+          hint: 'Что заметил надзор, что сделал, результат и что ждёт',
+          defaultOpen: false,
+          summary: [
+            { text: supModel.badge, tone: supModel.tone },
+            supModel.summary && supModel.summary.noticed
+              ? { text: 'заметил: ' + supModel.summary.noticed, tone: 'warn' } : null,
+            closedN ? { text: 'закрыто: ' + closedN, tone: 'muted' } : null,
+          ].filter(Boolean),
+        });
+        main.append(folded || supervision);
       }
 
       // Диалог по запросу — прямо под ответом: уточнить, пока команда работает,

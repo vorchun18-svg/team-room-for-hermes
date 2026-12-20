@@ -131,6 +131,67 @@ function optionsOf(q) {
   return Array.isArray(q.options) ? q.options : [];
 }
 
+/** Защитный текст: null/undefined/пустое никогда не попадут в DOM строкой. */
+export function textValue(value) {
+  if (value === null || value === undefined || value === false || value === true) return '';
+  const text = String(value);
+  return text === 'null' || text === 'undefined' ? '' : text;
+}
+
+/** Добавить детей без «null»/«undefined»: нативный append(null) рисует строку «null». */
+export function appendClean(el, ...children) {
+  if (!el) return el;
+  for (const child of children) {
+    if (child === null || child === undefined || child === false || child === true) continue;
+    if (Array.isArray(child)) {
+      appendClean(el, ...child);
+      continue;
+    }
+    if (typeof child === 'string' || typeof child === 'number' || typeof child === 'bigint') {
+      const text = textValue(child);
+      if (!text) continue;
+      const doc = (typeof document !== 'undefined') ? document : null;
+      if (doc && typeof doc.createTextNode === 'function') {
+        el.appendChild(doc.createTextNode(text));
+      } else if (typeof el.append === 'function') {
+        el.append(text);
+      }
+      continue;
+    }
+    if (typeof child.nodeType === 'number') el.appendChild(child);
+  }
+  return el;
+}
+
+/** Три строки согласования: что предлагается / зачем / что будет при «да» и «нет». */
+export function explainLinesOf(item) {
+  const it = item && typeof item === 'object' ? item : {};
+  const raw = it.raw && typeof it.raw === 'object' ? it.raw : {};
+  const ex = (it.explain && typeof it.explain === 'object' ? it.explain : null)
+    || (raw.explain && typeof raw.explain === 'object' ? raw.explain : null);
+  const what = textValue((ex && ex.what) || it.what || raw.what || it.title || raw.text || '').trim();
+  const why = textValue((ex && ex.why) || it.why || raw.why || '').trim();
+  const consequence = textValue((ex && ex.consequence) || it.consequence || raw.consequence || '').trim();
+  if (!what || !why || !consequence) return [];
+  return [
+    { key: 'what', label: 'Что предлагается', text: what },
+    { key: 'why', label: 'Зачем', text: why },
+    { key: 'consequence', label: 'Что будет, если согласиться / если нет', text: consequence },
+  ];
+}
+
+export function explainNode(item) {
+  const rows = explainLinesOf(item);
+  if (!rows.length) return null;
+  const box = h('div', { class: 'w38-explain', 'data-explain': '1' });
+  for (const row of rows) {
+    box.appendChild(h('div', { class: 'w38-explain__row', 'data-explain-row': row.key },
+      h('span', { class: 'w38-explain__label' }, row.label + ': '),
+      h('span', { class: 'w38-explain__text' }, row.text)));
+  }
+  return box;
+}
+
 export function buildQuestionsBlock(detail, deps = {}) {
   const d = detail && typeof detail === 'object' ? detail : {};
   const o = deps || {};
@@ -508,6 +569,8 @@ export function buildQuestionsBlock(detail, deps = {}) {
       'data-wait-kind': 'decision', 'data-need-id': item.id || '',
     });
     box.appendChild(h('div', { class: 'w38-need__title' }, 'Решение ждёт вашего слова: ' + (item.title || '')));
+    const explainD = explainNode(item);
+    if (explainD) box.appendChild(explainD);
     if (item.instruction) {
       box.appendChild(h('div', { class: 'w38-need__instruction' }, item.instruction));
     }
@@ -577,6 +640,8 @@ export function buildQuestionsBlock(detail, deps = {}) {
       'data-wait-kind': 'step', 'data-need-id': item.id || '',
     });
     box.appendChild(h('div', { class: 'w38-need__title' }, item.title || 'Шаг плана'));
+    const explainS = explainNode(item);
+    if (explainS) box.appendChild(explainS);
     box.appendChild(h('div', { class: 'w38-need__instruction' },
       item.instruction || 'Шаг плана ждёт вашего решения: согласитесь, прокомментируйте или уберите его.'));
     if (item.linked_question && item.linked_question.text) {
@@ -654,6 +719,8 @@ export function buildQuestionsBlock(detail, deps = {}) {
       'data-wait-kind': 'approval', 'data-need-id': item.id || '',
     });
     box.appendChild(h('div', { class: 'w38-need__title' }, item.title || 'Разрешение участнику'));
+    const explainA = explainNode(item);
+    if (explainA) box.appendChild(explainA);
     if (item.instruction) box.appendChild(h('div', { class: 'w38-need__instruction' }, item.instruction));
     if (item.profile) box.appendChild(h('div', { class: 'w38-need__meta' }, 'участник: ' + item.profile));
     const suspect = suspectNode(item);
@@ -717,34 +784,29 @@ export function buildQuestionsBlock(detail, deps = {}) {
     const proposed = Array.isArray(q.proposed_answers) && q.proposed_answers.length
       ? q.proposed_answers : proposedAnswersOf(q);
     let optionsBox = null;
+    let discretion = null;
     if (proposed.length) {
-      optionsBox = h('div', { class: 'w38-q__options', role: 'group', 'aria-label': 'Предложенные ответы',
-        'data-proposed-count': String(proposed.length) });
-      for (const answer of proposed) {
-        if (!answer || answer.kind === 'discretion' || /^на ваше усмотрение/i.test(String(answer.text || ''))) continue;
-        const btn = h('button', {
-          type: 'button',
-          class: 'btn btn--sm w38-q__option w38-q__proposed'
-            + (answer.recommended ? ' w38-q__option--rec w38-q__proposed--rec btn--primary' : ' btn--secondary'),
-          'data-action': 'answer-proposed', 'data-proposed-id': answer.id || '',
-          'data-recommended': answer.recommended ? '1' : '0',
-          title: answer.why || (answer.recommended ? 'Рекомендуемый ответ' : 'Ответить этим вариантом'),
-        }, h('span', { class: 'w38-q__option-label' }, answer.text),
-        answer.recommended ? h('span', { class: 'w38-q__option-rec' }, 'рекомендуется') : null);
-        btn.addEventListener('click', () => answerProposed(q, answer, btn));
-        optionsBox.appendChild(btn);
+      const rows = proposed.filter((answer) => answer && answer.kind !== 'discretion'
+        && !/^на ваше усмотрение/i.test(String(answer.text || '')));
+      if (rows.length) {
+        optionsBox = h('div', { class: 'w38-q__options', role: 'group', 'aria-label': 'Предложенные ответы',
+          'data-proposed-count': String(rows.length) });
+        for (const answer of rows) {
+          const btn = h('button', {
+            type: 'button',
+            class: 'btn btn--sm w38-q__option w38-q__proposed'
+              + (answer.recommended ? ' w38-q__option--rec w38-q__proposed--rec btn--primary' : ' btn--secondary'),
+            'data-action': 'answer-proposed', 'data-proposed-id': answer.id || '',
+            'data-recommended': answer.recommended ? '1' : '0',
+            title: answer.why || (answer.recommended ? 'Рекомендуемый ответ' : 'Ответить этим вариантом'),
+          }, h('span', { class: 'w38-q__option-label' }, textValue(answer.text)),
+          answer.recommended ? h('span', { class: 'w38-q__option-rec' }, 'рекомендуется') : null);
+          btn.addEventListener('click', () => answerProposed(q, answer, btn));
+          optionsBox.appendChild(btn);
+        }
       }
-      const discretion = proposed.find((x) => x && (x.kind === 'discretion'
-        || /^на ваше усмотрение/i.test(String(x.text || ''))));
-      if (discretion) {
-        const dbtn = h('button', {
-          type: 'button', class: 'btn btn--secondary btn--sm w38-q__discretion',
-          'data-action': 'answer-discretion', 'data-proposed-id': discretion.id || 'discretion',
-          title: discretion.why || 'Доверить выбор руководителю — он решит сам',
-        }, icon('send', { size: 12 }), h('span', { class: 'w38-q__option-label' }, 'На ваше усмотрение, действуйте'));
-        dbtn.addEventListener('click', () => answerProposed(q, discretion, dbtn));
-        optionsBox.appendChild(dbtn);
-      }
+      discretion = proposed.find((x) => x && (x.kind === 'discretion'
+        || /^на ваше усмотрение/i.test(String(x.text || '')))) || null;
     } else if (options.length) {
       optionsBox = h('div', { class: 'w38-q__options', role: 'group', 'aria-label': 'Варианты ответа' });
       for (const option of options) {
@@ -752,7 +814,7 @@ export function buildQuestionsBlock(detail, deps = {}) {
           type: 'button', class: 'btn btn--secondary btn--sm w38-q__option',
           'data-action': 'answer-option', 'data-option-id': option.id,
           title: option.recommended ? 'Рекомендуемый вариант' : 'Ответить этим вариантом',
-        }, h('span', { class: 'w38-q__option-label' }, option.label),
+        }, h('span', { class: 'w38-q__option-label' }, textValue(option.label)),
         option.recommended ? h('span', { class: 'w38-q__option-rec' }, 'рекомендуем') : null);
         btn.addEventListener('click', () => answerOption(q, option, btn));
         optionsBox.appendChild(btn);
@@ -777,9 +839,31 @@ export function buildQuestionsBlock(detail, deps = {}) {
       title: 'Отправить ответ руководителю',
     }, icon('send', { size: 12 }), 'Ответить');
     send.addEventListener('click', () => answerCustom(q, ta, send));
-    const form = h('div', { class: 'w38-q__form' },
-      h('label', { class: 'w38-q__label small muted', 'data-own-label': '1' }, 'Свой вариант'),
-      ta, h('div', { class: 'w38-q__actions' }, send));
+    const staleBtn = h('button', {
+      type: 'button', class: 'btn btn--ghost btn--sm w38-q__stale', 'data-action': 'question-stale',
+      title: 'Убрать вопрос из «Вопросов и одобрений», не отвечая; вернуть можно в «Закрытые»',
+    }, icon('circle-x', { size: 12 }), 'Не актуально');
+    staleBtn.addEventListener('click', () => dismissQuestion(q, 'stale', staleBtn));
+    const notQBtn = q.source === 'candidate'
+      ? h('button', {
+        type: 'button', class: 'btn btn--ghost btn--sm w38-q__not-question', 'data-action': 'question-not-question',
+        title: 'Это не вопрос — убрать из «Вопросов и одобрений»',
+      }, icon('circle-slash', { size: 12 }), 'Это не вопрос')
+      : null;
+    if (notQBtn) notQBtn.addEventListener('click', () => dismissQuestion(q, 'not-question', notQBtn));
+    const formActions = h('div', { class: 'w38-q__actions' }, send, staleBtn, notQBtn);
+    const formChildren = [h('label', { class: 'w38-q__label small muted', 'data-own-label': '1' }, 'Свой вариант'), ta, formActions];
+    if (discretion) {
+      const dbtn = h('button', {
+        type: 'button', class: 'btn btn--secondary btn--sm w38-q__discretion',
+        'data-action': 'answer-discretion', 'data-proposed-id': discretion.id || 'discretion',
+        title: discretion.why || 'Доверить выбор руководителю — он решит сам',
+      }, icon('send', { size: 12 }), h('span', { class: 'w38-q__option-label' }, 'На ваше усмотрение, действуйте'));
+      dbtn.addEventListener('click', () => answerProposed(q, discretion, dbtn));
+      formChildren.splice(0, 0, h('div', { class: 'w38-q__own-variant', 'data-own-variant': '1' },
+        h('span', { class: 'w38-q__own-label' }, 'Или отдельный вариант:'), dbtn));
+    }
+    const form = h('div', { class: 'w38-q__form' }, formChildren);
 
     const metaParts = [];
     if (q.asked_at) metaParts.push('спрошен ' + timeAgo(q.asked_at));
@@ -831,21 +915,9 @@ export function buildQuestionsBlock(detail, deps = {}) {
         + (q.clear_issues.length ? ': ' + q.clear_issues.join('; ') : '') + '.')
       : null;
 
-    const staleBtn = h('button', {
-      type: 'button', class: 'btn btn--ghost btn--sm', 'data-action': 'question-stale',
-      title: 'Убрать вопрос из «Вопросов и одобрений», не отвечая; вернуть можно в «Закрытые»',
-    }, icon('circle-x', { size: 12 }), 'Не актуально');
-    staleBtn.addEventListener('click', () => dismissQuestion(q, 'stale', staleBtn));
-    const notQBtn = q.source === 'candidate'
-      ? h('button', {
-        type: 'button', class: 'btn btn--ghost btn--sm', 'data-action': 'question-not-question',
-        title: 'Это не вопрос — убрать из «Вопросов и одобрений»',
-      }, icon('circle-slash', { size: 12 }), 'Это не вопрос')
-      : null;
-    if (notQBtn) notQBtn.addEventListener('click', () => dismissQuestion(q, 'not-question', notQBtn));
-    const staleRow = h('div', { class: 'w38-q__actions w38-q__dismiss-row' }, staleBtn, notQBtn);
-
-    card.append(top, text, why, rec, optionsBox, form, meta, linked, blockedWarn, staleRow, suggest, clearWarn);
+    // Подсказка «похоже, ответ уже дан» — компактная, НАД формой; форма остаётся.
+    appendClean(card, top, text, why, rec, optionsBox, suggest, form, meta, linked,
+      blockedWarn, clearWarn);
     return card;
   }
 
@@ -926,10 +998,14 @@ export function buildQuestionsBlock(detail, deps = {}) {
   const content = [];
   if (waitItems.length) {
     const list = h('div', { class: 'w38-wait-list', 'data-wait-list': String(waitItems.length) });
-    const section = (key, title, items) => h('section', {
-      class: 'w38-sub', 'data-wait-section': key, 'data-wait-section-count': String(items.length),
-    }, h('h3', { class: 'w38-sub__title' }, title + ' (' + items.length + ')'),
-    h('div', { class: 'w38-sub__items' }, items.map(waitingItemNode)));
+    const section = (key, title, items) => {
+      const nodes = items.map(waitingItemNode).filter((n) => n && typeof n.nodeType === 'number');
+      return h('section', {
+        class: 'w38-sub w38-sub--wait', 'data-wait-section': key,
+        'data-wait-section-count': String(nodes.length),
+      }, h('h3', { class: 'w38-sub__title' }, title + ' (' + nodes.length + ')'),
+      h('div', { class: 'w38-sub__items' }, nodes));
+    };
     if (groups.respond.length) list.appendChild(section('respond', 'Нужен ваш ответ', groups.respond));
     if (groups.approve.length) list.appendChild(section('approve', 'Согласовать', groups.approve));
     content.push(list);
@@ -953,7 +1029,7 @@ export function buildQuestionsBlock(detail, deps = {}) {
     title: heading,
     hint: 'Нужен ваш ответ: вопросы, блокировки карточек, лимиты. Согласовать: шаги, решения, разрешения.',
     card: true, className: 'w38-top', defaultOpen: true,
-    summary: totalWaiting > 0 ? [{ text: 'Вопросы и одобрения: ' + totalWaiting, tone: 'warn' }] : [],
+    summary: [],
     attrs: { id: 'questions', 'data-questions': '1',
              'data-questions-open': String(openQs.length),
              'data-wait-total': String(totalWaiting),

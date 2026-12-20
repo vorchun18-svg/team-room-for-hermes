@@ -38,8 +38,12 @@ from tests.test_answers import CliShim, _Base, _record  # noqa: E402   noqa: F40
 ROOM = "cafe"
 LEAD = "team-director"
 STEP_TEXT = "Слить ветку auth в основную и прогнать тесты"
+STEP_WHY = "От этого зависит общая сборка проекта."
+STEP_CONS = "Согласиться — ветка вольётся в основную и тесты прогонятся; если нет — руководитель пересмотрит план."
 STEP_OTHER = "Проверить состав и аллергены на этикетке по СанПиН до первой партии"
 DECISION_TEXT = "Ставим кофемашину у входа в зал"
+DECISION_WHY = "Рядом со входом."
+DECISION_CONS = "Согласиться — кофемашину поставим у входа; если нет — останется на складе."
 QUESTION_OPT = "Доставка на старте: только самовывоз или сразу курьер по городу?"
 QUESTION_YES = "Подтверждаете запуск сборки на сервере?"
 GOOD_WHY = "От этого зависит цена доставки в прайсе."
@@ -120,7 +124,7 @@ class GatePureTests(_PureBase):
     def _detail(self, **over):
         detail = {"id": "t_ap000001", "next_steps": [], "decisions": [], "approvals": [],
                   "open_questions": [], "thread": [], "tree": [], "status": "running",
-                  "accepted": False, "archived": False}
+                  "title": "Меню кофейни", "accepted": False, "archived": False}
         detail.update(over)
         return detail
 
@@ -133,7 +137,8 @@ class GatePureTests(_PureBase):
     def test_previously_agreed_step_is_auto_confirmed_and_not_counted(self):
         rec = self._rec(consents=[{"kind": "step", "id": "ns_1", "text": STEP_TEXT,
                                    "at": 1797000000}])
-        detail = self._detail(next_steps=[{"id": "ns_2", "text": STEP_TEXT, "state": "open"}])
+        detail = self._detail(next_steps=[{"id": "ns_2", "text": STEP_TEXT, "state": "open",
+                                           "why": STEP_WHY, "consequence": STEP_CONS}])
         agate.apply_gate(self.cfg, self.room, "t_ap000001", detail, rec)
         step = detail["next_steps"][0]
         self.assertTrue(step["auto_confirmed"])
@@ -149,7 +154,8 @@ class GatePureTests(_PureBase):
         self.assertIn("подтверждено автоматически", detail["consent_items"][0]["label"])
         # «Вернуть»: отметка не даёт подтвердить снова
         agate.mark_undo(self.cfg, self.room, "t_ap000001", "step", "ns_2")
-        detail2 = self._detail(next_steps=[{"id": "ns_2", "text": STEP_TEXT, "state": "open"}])
+        detail2 = self._detail(next_steps=[{"id": "ns_2", "text": STEP_TEXT, "state": "open",
+                                            "why": STEP_WHY, "consequence": STEP_CONS}])
         agate.apply_gate(self.cfg, self.room, "t_ap000001", detail2, rec)
         step2 = detail2["next_steps"][0]
         self.assertFalse(step2.get("auto_confirmed"))
@@ -160,9 +166,10 @@ class GatePureTests(_PureBase):
 
     def test_duplicate_steps_collapse_with_link_to_primary(self):
         detail = self._detail(next_steps=[
-            {"id": "ns_1", "text": STEP_TEXT, "state": "open"},
+            {"id": "ns_1", "text": STEP_TEXT, "state": "open", "why": STEP_WHY,
+             "consequence": STEP_CONS},
             {"id": "ns_2", "text": "Слить ветку auth в основную и прогнать тесты ещё раз",
-             "state": "open"},
+             "state": "open", "why": STEP_WHY, "consequence": STEP_CONS},
         ])
         agate.apply_gate(self.cfg, self.room, "t_ap000001", detail, self._rec())
         first, second = detail["next_steps"]
@@ -196,7 +203,7 @@ class GatePureTests(_PureBase):
         detail = self._detail(next_steps=[{
             "id": "ns_2",
             "text": "Что делать с тестером: лимит модели останавливает 60 из 61 запуска",
-            "state": "open"}])
+            "state": "open", "why": STEP_WHY, "consequence": STEP_CONS}])
         agate.apply_gate(self.cfg, self.room, "t_ap000001", detail, rec)
         step = detail["next_steps"][0]
         self.assertFalse(step.get("auto_confirmed"))
@@ -211,7 +218,8 @@ class GatePureTests(_PureBase):
         detail = self._detail(
             thread=[{"id": "m_1", "author_kind": "mikhail", "at": 1797000500,
                      "text": "Согласен: слить ветку auth в основную и прогнать тесты."}],
-            next_steps=[{"id": "ns_1", "text": STEP_TEXT, "state": "open"}])
+            next_steps=[{"id": "ns_1", "text": STEP_TEXT, "state": "open",
+                         "why": STEP_WHY, "consequence": STEP_CONS}])
         agate.apply_gate(self.cfg, self.room, "t_ap000001", detail, self._rec())
         step = detail["next_steps"][0]
         self.assertTrue(step.get("auto_closed_by"))
@@ -227,7 +235,8 @@ class GatePureTests(_PureBase):
         detail = self._detail(
             thread=[{"id": "m_1", "author_kind": "mikhail", "at": 1797000500,
                      "text": "Подумаем про ветку auth и тесты позже."}],
-            next_steps=[{"id": "ns_1", "text": STEP_TEXT, "state": "open"}])
+            next_steps=[{"id": "ns_1", "text": STEP_TEXT, "state": "open",
+                         "why": STEP_WHY, "consequence": STEP_CONS}])
         agate.apply_gate(self.cfg, self.room, "t_ap000001", detail, self._rec())
         step = detail["next_steps"][0]
         self.assertFalse(step.get("auto_closed_by"))
@@ -241,7 +250,8 @@ class GatePureTests(_PureBase):
              "key": "script execution via heredoc", "at": 1797000200},
         ])
         detail = self._detail(
-            decisions=[{"id": "d_2", "text": DECISION_TEXT, "why": "Рядом со входом.",
+            decisions=[{"id": "d_2", "text": DECISION_TEXT, "why": DECISION_WHY,
+                        "consequence": DECISION_CONS,
                         "status": "proposed", "open": True}],
             approvals=[{"id": "ap_1", "state": "pending", "actionable": True,
                         "description": "Запуск скрипта сборки", "command": "python build.py",
@@ -286,7 +296,7 @@ class ApprovalsApiTests(_Base):
     def _request(self, steps=None, decisions=None, questions=None):
         root = self.sa.card("Собери план стирки для прачечной", LEAD, status="running")
         metadata = {"next_steps": steps if steps is not None else [
-            {"text": STEP_TEXT, "owner": "default"},
+            {"text": STEP_TEXT, "owner": "default", "why": STEP_WHY, "consequence": STEP_CONS},
         ], "decisions": decisions or [], "open_questions": questions or [],
             "stage": {"current": "start",
                       "phases": [{"id": "start", "title": "Старт",
@@ -372,11 +382,13 @@ class ApprovalsApiTests(_Base):
                                 answers_mod.REACTION_WAIT_S * 2)
 
     def test_auto_confirm_same_step_in_same_request_via_history(self):
-        rid = self._request(steps=[{"text": STEP_TEXT, "owner": "default"}])
+        rid = self._request(steps=[{"text": STEP_TEXT, "owner": "default", "why": STEP_WHY,
+                                    "consequence": STEP_CONS}])
         step = self._step(self.detail(rid))
         self.actions(rid, action="step_agree", step_id=step["id"])
         # повторный запрос в комнате с тем же шагом — автоподтверждение
-        rid2 = self._request(steps=[{"text": STEP_TEXT, "owner": "default"}])
+        rid2 = self._request(steps=[{"text": STEP_TEXT, "owner": "default", "why": STEP_WHY,
+                                     "consequence": STEP_CONS}])
         detail = self.detail(rid2)
         step2 = self._step(detail)
         self.assertTrue(step2.get("auto_confirmed"), step2)
@@ -406,8 +418,9 @@ class ApprovalsApiTests(_Base):
 
     def test_duplicate_steps_collapse_in_detail(self):
         rid = self._request(steps=[
-            {"text": STEP_TEXT, "owner": "default"},
-            {"text": "Слить ветку auth в основную и прогнать тесты ещё раз", "owner": "default"},
+            {"text": STEP_TEXT, "owner": "default", "why": STEP_WHY, "consequence": STEP_CONS},
+            {"text": "Слить ветку auth в основную и прогнать тесты ещё раз", "owner": "default",
+             "why": STEP_WHY, "consequence": STEP_CONS},
         ])
         detail = self.detail(rid)
         steps = [s for s in detail["next_steps"] if s.get("id")]
@@ -430,7 +443,8 @@ class ApprovalsApiTests(_Base):
         self.assertEqual(len(detail["approvals_returned"]), 1)
 
     def test_decision_accept_closes_and_restores(self):
-        rid = self._request(steps=[], decisions=[{"text": DECISION_TEXT, "why": "Рядом со входом.",
+        rid = self._request(steps=[], decisions=[{"text": DECISION_TEXT, "why": DECISION_WHY,
+                                                  "consequence": DECISION_CONS,
                                                   "status": "proposed"}])
         detail = self.detail(rid)
         decision = detail["decisions"][0]

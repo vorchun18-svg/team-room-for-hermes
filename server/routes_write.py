@@ -693,6 +693,21 @@ class WriteRoutes:
             # 1.15.2: «Вернуть» из свёрнутой строки «Принято, передано руководителю»
             # (согласие по шагу/решению/разрешению и автоподтверждение).
             return self._consent_undo_action(room, rec, rid, body)
+        if action == "supervision_restore":
+            # 1.16.0: «Вернуть» из закрытых надзором (служебная блокировка/вопрос).
+            # Только отметка в состоянии комнаты — в доску ничего не пишется.
+            try:
+                from . import supervision as sup_mod
+            except ImportError:  # pragma: no cover
+                import supervision as sup_mod  # type: ignore
+            try:
+                result = sup_mod.restore(self.cfg, room, rid, dict(body))
+            except sup_mod.SupervisionError as exc:
+                raise err(400 if exc.code == "bad_request" else 409, exc.message,
+                          code=exc.code, **exc.detail) from exc
+            payload = {"ok": True, "action": "supervision_restore", "root_id": rid}
+            payload.update(result)
+            return 200, payload, {"Cache-Control": "no-store"}
         if action in ("card_stop", "card_resume", "card_model"):
             # W23-MG1 §2.8: действия над ОДНОЙ карточкой — остановить работу, продолжить,
             # сменить модель. Свой обработчик: тело другое (task_id, model, provider, note).

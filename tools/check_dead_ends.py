@@ -256,6 +256,89 @@ def check_detail(detail: dict, request_id: str = "") -> list[dict]:
     problems += _consent_and_block_problems(detail, rid)
     # 1.15.3: исполнитель каждой открытой карточки готов (нужные навыки на месте).
     problems += check_readiness(detail, rid)
+    # 1.16.0: остановившаяся карточка > порога — с объяснением или записью надзора.
+    problems += check_supervision(detail, rid)
+    return problems
+
+
+#: 1.16.0: статусы «карточка стоит» для проверки надзора.
+SUPERVISION_STOPS = ("blocked", "failed", "crashed", "timed_out", "rate_limited", "gave_up")
+SUPERVISION_STALE_S = 900
+
+
+def check_supervision(detail: dict, request_id: str = "") -> list[dict]:
+    """1.16.0: нет карточки, которая стоит > порога без объяснения и без записи надзора.
+
+    Карточка «стоит» — blocked / failed / crashed / timed_out / rate_limited.
+    Объяснение — видимая причина или действие у карточки (`executor_not_starting`,
+    `blocked_reason`, `instruction`, `last_failure_error`, текст сводки, кнопки).
+    Запись надзора — карточка в `detail.supervision.items[]` или в
+    `detail.supervision.closed[]` (её разобрал или закрыл надзор). Если нет ни
+    объяснения, ни записи надзора и карточка стоит дольше порога — находка.
+    Замороженные задачи (принята/архив) не проверяются.
+    """
+    problems: list[dict] = []
+    if not isinstance(detail, dict) or _is_frozen(detail):
+        return problems
+    rid = str(request_id or detail.get("id") or "")
+    sup = detail.get("supervision") if isinstance(detail.get("supervision"), dict) else {}
+    if sup.get("enabled") is False or sup.get("active") is False:
+        return problems                       # надзор выключен (замри/всё выполнено)
+    threshold = int(sup.get("stale_after_s") or SUPERVISION_STALE_S)
+    now = int(sup.get("now") or time.time())
+    recorded: set = set()
+    for item in sup.get("items") or []:
+        if isinstance(item, dict) and item.get("card_id"):
+            recorded.add(str(item.get("card_id")))
+    for item in sup.get("closed") or []:
+        if isinstance(item, dict):
+            cid = str(item.get("card_id") or item.get("id") or "")
+            if cid:
+                recorded.add(cid)
+    cards = []
+    for node in detail.get("tree") or []:
+        if isinstance(node, dict):
+            cards.append(node)
+    for sub in detail.get("subtasks") or []:
+        if isinstance(sub, dict):
+            cards.append(sub)
+    seen: set = set()
+    for card in cards:
+        cid = str(card.get("id") or "")
+        if not cid or cid in seen:
+            continue
+        seen.add(cid)
+        status = str(card.get("status") or "").strip().lower()
+        if status not in SUPERVISION_STOPS:
+            continue
+        if card.get("supervision_closed") or cid in recorded:
+            continue
+        # Возраст остановки: started_at / created_at / updated_at / at.
+        stamp = 0
+        for key in ("started_at", "created_at", "updated_at", "at", "since"):
+            value = card.get(key)
+            try:
+                stamp = max(stamp, int(value or 0))
+            except (TypeError, ValueError):
+                continue
+            if stamp:
+                break
+        if not stamp or now - stamp < threshold:
+            continue
+        explained = bool(
+            card.get("executor_not_starting")
+            or str(card.get("blocked_reason") or card.get("block_reason") or "").strip()
+            or str(card.get("instruction") or "").strip()
+            or str(card.get("last_failure_error") or "").strip()
+            or str(card.get("summary_md") or "").strip()
+            or [a for a in (card.get("actions") or []) if isinstance(a, dict)])
+        if explained:
+            continue
+        problems.append({"request_id": rid, "kind": "supervision", "id": cid,
+                         "card_state": status,
+                         "why": "карточка стоит дольше %d мин без объяснения и без записи "
+                                "надзора — непонятно, кто и почему её разбирает" % (threshold // 60),
+                         "text": str(card.get("title") or "")[:160]})
     return problems
 
 
@@ -332,6 +415,8 @@ def check_readiness(detail: dict, request_id: str = "") -> list[dict]:
             cards.append(sub)
     seen: set = set()
     for card in cards:
+        if card.get("supervision_closed"):
+            continue                      # 1.16.0: закрыто надзором — не ждёт человека
         status = str(card.get("status") or "").strip().lower()
         if status in READINESS_CLOSED:
             continue
@@ -567,6 +652,14 @@ def check_blocked_cards(detail: dict, request_id: str = "") -> list[dict]:
         actions = [str((a or {}).get("id") or "") for a in (node.get("actions") or [])
                    if isinstance(a, dict)]
         actions = [a for a in actions if a]
+        if node.get("supervision_closed"):
+            # 1.16.0: закрыто надзором — не ждёт владельца, но обязана иметь «Вернуть».
+            if "supervision_restore" not in actions:
+                problems.append({"request_id": rid, "kind": "supervision", "id": ident,
+                                 "card_state": "blocked",
+                                 "why": "карточка закрыта надзором, но без кнопки «Вернуть» — тупик",
+                                 "text": str(node.get("title") or "")[:160]})
+            continue
         system = is_system_pause(node)
         if not actions:
             problems.append({"request_id": rid, "kind": "blocked", "id": ident,
@@ -598,14 +691,15 @@ def check_blocked_cards(detail: dict, request_id: str = "") -> list[dict]:
     waiting_ids: list[str] = []
     for node in cards:
         ident = str(node.get("id") or "")
-        if is_system_pause(node) or ident in limit_ids:
+        if is_system_pause(node) or node.get("supervision_closed") or ident in limit_ids:
             continue
         if ident not in waiting_ids:
             waiting_ids.append(ident)
     waiting_sub: list[str] = []
     for sub in subs:
         ident = str(sub.get("id") or "")
-        if not ident or ident in tree_ids or ident in limit_ids:
+        if (not ident or ident in tree_ids or ident in limit_ids
+                or sub.get("supervision_closed")):
             continue
         if ident not in waiting_ids:
             waiting_ids.append(ident)
@@ -1405,6 +1499,28 @@ def selftest() -> list[str]:
                                       "steps": 0, "blocked": 0, "total": 0}}
     if not check_detail(frozen_bad, "t_f1"):
         bad.append("не поймал замороженную задачу с «ждущей» заблокированной карточкой")
+    # 1.16.0: остановившаяся карточка > порога — объяснение или запись надзора.
+    sup_old = int(time.time()) - 3600
+    sup_bad = {"id": "t_sup1", "status": "working",
+               "supervision": {"enabled": True, "active": True, "stale_after_s": 900,
+                               "now": int(time.time()), "items": [], "closed": []},
+               "tree": [{"id": "t_supc1", "status": "blocked", "title": "Сверить меню",
+                         "created_at": sup_old}]}
+    if not [p for p in check_supervision(sup_bad, "t_sup1") if p["kind"] == "supervision"]:
+        bad.append("не поймал карточку, стоящую дольше порога без объяснения и без надзора")
+    sup_ok = dict(sup_bad, supervision={"enabled": True, "active": True, "stale_after_s": 900,
+                                        "now": int(time.time()),
+                                        "items": [{"card_id": "t_supc1", "cause": "worker_died"}],
+                                        "closed": []})
+    if check_supervision(sup_ok, "t_sup1"):
+        bad.append("запись надзора не сняла находку: %s" % check_supervision(sup_ok, "t_sup1"))
+    sup_explained = dict(sup_bad, tree=[{"id": "t_supc1", "status": "blocked", "title": "Сверить меню",
+                                         "created_at": sup_old, "blocked_reason": "ждёт «да»"}])
+    if check_supervision(sup_explained, "t_sup1"):
+        bad.append("объяснение карточки не сняло находку")
+    sup_disabled = dict(sup_bad, accepted=True)
+    if check_supervision(sup_disabled, "t_sup1"):
+        bad.append("замороженная задача не должна проверяться надзором")
     frozen_ok = {"id": "t_f2", "accepted": True,
                  "tree": [dict(good_card, needs_you=False, actions=[])],
                  "needs_you_blocked": 0, "blocked_waiting": [], "limits": [],

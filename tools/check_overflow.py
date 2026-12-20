@@ -257,6 +257,27 @@ LIVE_JS = r"""
       }
     }
   }
+  // 4. 1.16.0: сырые «null»/«undefined» в видимом тексте и пустоты > 24px
+  //    внутри блока «Вопросы и одобрения» (подразделы и карточки).
+  const LITERAL = /\b(?:null|undefined)\b/;
+  for (const el of document.querySelectorAll('body *')) {
+    if (SKIP.has(el.tagName)) continue;
+    if (!shown(el)) continue;
+    const own = [...el.childNodes].filter((n) => n.nodeType === 3)
+      .map((n) => n.data).join(' ').trim();
+    if (own && LITERAL.test(own)) add('literal-null', el);
+  }
+  const GAP_HOSTS = '.w38-top, .w38-top .w38-sub--wait, .w38-top .w38-sub__items, .w38-top .w38-q';
+  for (const host of document.querySelectorAll(GAP_HOSTS)) {
+    if (!shown(host)) continue;
+    const kids = [...host.children].filter((k) => shown(k));
+    for (let i = 1; i < kids.length; i++) {
+      const prev = kids[i - 1].getBoundingClientRect();
+      const next = kids[i].getBoundingClientRect();
+      const gap = Math.round(next.top - prev.bottom);
+      if (gap > 24) add('empty-gap', kids[i], { gap, host: String(host.className || host.localName).slice(0, 40) });
+    }
+  }
   return res;
 })()
 """
@@ -339,6 +360,10 @@ def selftest() -> bool:
             print("Самопроверка: НЕ поймал селектор реестра, которого нет в CSS", file=sys.stderr)
             ok = False
     print("Самопроверка: ок" if ok else "Самопроверка: провал")
+    # 1.16.0: живой обход обязан ловить сырые null/undefined и пустоты > 24px.
+    if "literal-null" not in LIVE_JS or "empty-gap" not in LIVE_JS:
+        print("Самопроверка: нет проверок null/undefined и пустот в блоке", file=sys.stderr)
+        ok = False
     return ok
 
 

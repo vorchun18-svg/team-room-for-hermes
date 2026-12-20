@@ -525,10 +525,287 @@ def guard_message(diag: dict) -> str:
     return (head + " " + what).strip()
 
 
+# ===================================================================== 1.16.0
+# Надзор руководителя: классы причины остановки (без LLM, только чтение).
+# Классы — ровно те, что перечислены в постановке волны:
+#   missing_skill     — нет навыка (sdlc-review / tasks.skills)
+#   provider_limit    — лимит провайдера (429/402/quota/billing, exit 75)
+#   local_model_down  — локальная модель недоступна (порт профиля, напр. :8090)
+#   permission        — нет прав / блокировка политики
+#   no_channel        — нет канала / внешнего доступа (DNS, сеть, прокси)
+#   worker_died       — воркер умер без причины (или с последней строкой исключения)
+#   stale_claim       — зависший воркер / устаревший claim
+#   not_ready         — неготовый исполнитель (профиль не готов, не только навык)
+#   needs_human       — ждёт решения человека
+#   not_taken         — карточку никто не берёт дольше порога
+#   review_loop       — возвращается на проверку/доработку по кругу
+#   reclaimed_loop    — перезапускается по кругу (reclaim)
+#   critic_missed     — критик не отработал смену
+#   final_check_missed — итоговая сверка не отработала
+#   empty_wait        — пустое «ждёт ответа руководителя» дольше порога
+#   unknown           — причина не распознана
+
+CAUSE_MISSING_SKILL = "missing_skill"
+CAUSE_PROVIDER_LIMIT = "provider_limit"
+CAUSE_LOCAL_MODEL_DOWN = "local_model_down"
+CAUSE_PERMISSION = "permission"
+CAUSE_NO_CHANNEL = "no_channel"
+CAUSE_WORKER_DIED = "worker_died"
+CAUSE_STALE_CLAIM = "stale_claim"
+CAUSE_NOT_READY = "not_ready"
+CAUSE_NEEDS_HUMAN = "needs_human"
+CAUSE_NOT_TAKEN = "not_taken"
+CAUSE_REVIEW_LOOP = "review_loop"
+CAUSE_RECLAIMED_LOOP = "reclaimed_loop"
+CAUSE_CRITIC_MISSED = "critic_missed"
+CAUSE_FINAL_CHECK_MISSED = "final_check_missed"
+CAUSE_EMPTY_WAIT = "empty_wait"
+CAUSE_UNKNOWN = "unknown"
+
+CAUSES = (CAUSE_MISSING_SKILL, CAUSE_PROVIDER_LIMIT, CAUSE_LOCAL_MODEL_DOWN,
+          CAUSE_PERMISSION, CAUSE_NO_CHANNEL, CAUSE_WORKER_DIED, CAUSE_STALE_CLAIM,
+          CAUSE_NOT_READY, CAUSE_NEEDS_HUMAN, CAUSE_NOT_TAKEN, CAUSE_REVIEW_LOOP,
+          CAUSE_RECLAIMED_LOOP, CAUSE_CRITIC_MISSED, CAUSE_FINAL_CHECK_MISSED,
+          CAUSE_EMPTY_WAIT, CAUSE_UNKNOWN)
+
+CAUSE_LABELS = {
+    CAUSE_MISSING_SKILL: "нет навыка",
+    CAUSE_PROVIDER_LIMIT: "кончился лимит провайдера",
+    CAUSE_LOCAL_MODEL_DOWN: "локальная модель недоступна",
+    CAUSE_PERMISSION: "нет прав / блокировка политики",
+    CAUSE_NO_CHANNEL: "нет канала / внешнего доступа",
+    CAUSE_WORKER_DIED: "воркер умер",
+    CAUSE_STALE_CLAIM: "зависший воркер / устаревший claim",
+    CAUSE_NOT_READY: "неготовый исполнитель",
+    CAUSE_NEEDS_HUMAN: "ждёт решения человека",
+    CAUSE_NOT_TAKEN: "карточку никто не берёт",
+    CAUSE_REVIEW_LOOP: "проверка по кругу",
+    CAUSE_RECLAIMED_LOOP: "перезапуски по кругу (reclaim)",
+    CAUSE_CRITIC_MISSED: "критик не отработал смену",
+    CAUSE_FINAL_CHECK_MISSED: "итоговая сверка не отработала",
+    CAUSE_EMPTY_WAIT: "пустое ожидание руководителя",
+    CAUSE_UNKNOWN: "причина не распознана",
+}
+
+#: Причины, с которыми надзор справляется сам (безопасные детерминированные действия).
+SAFE_CAUSES = (CAUSE_MISSING_SKILL, CAUSE_PROVIDER_LIMIT, CAUSE_WORKER_DIED,
+               CAUSE_STALE_CLAIM, CAUSE_NOT_READY, CAUSE_NOT_TAKEN,
+               CAUSE_REVIEW_LOOP, CAUSE_RECLAIMED_LOOP, CAUSE_CRITIC_MISSED,
+               CAUSE_FINAL_CHECK_MISSED, CAUSE_EMPTY_WAIT)
+
+_PROVIDER_LIMIT_RE = re.compile(
+    r"(?i)(\b429\b|\b402\b|rate[ _-]?limit|too many requests|usage[ _-]?limit|quota|"
+    r"billing|credits? exhausted|insufficient[ _]quota|exit[_ ]?code[=: ]*75|"
+    r"лимит провайдера|превышен лимит|кончился лимит)")
+_LOCAL_MODEL_RE = re.compile(
+    r"(?i)(?:(?:connection refused|connect(?:ion)? (?:error|refused|reset)|"
+    r"failed to connect|unreachable|timeout|timed out|недоступна)"
+    r"[^\n]{0,120}?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|local)[:/](\d{2,5}))|"
+    r"(?:(?:localhost|127\.0\.0\.1|0\.0\.0\.0)[:](\d{2,5})[^\n]{0,120}?"
+    r"(?:connection refused|refused|unreachable|timeout|timed out))")
+_PERMISSION_RE = re.compile(
+    r"(?i)(permission denied|access is denied|access denied|not permitted|"
+    r"operation not permitted|\bEPERM\b|\bEACCES\b|blocked_by_policy|blocked by policy|"
+    r"denied by policy|approval denied|policy_denied|forbidden|запрещено политикой|"
+    r"нет прав|доступ запрещ|отказано в разрешении)")
+_NO_CHANNEL_RE = re.compile(
+    r"(?i)(no such host|name or service not known|getaddrinfo|network is unreachable|"
+    r"no route to host|no internet|offline|proxy error|tunnel|connection timed out|"
+    r"temporary failure in name resolution|нет канала|нет сети|нет доступа в интернет)")
+_WORKER_DIED_RE = re.compile(
+    r"(?i)(worker_lost|worker lost|unexpected eof|\bEOFError\b|broken ?pipe|"
+    r"процесс воркера завершился|process exited|killed|terminated)")
+_LOOP_RE = re.compile(r"(?i)(reclaimed|reclaim|перезапуск по кругу)")
+
+
+def _cause_from_text(text) -> tuple:
+    """Класс причины по тексту ошибки/журнала: ``(cause, port)``."""
+    raw = str(text or "")
+    if not raw.strip():
+        return "", ""
+    if "kanban_skills_unavailable" in raw.lower():
+        return CAUSE_MISSING_SKILL, ""
+    if _PROVIDER_LIMIT_RE.search(raw):
+        return CAUSE_PROVIDER_LIMIT, ""
+    if _PERMISSION_RE.search(raw):
+        return CAUSE_PERMISSION, ""
+    match = _LOCAL_MODEL_RE.search(raw)
+    if match:
+        port = next((g for g in match.groups() if g), "")
+        return CAUSE_LOCAL_MODEL_DOWN, str(port or "")
+    if _NO_CHANNEL_RE.search(raw):
+        return CAUSE_NO_CHANNEL, ""
+    if _WORKER_DIED_RE.search(raw):
+        return CAUSE_WORKER_DIED, ""
+    return "", ""
+
+
+def local_port_of(profile=None, text="") -> str:
+    """Порт локальной модели из упоминания ``:8090``/``localhost:PORT`` (если есть)."""
+    match = re.search(r"(?i)(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])[:/](\d{2,5})", str(text or ""))
+    if match:
+        return match.group(1)
+    match = re.search(r"(?<![\w:]):(\d{4,5})\b", str(text or ""))
+    return match.group(1) if match else ""
+
+
+def cause_label(cause) -> str:
+    """Русская подпись класса причины (одна на сервер, интерфейс и тесты)."""
+    return CAUSE_LABELS.get(str(cause or ""), CAUSE_LABELS[CAUSE_UNKNOWN])
+
+
+def classify_cause(cfg, profile, task=None, runs=None, text="", *, skills=None,
+                   readiness=None, stale=False, not_taken=False, status="",
+                   block_kind="", log_info=None) -> dict:
+    """Класс причины остановки карточки — только чтение, без LLM.
+
+    Источники: ``task``/``runs`` (строка карточки и попытки), хвост
+    ``profiles/<p>/logs/managed-worker.log`` (``log_info``/``diagnose_log``) и
+    ``readiness`` (навыки профиля). Возвращает
+    ``{cause, label, reason, line, source, port, safe, evidence}``.
+    """
+    task = task if isinstance(task, dict) else {}
+    profile = str(profile or task.get("assignee") or "").strip()
+    runs = [r for r in (runs or []) if isinstance(r, dict)]
+    result = {"cause": CAUSE_UNKNOWN, "label": CAUSE_LABELS[CAUSE_UNKNOWN],
+              "reason": UNKNOWN_REASON, "line": "", "source": "", "port": "",
+              "safe": False, "evidence": []}
+
+    def put(cause, reason="", source="", line="", port=""):
+        result["cause"] = cause
+        result["label"] = CAUSE_LABELS.get(cause, CAUSE_LABELS[CAUSE_UNKNOWN])
+        result["reason"] = reason or result["label"]
+        result["source"] = source
+        result["line"] = line or ""
+        result["port"] = str(port or "")
+        result["safe"] = cause in SAFE_CAUSES
+        return result
+
+    if stale:
+        return put(CAUSE_STALE_CLAIM, "воркер не отвечает: устаревший claim или нет признаков жизни",
+                   "task_runs/tasks", "")
+    if not_taken:
+        return put(CAUSE_NOT_TAKEN, "карточка стоит в очереди дольше порога — её никто не берёт",
+                   "tasks", "")
+
+    # 1) навыки профиля (readiness)
+    ready = readiness
+    if ready is None and profile:
+        try:
+            read_skills = caps_mod.parse_skills(task.get("skills")) if task.get("skills") else (skills or [])
+            ready = caps_mod.skill_readiness(cfg, profile, read_skills)
+        except Exception:                       # noqa: BLE001 - готовность вторична
+            ready = {}
+    ready = ready if isinstance(ready, dict) else {}
+    missing = list(ready.get("missing") or [])
+    if missing:
+        # Нет навыка — отдельный класс (карточка падает на kanban_skills_unavailable).
+        result["evidence"].append("readiness: нет навыка " + ", ".join(str(x) for x in missing))
+        return put(CAUSE_MISSING_SKILL, "у исполнителя нет нужного навыка: " + ", ".join(
+            str(x) for x in missing), "readiness", "kanban_skills_unavailable")
+    if ready.get("ok") is False:
+        return put(CAUSE_NOT_READY, str(ready.get("message") or "исполнитель не готов"), "readiness", "")
+
+    # 2) хвост журнала воркера
+    info = log_info
+    if info is None and profile:
+        info = diagnose_log(cfg, profile)
+    info = info if isinstance(info, dict) else {}
+    if str(info.get("kind") or "") == "missing_skill":
+        return put(CAUSE_MISSING_SKILL, MISSING_SKILL_REASON, "managed-worker.log",
+                   str(info.get("line") or "kanban_skills_unavailable"))
+    log_line = str(info.get("line") or "")
+    log_reason = str(info.get("reason") or "")
+    if str(info.get("kind") or "") == "missing_skill":
+        # Навык уже на месте (readiness ok выше) — старый хвост журнала не причина.
+        log_line, log_reason = "", ""
+    if log_line or log_reason:
+        cause, port = _cause_from_text(log_line + " " + log_reason)
+        if cause:
+            result["evidence"].append("журнал: " + sanitize_line(log_line or log_reason)[:160])
+            return put(cause, _reason_for(cause, log_line or log_reason, port), "managed-worker.log",
+                       log_line or log_reason, port)
+
+    # 3) ошибка карточки / последних попыток (task_events/task_runs)
+    chunks = [str(task.get("last_failure_error") or "")]
+    for run in runs[-5:]:
+        chunks.append(str(run.get("error") or ""))
+    tail = " ".join(chunks)
+    last_error = str(task.get("last_failure_error") or "").strip()
+    status_l = str(status or task.get("status") or "").strip().lower()
+    if status_l in ("rate_limited", "ratelimited", "rate-limit"):
+        return put(CAUSE_PROVIDER_LIMIT, "кончился лимит провайдера", "tasks.status", tail[:160])
+    cause, port = _cause_from_text(tail)
+    if cause:
+        result["evidence"].append("ошибка: " + sanitize_line(tail)[:160])
+        return put(cause, _reason_for(cause, tail, port), "task_runs", tail[:200], port)
+    if status_l == "timed_out" or status_l == "timeout":
+        return put(CAUSE_WORKER_DIED, "воркер не уложился в срок (timed_out)", "tasks.status", tail[:160])
+
+    failures = 0
+    for run in reversed(runs):
+        if _run_outcome(run) in FAIL_OUTCOMES:
+            failures += 1
+        else:
+            break
+    try:
+        consecutive = int(task.get("consecutive_failures") or 0)
+    except (TypeError, ValueError):
+        consecutive = 0
+    failed = failures > 0 or bool(last_error) or consecutive > 0
+    if failed:
+        if last_error:
+            cause, port = _cause_from_text(last_error)
+            if cause:
+                return put(cause, _reason_for(cause, last_error, port), "tasks.last_failure_error",
+                           last_error[:200], port)
+            return put(CAUSE_WORKER_DIED, "воркер упал: " + sanitize_line(last_error)[:160],
+                       "tasks.last_failure_error", last_error[:200])
+        # Серия падений без текста ошибки и без следа в журнале — «умер без причины».
+        return put(CAUSE_WORKER_DIED, "воркер умер без причины", "task_runs", "")
+
+    # 4) блокировка: ждёт человека или служебная заглушка
+    kind = str(block_kind or task.get("block_kind") or "").strip().lower()
+    if status_l in ("blocked", "scheduled"):
+        if "human" in kind or "input" in kind or not kind:
+            return put(CAUSE_NEEDS_HUMAN, "карточка ждёт решения человека", "tasks", "")
+        return put(CAUSE_NEEDS_HUMAN, "карточка остановлена (%s)" % kind, "tasks", "")
+    return result
+
+
+def _reason_for(cause: str, text, port="") -> str:
+    """Короткая русская причина по классу (без сырых токенов и путей)."""
+    clean = sanitize_line(text)[:160]
+    if cause == CAUSE_PROVIDER_LIMIT:
+        return "кончился лимит провайдера (429/402/quota)"
+    if cause == CAUSE_LOCAL_MODEL_DOWN:
+        return "локальная модель недоступна" + ((" (порт :%s)" % port) if port else "")
+    if cause == CAUSE_PERMISSION:
+        return "нет прав: блокировка политики" + ((" — " + clean) if clean else "")
+    if cause == CAUSE_NO_CHANNEL:
+        return "нет канала / внешнего доступа" + ((" — " + clean) if clean else "")
+    if cause == CAUSE_WORKER_DIED:
+        return "воркер умер" + ((" — " + clean) if clean else " без причины")
+    return CAUSE_LABELS.get(cause, CAUSE_LABELS[CAUSE_UNKNOWN])
+
+
+def classify_worker_log(text) -> dict:
+    """Класс причины по хвосту журнала (тонкая обёртка над ``_cause_from_text``)."""
+    cause, port = _cause_from_text(text)
+    return {"cause": cause or CAUSE_UNKNOWN, "label": cause_label(cause or CAUSE_UNKNOWN),
+            "port": port}
+
+
 __all__ = [
     "CRASH_MIN", "FAIL_OUTCOMES", "OK_OUTCOMES", "TITLE", "MISSING_SKILL_REASON",
     "UNKNOWN_REASON", "ACTIONS", "CLOSED_STATUSES", "worker_log_path",
     "sanitize_line", "classify_log_tail", "diagnose_log", "failure_evidence",
     "ready_profiles", "attach_nodes", "readiness_for_detail", "diagnose_card",
     "blocked_not_ready", "guard_message",
+    "CAUSES", "CAUSE_LABELS", "SAFE_CAUSES", "CAUSE_MISSING_SKILL", "CAUSE_PROVIDER_LIMIT",
+    "CAUSE_LOCAL_MODEL_DOWN", "CAUSE_PERMISSION", "CAUSE_NO_CHANNEL", "CAUSE_WORKER_DIED",
+    "CAUSE_STALE_CLAIM", "CAUSE_NOT_READY", "CAUSE_NEEDS_HUMAN", "CAUSE_NOT_TAKEN",
+    "CAUSE_REVIEW_LOOP", "CAUSE_RECLAIMED_LOOP", "CAUSE_CRITIC_MISSED",
+    "CAUSE_FINAL_CHECK_MISSED", "CAUSE_EMPTY_WAIT", "CAUSE_UNKNOWN",
+    "cause_label", "local_port_of", "classify_worker_log", "classify_cause", "_cause_from_text",
 ]

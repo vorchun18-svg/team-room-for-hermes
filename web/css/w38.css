@@ -655,3 +655,104 @@
   .w38-folds { justify-content: flex-start; }
   .w38-q__option { flex-direction: column; align-items: flex-start; }
 }
+
+/* ── 1.16.0: вёрстка блока «Вопросы и одобрения» и три строки согласования ── */
+
+/* Подразделы «Нужен ваш ответ» / «Согласовать»: без чужой рамки и без
+   flex-basis 200px от строки подзадачи (он давал огромную пустоту до карточек). */
+.w38-sub--wait {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.w38-sub--wait > .w38-sub__title {
+  flex: 0 0 auto;
+  margin: 0;
+  min-height: 0;
+  padding: 0;
+  line-height: var(--leading-tight);
+}
+.w38-sub--wait + .w38-sub--wait { margin-top: var(--space-3); }
+.w38-sub--wait > .w38-sub__items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* Три строки согласования: что предлагается / зачем / что будет. */
+.w38-explain {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-soft, var(--border));
+  border-radius: var(--radius-sm);
+  background: var(--ui-bg-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.w38-explain__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  min-width: 0;
+}
+.w38-explain__label {
+  flex: none;
+  font-weight: 650;
+  color: var(--ui-text-primary);
+}
+.w38-explain__text {
+  flex: 1 1 220px;
+  min-width: 0;
+  color: var(--ui-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* «На ваше усмотрение» — отдельный вариант рядом с «Свой вариант», не плашка. */
+.w38-q__own-variant {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.w38-q__own-label {
+  font-size: var(--text-xs);
+  color: var(--ui-text-tertiary);
+}
+.w38-q__discretion {
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  line-height: var(--leading-normal);
+  align-self: flex-start;
+}
+.w38-q__stale,
+.w38-q__not-question {
+  height: auto;
+  line-height: var(--leading-normal);
+  padding: 2px var(--space-2);
+  font-size: var(--text-xs);
+}
+
+/* Подсказка «Похоже, ответ уже дан» — компактная и НАД формой. */
+.w38-q__suggest {
+  padding: var(--space-1) var(--space-2);
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  background: var(--ui-bg-secondary);
+  border: 1px solid var(--border-soft, var(--border));
+}
+.w38-q__suggest .btn { height: auto; padding: 2px var(--space-2); font-size: var(--text-xs); }
+.w38-q__form .w38-q__actions {
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-1);
+}

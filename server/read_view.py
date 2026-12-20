@@ -78,12 +78,19 @@ def stage(canon: dict, phases=None) -> dict:
 
 def steps(canon: dict) -> list:
     out = []
+    # 1.16.0: поля согласования шага (зачем / что будет / последствия) не теряем.
+    keep = ("why", "context", "reason", "consequence", "effect", "if_yes", "if_no",
+            "creates", "creates_cards", "starts", "stops", "cards", "what")
     for i, item in enumerate(as_list(canon.get("next_steps")), 1):
         item = {"text": item} if isinstance(item, str) else item
         if isinstance(item, dict) and str(item.get("text") or "").strip():
-            out.append({"id": item.get("id") or f"ns_{i}", "text": str(item["text"]).strip(),
-                        "owner": item.get("owner"), "due": item.get("due"),
-                        "state": item.get("state") or "open"})
+            row = {"id": item.get("id") or f"ns_{i}", "text": str(item["text"]).strip(),
+                   "owner": item.get("owner"), "due": item.get("due"),
+                   "state": item.get("state") or "open"}
+            for key in keep:
+                if item.get(key) not in (None, "", [], {}):
+                    row[key] = item[key]
+            out.append(row)
     return out
 
 
@@ -208,6 +215,9 @@ def decisions(canon: dict, source: str, at) -> list[dict]:
         row = {"id": item.get("id") or f"d_{i}", "text": str(item["text"]).strip(),
                "why": item.get("why"), "status": status, "at": item.get("at") or at,
                "source_request": source}
+        for key in ("consequence", "effect", "if_yes", "if_no", "context"):
+            if item.get(key) not in (None, "", [], {}):
+                row[key] = item[key]
         # W32-A1 (Д57): связь с вопросом — по номеру, а не по тексту
         q_id = str(item.get("q_id") or decision_qid(item.get("text")) or "") or ""
         if q_id:

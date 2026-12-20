@@ -34,14 +34,16 @@ try:  # пакетный и «плоский» импорт
 except ImportError:  # pragma: no cover
     import statefiles as sf  # type: ignore
 
-#: Виды автозапусков (контракт K6).
-KINDS = ("svod_update", "critic_round", "final_check", "clarification", "summary")
+#: Виды автозапусков (контракт K6; 1.16.0 — надзор руководителя).
+KINDS = ("svod_update", "critic_round", "final_check", "clarification", "summary",
+         "supervision")
 KIND_RU = {
     "svod_update": "Обновление свода (авто)",
     "critic_round": "Раунд критика",
     "final_check": "Итоговая сверка с ТЗ",
     "clarification": "Уточнение руководителю",
     "summary": "Сводный итог",
+    "supervision": "Карточка руководителю «Разобрать остановку»",
 }
 
 #: «Не чаще раза в N минут на задачу» (по умолчанию; комната может поменять
@@ -52,6 +54,7 @@ MIN_GAP_S = {
     "final_check": 1800,       # итоговая сверка — не чаще раза в 30 минут
     "clarification": 0,        # уточнение — без паузы; открытая карточка пакетирует сообщения
     "summary": 1800,
+    "supervision": 7200,       # надзор: не чаще 1 карточки на причину/корень в 2 часа
 }
 #: «Не более M служебных карточек на одну реплику» (по умолчанию).
 MAX_PER_REPLY = 3
@@ -79,6 +82,10 @@ RULES = [
      "when": "на новое сообщение человека; открытая карточка пакетирует; не в замороженных колонках"},
     {"kind": "summary", "title": "Сводный итог", "min_gap_s": 1800,
      "when": "не в «На проверке»/«Готово»/«Архив» и при новом материале"},
+    {"kind": "supervision", "title": "Карточка руководителю «Разобрать остановку»", "min_gap_s": 7200,
+     "when": "только когда самолечение не помогло или причина не из безопасного списка; "
+             "не чаще 1 карточки на причину/корень в 2 часа, не больше 3 попыток; "
+             "не в «На проверке»/«Готово»/«Архив»"},
 ]
 
 
@@ -287,12 +294,15 @@ def may_autorun(cfg, room, rid, kind: str, *, detail=None, now=None, status: str
     entry = last.get(kind) if isinstance(last.get(kind), dict) else {}
     digest = _detail_hash(detail)
     waiting = _waiting_answer(detail)
-    if waiting and entry and str(entry.get("hash") or "") == digest:
-        return False, "waiting_answer_no_new_material"
-    if kind in ("svod_update", "final_check", "summary"):
-        if entry and str(entry.get("hash") or "") == digest:
-            return False, ("no_new_material" if kind != "final_check"
-                           else "no_spec_or_svod_change")
+    # 1.16.0: надзор — это не «новый материал», а реакция на остановку: для него
+    # действуют только «замри», интервал на карточку и лимит на реплику.
+    if kind != "supervision":
+        if waiting and entry and str(entry.get("hash") or "") == digest:
+            return False, "waiting_answer_no_new_material"
+        if kind in ("svod_update", "final_check", "summary"):
+            if entry and str(entry.get("hash") or "") == digest:
+                return False, ("no_new_material" if kind != "final_check"
+                               else "no_spec_or_svod_change")
     gap = _min_gap(room, kind)
     last_at = int(entry.get("at") or 0)
     if last_at and gap and now - last_at < gap:

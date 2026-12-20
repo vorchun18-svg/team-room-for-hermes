@@ -322,8 +322,11 @@ class _Base(unittest.TestCase):
                              tenant="room:" + self.room_id, parent=root)
         metadata = {"open_questions": [{"text": QUESTION, "for": "mikhail",
                                         "why": "От ответа зависит, кто и когда привезёт упаковку."}],
-                    "decisions": [{"text": DECISION, "why": "так короче", "status": "proposed"}],
-                    "next_steps": [{"text": STEP, "owner": "mikhail", "due": DUE}]}
+                    "decisions": [{"text": DECISION, "why": "так короче", "status": "proposed",
+                                   "consequence": "Согласиться — вариант примут; если нет — вернёмся к обсуждению."}],
+                    "next_steps": [{"text": STEP, "owner": "mikhail", "due": DUE,
+                                    "why": "Шаг нужен для запуска работы.",
+                                    "consequence": "Согласиться — шаг пойдёт в работу; если нет — руководитель пересмотрит план."}]}
         self.sa.finish(child, "Проверил: нужен ваш ответ.", metadata)
         registry.add_request(self.cfg, self.room_id, _record(root))
         self.app.dispatch("GET", "/api/requests/%s" % root, {}, {})    # приём в бэклог

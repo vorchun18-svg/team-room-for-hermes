@@ -780,6 +780,8 @@ def blocked_waiting(detail) -> list:
             continue
         if str(node.get("status") or "") != "blocked" or is_system_pause(node):
             continue
+        if node.get("supervision_closed"):
+            continue                      # 1.16.0: закрыто надзором — владельцу не показываем
         cid = str(node.get("id") or "")
         if cid and cid in limit_ids:
             continue                      # по этой карточке уже есть плашка лимита
@@ -839,6 +841,8 @@ def blocked_waiting(detail) -> list:
         blocked = item.get("blocked")
         if not isinstance(blocked, dict):
             continue
+        if item.get("supervision_closed"):
+            continue                      # 1.16.0: закрыто надзором
         cid = str(item.get("id") or "")
         if not cid or cid in seen or cid in limit_ids:
             continue

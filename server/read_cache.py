@@ -142,7 +142,8 @@ def board_mark(cfg, board: str, card_ids=None) -> dict:
     return mark
 
 
-_VOLATILE_FILES = frozenset({"model_guard.json", "worklog_digest.json", "question_gate.json"})
+_VOLATILE_FILES = frozenset({"model_guard.json", "worklog_digest.json", "question_gate.json",
+                             "supervision.json"})
 _VOLATILE_DIRS = frozenset({"watchdog"})
 
 

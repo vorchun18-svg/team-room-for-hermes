@@ -1,0 +1,134 @@
+/* w39-supervision.css — блок «Надзор руководителя» (1.16.0).
+   Только токены темы; длинный текст переносится, горизонтальной прокрутки нет. */
+
+.w39-sup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.w39-sup__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.w39-sup__badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.w39-sup__badge--ok {
+  color: var(--ok-ink, var(--ui-text-primary));
+  background: var(--ok-soft, var(--ui-bg-secondary));
+  border-color: var(--ok, var(--border));
+}
+.w39-sup__badge--muted {
+  color: var(--ui-text-secondary);
+  background: var(--ui-bg-secondary);
+}
+.w39-sup__hint {
+  font-size: var(--text-xs);
+  color: var(--ui-text-tertiary);
+}
+.w39-sup__text,
+.w39-sup__line,
+.w39-sup__summary,
+.w39-sup__empty,
+.w39-sup__reason,
+.w39-sup__did {
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--ui-text-secondary);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.w39-sup__summary {
+  color: var(--ui-text-primary);
+  font-weight: 600;
+}
+.w39-sup__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.w39-sup__item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  background: var(--ui-bg-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.w39-sup__item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.w39-sup__item-title {
+  font-weight: 600;
+  color: var(--ui-text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.w39-sup__cause {
+  font-size: var(--text-xs);
+  color: var(--warn-ink, var(--ui-text-secondary));
+  background: var(--warn-soft, var(--ui-bg));
+  border-radius: var(--radius-sm);
+  padding: 1px 6px;
+  overflow-wrap: anywhere;
+}
+.w39-sup__assignee {
+  font-size: var(--text-xs);
+  color: var(--ui-text-tertiary);
+  overflow-wrap: anywhere;
+}
+.w39-sup__closed {
+  border-top: 1px dashed var(--border);
+  padding-top: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.w39-sup__closed-title {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ui-text-secondary);
+}
+.w39-sup__closed-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.w39-sup__closed-label {
+  font-size: var(--text-sm);
+  color: var(--ui-text-secondary);
+  overflow-wrap: anywhere;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.w39-sup__restore {
+  flex: none;
+}

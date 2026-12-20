@@ -108,6 +108,9 @@ ACTION_ALLOWED = ("dispatch", "comment", "answer", "unblock", "reassign", "rewor
                   # (server/routes_picture.py). Тело — в docs/status/w33-c2-api.md.
                   # W34-C1 (Д79): подпись владельца — меняется имя, внутренний id
                   # `mikhail` остаётся (server/delivery.py, routes_delivery.py).
+                  # 1.16.0: «Вернуть» из закрытых надзором (служебные блокировки/вопросы).
+                  "supervision_restore",
+                  # 1.16.0: карточка руководителю «Разобрать остановку» (надзор).
                   "spec_comment", "spec_approve", "spec_reopen",
                   "svod_feedback", "picture_request", "set_owner_name",
                   # W34-G3 (P1-5): «Это не повтор, показать» — повтор, скрытый

@@ -8810,7 +8810,7 @@ GET /api/team/capabilities[?room=<id>]
 Строка «Если задача делится на независимые части, можно запускать субагентов;
 число и модель — по вашему профилю» добавляется в текст задачи участнику
 (`create_request`, `create_subtask_request`, `create_child_card`) ТОЛЬКО когда
-`enabled:true`; у остальных (например `ornith`) в теле нет ни строки, ни упоминания.
+`enabled:true`; у остальных (например `freight-courier`) в теле нет ни строки, ни упоминания.
 
 ### K4. `anchor` в `POST /api/requests/<rid>/messages`
 
@@ -9145,7 +9145,7 @@ tests.test_w36_capabilities tests.test_w36_api -v`.
 ```json
 "executor_not_starting": {
   "title": "Исполнитель не запускается",
-  "assignee": "ornith",
+  "assignee": "freight-courier",
   "kind": "missing_skill",          // missing_skill | exception | unknown
   "reason": "у исполнителя нет нужного навыка",
   "exception": "ValueError: kanban_skills_unavailable",
@@ -9170,7 +9170,7 @@ traceback → последняя строка исключения, секрет
 
 ```json
 {"id": "t_…", "card_id": "t_…", "kind": "action",
- "title": "Исполнитель не запускается", "assignee": "ornith",
+ "title": "Исполнитель не запускается", "assignee": "freight-courier",
  "instruction": "Причина: у исполнителя нет нужного навыка. Что делать: …",
  "who": "owner", "done_button": false, "custom_answer": false,
  "executor_not_starting": true, "reason_kind": "missing_skill",
@@ -9207,3 +9207,114 @@ traceback → последняя строка исключения, секрет
   находка.
 
 Тесты: `tests/test_w38_readiness.py`, `tests/w38-readiness.test.mjs`.
+
+---
+
+## Версия 1.16.0 — надзор руководителя и три строки согласования
+
+### `GET /api/requests/{rid}` → `supervision`
+
+```json
+"supervision": {
+  "enabled": true, "active": true, "status": "working",
+  "badge": "надзор работает", "badge_tone": "ok", "self_heal": true,
+  "text": "",
+  "items": [{
+    "card_id": "t_…", "title": "Рецептура кофе", "assignee": "freight-courier",
+    "kind": "failed", "cause": "missing_skill", "cause_label": "нет навыка",
+    "reason": "у исполнителя нет нужного навыка: sdlc-review",
+    "source": "readiness", "line": "kanban_skills_unavailable", "port": "",
+    "safe": true, "action": "copy_skill",
+    "action_label": "навык скопирован, перезапуск",
+    "result": "скопирован навык sdlc-review; перезапуск: …",
+    "waiting": "", "attempts": 1, "card": "", "at": 1797000000
+  }],
+  "summary": {"noticed": 1, "did": 1, "result": "…", "waiting": ""},
+  "closed": [{"key": "card:t_…", "kind": "card", "id": "t_…", "card_id": "t_…",
+              "text": "Заглушка initial_status", "reason": "…",
+              "label": "закрыто надзором: …",
+              "actions": [{"id": "supervision_restore", "label": "Вернуть", "kind": "restore"}]}],
+  "closed_count": 1, "column": "working",
+  "stale_after_s": 900, "take_timeout_s": 600, "empty_wait_s": 900, "now": 1797000000
+}
+```
+
+* `badge` — «надзор работает» / «надзор выключен». Надзор выключен для корня в
+  «На проверке/Готово/Архиве», для принятой/архивной задачи, когда все карточки
+  выполнены и нет открытых пунктов, или если `room.supervision.enabled=false`.
+* `items` — последний проход надзора: что заметил, что сделал, результат, что
+  ждёт. `closed` — закрытые надзором служебные пункты с кнопкой «Вернуть»
+  (в `blocked_waiting`/`open_questions`/`needs_you_count` их нет; узлы дерева
+  помечены `supervision_closed: true`, `needs_you: false`, `actions:
+  [{"id":"supervision_restore","label":"Вернуть"}]`).
+* События надзора добавляются в `timeline` с `kind: "supervision"`.
+
+### Классы причины (`server/executor_health.py`)
+
+`missing_skill`, `provider_limit`, `local_model_down` (порт `:8090`), `permission`,
+`no_channel`, `worker_died`, `stale_claim`, `not_ready`, `needs_human`, `not_taken`,
+`review_loop`, `reclaimed_loop`, `critic_missed`, `final_check_missed`,
+`empty_wait`, `unknown`; подписи — `CAUSE_LABELS`. Источники только чтение:
+`task_events`/`task_runs` (`last_failure_error`, `outcome`), хвост
+`profiles/<p>/logs/managed-worker.log`, `readiness`.
+
+### `POST /api/requests/{rid}/actions`
+
+* `{action: "supervision_restore", kind: "card"|"question", id: "t_…"|"q_…"}`
+  (или `target: {kind, id}`) — вернуть пункт, закрытый надзором: пометка
+  снимается в `data/state/<room>/supervision.json` (`restored`), служебная
+  эвристика больше его не закрывает; в доску ничего не пишется. Ответ:
+  `200 {ok: true, action: "supervision_restore", restored: true, kind, id, key,
+  message}`; без `kind`/`id` — `400`.
+
+### Настройки комнаты (`room.supervision`)
+
+`enabled` (по умолчанию `true`), `self_heal` (`true`), `stale_s` (`900`),
+`take_timeout_s` (`600`), `empty_wait_s` (`900`), `pause_s` (`600`),
+`pause_max_s` (`3600`), `card_gap_s` (`7200`), `max_attempts` (`3`). Плоские
+ключи `supervision_enabled` / `supervision_self_heal` тоже читаются.
+
+### `GET /api/health` → `watcher.supervision`
+
+`{running, tick_s: 60, last_run_at, last_error, stats: {rooms, roots, checked,
+noticed, healed, escalated, paused, dismissed, skipped, errors, at}}`.
+Тик идёт своим потоком сторожа раз в минуту; ошибка комнаты проход не валит;
+в песочнице с реальной доской проход ничего не пишет (`sandbox_real_board`).
+
+### Три строки согласования (`server/approval_gate.py`)
+
+У каждого пункта `next_steps[]`/`decisions[]`/`approvals[]`, который показывается
+владельцу, есть:
+
+```json
+"explain": {"what": "…", "why": "…", "consequence": "…", "missing": []},
+"what": "…", "why": "…", "consequence": "…"
+```
+
+* `what` — что предлагается (текст шага/решения/разрешения);
+* `why` — зачем (поля `why/context/reason/purpose`, связанный вопрос, цель/название
+  задачи, ТЗ/предложение/проект);
+* `consequence` — что будет, если согласиться / если нет (`consequence/effect/
+  if_yes/if_no/impact/outcome`; для шага — `creates/creates_cards/starts/stops/
+  cards` или последствия вариантов связанного вопроса; для разрешения — команда).
+* Сырые id (`t_…`, `q_…`, `d_…`, `ns_…`, `ap_…`) в видимом тексте заменяются
+  названиями из дерева/вопросов/решений; исходный id остаётся в `id` и в
+  `explain.ids` (для `title`-атрибута).
+* Если хотя бы одного из `what/why/consequence` нет — пункт помечается
+  `gate_unclear: true`, `gate_hidden: true`, `needs_you: false` и попадает в
+  `approvals_returned[]` с `missing: ["зачем", "что будет, …"]` и `gate_note`
+  «Пункт непонятен: не хватает: …» — владельцу он не показывается.
+* Формат полей — `duty_templates.APPROVAL_FORMAT_HINT` (`approval_format` в
+  `GET /api/duty-templates`), шаблон дежурства `supervision`, ТЗ руководителя
+  (`engine_write.ROOT_LEADER_RULES`).
+
+### Проверка «без тупиков» (`tools/check_dead_ends.py`)
+
+`check_supervision(detail)`: для не замороженной задачи карточка в статусе
+`blocked/failed/crashed/timed_out/rate_limited/gave_up`, стоящая дольше
+`supervision.stale_after_s` (900 с), обязана иметь объяснение (причина/текст/
+кнопки/`executor_not_starting`) или запись надзора (`supervision.items[]` /
+`closed[]`); иначе находка `kind: "supervision"`. Закрытые надзором узлы
+(`supervision_closed`) не считаются ждущими и обязаны иметь кнопку «Вернуть».
+
+Тесты: `tests/test_w39_supervision.py`, `tests/w39-supervision.test.mjs`.

@@ -38,6 +38,9 @@ WATCHDOG_TICK = 30.0
 #: Волна 34 (A2): как часто пересчитывать расход и проверять потолок стоимости.
 #: При выключенном лимите (умолчание) проход только пишет снимок «режим off».
 COST_GUARD_TICK = 60.0
+#: 1.16.0: надзор руководителя — раз в минуту (постановка: 1–2 мин), детерминированно.
+SUPERVISION_TICK = 60.0
+SUPERVISION_PASS_BUDGET = 15.0
 GUARD_ROOM_BUDGET = 8.0  # секунд на комнату: медленная доска не задерживает остальные
 GUARD_PASS_BUDGET = 20.0  # секунд на весь проход сторожа (дальше комнаты уходят на следующий)
 MAX_REQUESTS = 6         # сколько последних запросов комнаты смотреть за тик
@@ -173,6 +176,13 @@ class Watcher:
         self.wd_last_error: str | None = None
         self.wd_stats: dict | None = None
         self.wd_running = False
+        #: 1.16.0: надзор руководителя — своим потоком, раз в минуту
+        self._sup_thread: threading.Thread | None = None
+        self._sup_stop = threading.Event()
+        self.sup_last_run_at: int | None = None
+        self.sup_last_error: str | None = None
+        self.sup_stats: dict | None = None
+        self.sup_running = False
         #: B-35: с какого момента напоминаем об оценке работы (без ретро-рассылки)
         self._duty_since = int(time.time())
         #: W29B-Q6: итог последнего прохода уведомлений (канал/показано/пропущено)
@@ -208,6 +218,12 @@ class Watcher:
             self._wd_thread = threading.Thread(target=self._watchdog_loop,
                                                name="team-room-watchdog", daemon=True)
             self._wd_thread.start()
+        # 1.16.0: надзор руководителя — раз в минуту, детерминированно
+        if not (self._sup_thread and self._sup_thread.is_alive()):
+            self._sup_stop.clear()
+            self._sup_thread = threading.Thread(target=self._supervision_loop,
+                                                name="team-room-supervision", daemon=True)
+            self._sup_thread.start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -225,10 +241,14 @@ class Watcher:
         wd, self._wd_thread = self._wd_thread, None
         if wd and wd.is_alive():
             wd.join(timeout=3.0)
+        sup, self._sup_thread = self._sup_thread, None
+        if sup and sup.is_alive():
+            sup.join(timeout=3.0)
         self.running = False
         self.guard_running = False
         self.preflight_running = False
         self.wd_running = False
+        self.sup_running = False
 
     def status(self) -> dict:
         return {"running": bool(self.running), "last_run_at": self.last_run_at,
@@ -238,7 +258,9 @@ class Watcher:
                 # W28-C1: сводка цикла «модель до старта» (для /api/health.preflight)
                 "preflight": self.preflight_status(),
                 # W25-M2: сводка сторожа зависаний (для /api/health.watchdog)
-                "watchdog": self.watchdog_status()}
+                "watchdog": self.watchdog_status(),
+                # 1.16.0: сводка надзора руководителя (для /api/health.supervision)
+                "supervision": self.supervision_status()}
 
     def guard_status(self) -> dict:
         """Состояние быстрого сторожа моделей: идёт ли, когда был тик, что сделал."""
@@ -264,6 +286,14 @@ class Watcher:
         return {"running": bool(self.wd_running or alive), "tick_s": WATCHDOG_TICK,
                 "last_run_at": self.wd_last_run_at, "last_error": self.wd_last_error,
                 "stats": dict(self.wd_stats or {})}
+
+    def supervision_status(self) -> dict:
+        """Состояние надзора руководителя: идёт ли, когда был проход, что сделал."""
+        thread = self._sup_thread
+        alive = bool(thread is not None and thread.is_alive())
+        return {"running": bool(self.sup_running or alive), "tick_s": SUPERVISION_TICK,
+                "last_run_at": self.sup_last_run_at, "last_error": self.sup_last_error,
+                "stats": dict(self.sup_stats or {})}
 
     def summary_for(self, room_id):
         return self.cache.get(room_id)
@@ -323,6 +353,83 @@ class Watcher:
                 self._wd_stop.wait(max(0.5, pause))
         finally:
             self.wd_running = False
+
+    def _supervision_loop(self) -> None:
+        """1.16.0: цикл надзора руководителя — пауза от начала прохода, раз в минуту."""
+        self.sup_running = True
+        try:
+            while not self._sup_stop.is_set():
+                started = time.monotonic()
+                try:
+                    self.supervision_tick_once()
+                except Exception as exc:         # noqa: BLE001 - поток не должен умирать
+                    self.app.log.error("supervision: тик не удался", exc)
+                    self.sup_last_error = ("тик: %s" % (exc or exc.__class__.__name__))[:400]
+                pause = SUPERVISION_TICK - (time.monotonic() - started)
+                self._sup_stop.wait(max(0.5, pause))
+        finally:
+            self.sup_running = False
+
+    def supervision_tick_once(self) -> dict:
+        """Один проход надзора руководителя по комнатам (1.16.0, без LLM).
+
+        Логика — в `server/supervision.py`: диагноз причины остановки, безопасное
+        самолечение, карточка руководителю, закрытие служебного. Ошибка комнаты
+        проход не валит. В песочнице с реальной доской проход ничего не пишет.
+        """
+        stamp = int(time.time())
+        stats = {"rooms": 0, "roots": 0, "checked": 0, "noticed": 0, "healed": 0,
+                 "escalated": 0, "paused": 0, "dismissed": 0, "skipped": 0,
+                 "errors": 0, "at": stamp}
+        self.sup_last_error = None
+        blocked = board_block_reason(self.cfg)
+        if blocked:
+            stats["skipped_reason"] = "sandbox_real_board"
+            stats["skipped_text"] = blocked
+            self.sup_stats = stats
+            self.sup_last_run_at = stamp
+            return stats
+        try:
+            rooms = self._rooms()
+        except Exception as exc:                 # noqa: BLE001 - реестр может быть занят
+            stats["errors"] += 1
+            self.sup_last_error = ("список комнат: %s" % str(exc))[:400]
+            self.sup_stats = stats
+            self.sup_last_run_at = stamp
+            return stats
+        try:
+            func = self.app.fn("supervision", "tick")
+        except Exception as exc:                 # noqa: BLE001 - старая сборка
+            if not _module_missing(exc):
+                stats["errors"] += 1
+                self.sup_last_error = ("модуль надзора: %s" % str(exc))[:400]
+            self.sup_stats = stats
+            self.sup_last_run_at = stamp
+            return stats
+        budget_end = time.monotonic() + SUPERVISION_PASS_BUDGET
+        for room in rooms:
+            if not isinstance(room, dict) or room.get("archived"):
+                continue
+            if time.monotonic() > budget_end:
+                stats["skipped_rooms"] = int(stats.get("skipped_rooms") or 0) + 1
+                continue
+            if self._board_blocked(str(room.get("board") or "")):
+                stats["skipped_rooms"] = int(stats.get("skipped_rooms") or 0) + 1
+                continue
+            stats["rooms"] += 1
+            try:
+                res = func(self.cfg, room, now=stamp) or {}
+            except Exception as exc:             # noqa: BLE001 - комната проход не валит
+                stats["errors"] += 1
+                self.sup_last_error = ("комната %s: %s" % (room.get("id"), str(exc)))[:400]
+                self.app.log.error("supervision: комната %s" % room.get("id"), exc)
+                continue
+            for key in ("roots", "checked", "noticed", "healed", "escalated", "paused",
+                        "dismissed", "skipped", "errors"):
+                stats[key] += int(res.get(key) or 0)
+        self.sup_stats = stats
+        self.sup_last_run_at = stamp
+        return stats
 
     def _preflight_loop(self) -> None:
         """Свой цикл «модель до старта» (W28-C1): пауза от НАЧАЛА прохода, шаг 1 с.

@@ -463,6 +463,191 @@ def _id_of(room) -> str:
     return str(room or "")
 
 
+# --------------------------------------------------- 1.16.0: три строки согласования ---
+
+_ID_TOKEN_RE = re.compile(r"\b(?:t_[0-9a-fA-F]{4,}|q_[0-9a-fA-F]{4,}|d_[0-9A-Za-z_-]{2,}"
+                          r"|ns_[0-9A-Za-z_-]{2,}|ap_[0-9A-Za-z_-]{2,})\b")
+
+
+def _clean_text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        return "; ".join(_clean_text(x) for x in value if _clean_text(x))
+    if isinstance(value, dict):
+        for key in ("text", "title", "label", "reason", "value"):
+            if value.get(key):
+                return _clean_text(value[key])
+        return ""
+    text = " ".join(str(value).split())
+    return "" if text.lower() in ("none", "null", "undefined") else text
+
+
+def _name_map(detail: dict) -> dict:
+    """``{id: человеческое название}`` для замены сырых id в видимом тексте."""
+    names: dict = {}
+    detail = detail if isinstance(detail, dict) else {}
+
+    def put(ident, text):
+        ident = str(ident or "").strip()
+        text = _clean_text(text)
+        if ident and text and ident not in names:
+            names[ident] = _clip(text, 80)
+
+    for node in list(detail.get("tree") or []) + list(detail.get("subtasks") or []):
+        if isinstance(node, dict):
+            put(node.get("id"), node.get("title"))
+    for key in ("questions_open", "open_questions", "questions"):
+        for q in detail.get(key) or []:
+            if isinstance(q, dict):
+                put(q.get("id"), q.get("text") or q.get("question_text"))
+    for d in detail.get("decisions") or []:
+        if isinstance(d, dict):
+            put(d.get("id"), d.get("text") or d.get("title"))
+    for ns in detail.get("next_steps") or []:
+        if isinstance(ns, dict):
+            put(ns.get("id"), ns.get("text") or ns.get("title"))
+    for ap in detail.get("approvals") or []:
+        if isinstance(ap, dict):
+            put(ap.get("id"), ap.get("description") or ap.get("title"))
+    for row in detail.get("blocked_waiting") or []:
+        if isinstance(row, dict):
+            put(row.get("card_id") or row.get("id"), row.get("title"))
+    for block in (detail.get("proposal"), detail.get("project")):
+        if isinstance(block, dict):
+            put(block.get("id"), block.get("title") or block.get("headline"))
+    return names
+
+
+def humanize_ids(text, names: dict) -> str:
+    """Заменить сырые id (``t_…``, ``q_…``) на названия; неизвестный — «связанный пункт»."""
+    raw = _clean_text(text)
+    if not raw:
+        return ""
+    names = names if isinstance(names, dict) else {}
+
+    def repl(match):
+        token = match.group(0)
+        found = names.get(token)
+        if found:
+            return "«%s»" % found
+        return "связанный пункт"
+
+    return " ".join(_ID_TOKEN_RE.sub(repl, raw).split())
+
+
+def _first_text(*values) -> str:
+    for value in values:
+        text = _clean_text(value)
+        if text:
+            return text
+    return ""
+
+
+def _consequence_from_fields(kind: str, item: dict, detail: dict) -> str:
+    raw = item if isinstance(item, dict) else {}
+    explicit = _first_text(raw.get("consequence"), raw.get("consequences"), raw.get("effect"),
+                            raw.get("if_yes"), raw.get("if_no"), raw.get("impact"),
+                            raw.get("outcome"))
+    if explicit:
+        if raw.get("if_yes") or raw.get("if_no"):
+            yes = _clean_text(raw.get("if_yes"))
+            no = _clean_text(raw.get("if_no"))
+            parts = []
+            if yes:
+                parts.append("если согласиться — " + yes)
+            if no:
+                parts.append("если нет — " + no)
+            if parts:
+                return "; ".join(parts)
+        return explicit
+    if kind == "step":
+        parts = []
+        for key, verb in (("creates", "создастся"), ("creates_cards", "создастся"),
+                          ("starts", "запустится"), ("stops", "остановится"),
+                          ("cards", "карточки"), ("actions", "действия")):
+            value = _clean_text(raw.get(key))
+            if value:
+                parts.append("%s: %s" % (verb, value))
+        if raw.get("if_yes") or raw.get("if_no"):
+            parts.append("если согласиться — %s; если нет — %s" % (
+                _clean_text(raw.get("if_yes")) or "шаг пойдёт в работу",
+                _clean_text(raw.get("if_no")) or "руководитель пересмотрит план"))
+        if parts:
+            return "; ".join(parts)
+        linked = raw.get("question") if isinstance(raw.get("question"), dict) else None
+        if linked:
+            options = linked.get("options") if isinstance(linked.get("options"), list) else []
+            consequences = [_clean_text(o.get("consequence") or o.get("effect"))
+                            for o in options if isinstance(o, dict)]
+            consequences = [c for c in consequences if c]
+            if consequences:
+                return "; ".join(consequences[:3])
+            if _clean_text(linked.get("consequence")):
+                return _clean_text(linked.get("consequence"))
+    if kind == "decision":
+        hint = _clean_text(raw.get("status_hint"))
+        if hint and "подтверждено автоматически" not in hint.lower():
+            return hint
+    if kind == "approval":
+        command = _clean_text(raw.get("command") or raw.get("description") or raw.get("title"))
+        if command:
+            return ("если разрешить — команда «%s» выполнится в карточке; "
+                    "если запретить — участник ищет другой способ" % _clip(command, 120))
+    return ""
+
+
+def _why_from_sources(kind: str, item: dict, detail: dict) -> str:
+    raw = item if isinstance(item, dict) else {}
+    detail = detail if isinstance(detail, dict) else {}
+    why = _first_text(raw.get("why"), raw.get("context"), raw.get("reason"),
+                      raw.get("purpose"), raw.get("rationale"), raw.get("goal"))
+    if why:
+        return why
+    linked = raw.get("question") if isinstance(raw.get("question"), dict) else None
+    if linked:
+        why = _first_text(linked.get("why"), linked.get("context"), linked.get("reason"))
+        if why:
+            return why
+    for source in (detail.get("spec"), detail.get("proposal"), detail.get("project")):
+        if isinstance(source, dict):
+            why = _first_text(source.get("goal"), source.get("why"), source.get("purpose"),
+                              source.get("headline"))
+            if why:
+                return why
+    title = _first_text(detail.get("title_short"), detail.get("title"), detail.get("goal"))
+    if title:
+        return "чтобы задача «%s» дошла до результата" % _clip(title, 100)
+    return ""
+
+
+def explain_item(kind: str, item: dict, detail: dict | None = None) -> dict:
+    """Детерминированные три строки согласования — без LLM и без сырых id.
+
+    ``{what, why, consequence, missing: [...]}``. Источники: текст шага/решения/
+    разрешения, связанные карточки и вопросы, поля why/context/reason,
+    цель/название задачи, ТЗ/предложение/свод. Если чего-то не хватает — пункт
+    не показывается владельцу и возвращается руководителю привратником.
+    """
+    detail = detail if isinstance(detail, dict) else {}
+    names = _name_map(detail)
+    raw = item if isinstance(item, dict) else {}
+    what_raw = _first_text(raw.get("text"), raw.get("title"), raw.get("description"),
+                           raw.get("label"))
+    what = humanize_ids(what_raw, names)
+    why = humanize_ids(_why_from_sources(kind, raw, detail), names)
+    consequence = humanize_ids(_consequence_from_fields(kind, raw, detail), names)
+    missing = []
+    if not what:
+        missing.append("что предлагается")
+    if not why:
+        missing.append("зачем")
+    if not consequence:
+        missing.append("что будет, если согласиться / если нет")
+    return {"what": what, "why": why, "consequence": consequence, "missing": missing,
+            "ids": names}
+
+
 def apply_gate(cfg, room, rid: str, detail: dict, rec: dict | None = None) -> dict:
     """Наложить привратник одобрений на деталь задачи (перед sтале-разметкой)."""
     if not isinstance(detail, dict):
@@ -499,7 +684,37 @@ def apply_gate(cfg, room, rid: str, detail: dict, rec: dict | None = None) -> di
         ident = str(item.get("id") or "")
         key = "%s|%s" % (kind, ident)
         text = _item_text(kind, item)
-        # 1) понятность — как у вопросов
+        # 1.16.0: три строки согласования (что предлагается / зачем / что будет).
+        # Сырые id в видимом тексте заменяются названиями; нет данных — пункт
+        # не показывается владельцу и возвращается руководителю.
+        explain = explain_item(kind, item, detail)
+        item["explain"] = explain
+        if explain.get("what"):
+            item["what"] = explain["what"]
+            if kind == "step":
+                item["text"] = explain["what"]
+            elif kind == "decision":
+                item["text"] = explain["what"]
+            else:
+                item["description"] = explain["what"]
+            text = explain["what"]
+        if explain.get("why"):
+            item["why"] = explain["why"]
+        if explain.get("consequence"):
+            item["consequence"] = explain["consequence"]
+        if explain.get("missing"):
+            issues = ["не хватает: " + ", ".join(explain["missing"])]
+            item["clear"] = False
+            item["clear_issues"] = issues
+            item["gate_unclear"] = True
+            item["gate_hidden"] = True
+            item["needs_you"] = False
+            item["gate_note"] = "Пункт непонятен: " + "; ".join(issues)
+            out["unclear"].append({"kind": kind, "id": ident, "text": _clip(text, 160),
+                                   "issues": list(issues), "comment": item["gate_note"],
+                                   "missing": list(explain["missing"])})
+            return
+        # 2) понятность — как у вопросов
         ok, issues = gate.clear_check({"text": text, "why": _item_why(kind, item)}, settings)
         if not ok:
             item["clear"] = False

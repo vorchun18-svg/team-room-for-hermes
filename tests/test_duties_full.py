@@ -197,11 +197,11 @@ class FullBase(DutiesBase):
 # ------------------------------------------------------------------ шаблоны
 
 class TemplatesTests(FullBase):
-    def test_seven_universal_templates(self):
+    def test_universal_templates(self):
         data = templates_mod.list_templates()
         ids = [one["id"] for one in data["templates"]]
         self.assertEqual(ids, ["mail", "folder", "morning", "page", "deadlines",
-                               "weekly", "steps"])
+                               "weekly", "steps", "supervision"])
         for one in data["templates"]:
             self.assertTrue(one["title"] and one["why"])
             self.assertTrue(one["wizard"]["schedule"])

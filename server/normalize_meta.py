@@ -26,6 +26,7 @@ def _next_steps(raw: Any) -> list[dict]:
         due: Any = None
         from_question = None
         state = "open"
+        extra: dict = {}
         if isinstance(item, dict):
             text = _text(item.get("text") or item.get("step") or item.get("title") or item.get("what"))
             owner = item.get("owner") or item.get("assignee") or item.get("who")
@@ -35,6 +36,12 @@ def _next_steps(raw: Any) -> list[dict]:
             raw_state = _text(item.get("state")).lower()
             if raw_state in STATES:
                 state = raw_state
+            # 1.16.0: три строки согласования и последствия шага — сохраняем.
+            for key in ("why", "context", "reason", "consequence", "effect", "if_yes", "if_no",
+                        "creates", "creates_cards", "starts", "stops", "cards"):
+                value = _text(item.get(key))
+                if value:
+                    extra[key] = value
         elif isinstance(item, str):
             text = _text(item)
         else:
@@ -42,7 +49,8 @@ def _next_steps(raw: Any) -> list[dict]:
         if not text:
             continue
         out.append({"text": text, "owner": _text(owner) or None,
-                    "due": parse_due(due), "state": state, "from_question": from_question})
+                    "due": parse_due(due), "state": state, "from_question": from_question,
+                    **extra})
     ids = _dedupe_ids("ns", [s["text"] for s in out])
     return [{"id": i, **s} for i, s in zip(ids, out)]
 
@@ -291,9 +299,15 @@ def _decisions(raw: Any) -> list[dict]:
     for item in _items(raw):
         id_hint = ""
         q_id = ""
+        extra: dict = {}
         if isinstance(item, dict):
             text = _text(item.get("text") or item.get("decision") or item.get("title"))
             why = _text(item.get("why") or item.get("reason") or item.get("rationale")) or None
+            # 1.16.0: последствия решения для блока «Согласовать».
+            for key in ("consequence", "effect", "if_yes", "if_no", "context"):
+                value = _text(item.get(key))
+                if value:
+                    extra[key] = value
             status = _text(item.get("status")).lower()
             if status in ("accepted", "accept", "approved", "approve", "принято", "утверждено"):
                 status = "accepted"
@@ -325,6 +339,7 @@ def _decisions(raw: Any) -> list[dict]:
                 explicit = given
         out.append({"text": clean, "why": why, "status": status,
                     "q_id": q_id or None, "topic": decision_topic(clean),
+                    **extra,
                     **({"_explicit_id": explicit} if explicit else {}),
                     **({"id_hint": id_hint} if id_hint else {})})
     # id: имя, которое дал руководитель (d_1), а иначе — тема/номер вопроса (Д57)

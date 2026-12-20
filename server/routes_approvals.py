@@ -110,6 +110,18 @@ class ApprovalRoutes:
         """
         if not isinstance(detail, dict):
             return
+        # 1.16.0: надзор руководителя — до привратника и разметки: служебные
+        # пункты закрываются, узлы помечаются `supervision_closed`, в деталь
+        # кладётся блок «Надзор руководителя» (что заметил/сделал/ждёт).
+        try:
+            try:
+                from . import supervision as sup_mod
+            except ImportError:  # pragma: no cover
+                import supervision as sup_mod  # type: ignore
+            sup_mod.attach(self.cfg, room, str((rec or {}).get("root_id") or detail.get("id") or ""),
+                           detail)
+        except Exception as exc:            # noqa: BLE001 - надзор вторичен для страницы
+            self.log.warning("надзор руководителя %s: %s" % (detail.get("id"), exc))
         try:
             try:
                 from . import approval_gate as agate
