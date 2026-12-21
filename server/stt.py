@@ -963,6 +963,17 @@ class _WorkerClient:
                                 loading=False, model=response.get("model"),
                                 device=response.get("device"), reason=response.get("reason"))
                 if not response.get("ok"):
+                    message = str(response.get("message") or "")
+                    if attempt == 1 and "faster-whisper не импортируется" in (
+                            message + str(response.get("detail") or "")):
+                        # Hermes при обновлении переустановил пакеты в venv: закешированный
+                        # интерпретатор остался на месте, а faster_whisper в нём пропал.
+                        # Ищем заново (с настоящей проверкой импорта) и запускаем воркер снова.
+                        stt_worker.reset_lookup()
+                        fresh = stt_worker.find_python(refresh=True)
+                        self._kill()
+                        if fresh:
+                            continue
                     code = str(response.get("code") or "stt_failed")
                     status = {"audio_empty": 400, "audio_too_big": 413,
                               "stt_unavailable": 503}.get(code, 500)

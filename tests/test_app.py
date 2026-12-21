@@ -517,7 +517,9 @@ class SecurityTests(HttpBase):
         spa = self.get("/room/cafe/request/t_aaaa1111")
         self.assertEqual(spa["status"], 200)
         self.assertIn(b"<html", spa["raw"].lower())
-        self.assertEqual(self.get("/_kit.html")["status"], 200)
+        # `_kit.html` — страница разработчика: в выпуск она намеренно не попадает (tools/build_release.py)
+        if (Path(__file__).resolve().parents[1] / "web" / "_kit.html").exists():
+            self.assertEqual(self.get("/_kit.html")["status"], 200)
 
     def test_static_traversal_forbidden(self):
         for path in ("/%2e%2e/server/config.py", "/..%2fserver%2fapp.py", "/../server/app.py"):
