@@ -1,0 +1,900 @@
+{
+ "_комментарий": "Срез реального ответа GET /api/requests/t_61c42d44 (копия w43-live, 1.19.0): usage с split3/split3_total, top_types, levels и wrong_model; поля страницы — минимальные для сборки правой колонки.",
+ "id": "t_61c42d44",
+ "room": "razrabotka",
+ "title_short": "Изучить техзадание и составить план разработки",
+ "status": "done",
+ "archived": false,
+ "synthesis": {
+  "state": "ready"
+ },
+ "questions_open": [],
+ "next_steps": [],
+ "decisions": [],
+ "future_questions": [],
+ "answers": {
+  "summary": {}
+ },
+ "tree": [],
+ "stage": null,
+ "usage": {
+  "by_model": [
+   {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "label": "anthropic · claude-sonnet-5-5",
+    "calls": 1407,
+    "input_tokens": 2976,
+    "output_tokens": 1074114,
+    "cache_read_tokens": 106200636,
+    "cache_write_tokens": 9917610,
+    "cost_usd": 46.1608,
+    "share": 0.2546
+   },
+   {
+    "provider": "ollama-cloud",
+    "model": "deepseek-v4.1-flash:1214",
+    "label": "ollama-cloud · deepseek-v4.1-flash:1214",
+    "calls": 2776,
+    "input_tokens": 9419438,
+    "output_tokens": 2735127,
+    "cache_read_tokens": 325007700,
+    "cache_write_tokens": 0,
+    "cost_usd": 0.0,
+    "share": 0.7324
+   },
+   {
+    "provider": "llamacpp",
+    "model": "qwen4",
+    "label": "llamacpp · qwen4",
+    "calls": 95,
+    "input_tokens": 499753,
+    "output_tokens": 68301,
+    "cache_read_tokens": 5424109,
+    "cache_write_tokens": 0,
+    "cost_usd": 0.0,
+    "share": 0.013
+   }
+  ],
+  "total": {
+   "calls": 4278,
+   "input_tokens": 9922167,
+   "output_tokens": 3877542,
+   "cache_read_tokens": 436632445,
+   "cache_write_tokens": 9917610,
+   "cost_usd": 46.1608
+  },
+  "by_card": [
+   {
+    "card_id": "t_78eb4995",
+    "title": "5.1 bots/client_tg: каркас, язык, согласие",
+    "profile": "coder",
+    "model": "claude-sonnet-5-5",
+    "calls": 156,
+    "tokens": 16759672,
+    "cost_usd": 7.4399
+   },
+   {
+    "card_id": "t_98d41b70",
+    "title": "3.3 E2E «живой заказ» на Postgres + одновременные повторы",
+    "profile": "coder",
+    "model": "claude-sonnet-5-5",
+    "calls": 72,
+    "tokens": 7479213,
+    "cost_usd": 3.3436
+   },
+   {
+    "card_id": "t_bf525bf0",
+    "title": "4.1 bots/team: каркас, привязка сотрудников",
+    "profile": "coder",
+    "model": "claude-sonnet-5-5",
+    "calls": 61,
+    "tokens": 6088912,
+    "cost_usd": 2.1679
+   },
+   {
+    "card_id": "t_7d136ce3",
+    "title": "2.2 launch.yaml и launch_check.py — чек-лист готовности к запуску",
+    "profile": "coder",
+    "model": "claude-sonnet-5-5",
+    "calls": 40,
+    "tokens": 4035491,
+    "cost_usd": 1.8628
+   },
+   {
+    "card_id": "t_74ba5a00",
+    "title": "Protected-Change: проверка при push в platform/b3 и установка pre-commit хука",
+    "profile": "coder",
+    "model": "claude-sonnet-5-5",
+    "calls": 54,
+    "tokens": 5376356,
+    "cost_usd": 1.6463
+   },
+   {
+    "card_id": "t_f251660c",
+    "title": "2.3 Боевой сид каталога (9 вкусов, Caixa 4/6/9, срок 21)",
+    "profile": "coder",
+    "model": "claude-sonnet-5-5",
+    "calls": 56,
+    "tokens": 5367677,
+    "cost_usd": 1.6277
+   },
+   {
+    "card_id": "t_4c0638d7",
+    "title": "1.3 GitHub Actions: зелёный CI, docker build, миграции, Dependabot, один Postgres",
+    "profile": "coder",
+    "model": "claude-sonnet-5-5",
+    "calls": 64,
+    "tokens": 5939090,
+    "cost_usd": 1.4346
+   },
+   {
+    "card_id": "t_9b62b574",
+    "title": "1.4: Protected-Change красный в PR #3 — решить и довести PR до зелёного (D-18)",
+    "profile": "coder",
+    "model": "claude-sonnet-5-5",
+    "calls": 47,
+    "tokens": 4025833,
+    "cost_usd": 1.3431
+   },
+   {
+    "card_id": "t_bfb01567",
+    "title": "0.3.П2: CI-проверка «список mypy-overrides не растёт» и строгая проверка нового кода",
+    "profile": "coder",
+    "model": "claude-sonnet-5-5",
+    "calls": 49,
+    "tokens": 4625324,
+    "cost_usd": 1.286
+   },
+   {
+    "card_id": "t_5289bc28",
+    "title": "Q2: флаг «владелец» у сотрудника и привязка payments.refund, payments.reconcile, customers.privacy",
+    "profile": "coder",
+    "model": "claude-sonnet-5-5",
+    "calls": 44,
+    "tokens": 3984063,
+    "cost_usd": 1.2808
+   }
+  ],
+  "split3": {
+   "work": {
+    "tokens": 127960096,
+    "cost_usd": 28.357054,
+    "calls": 1204,
+    "sessions": 29,
+    "share": 0.278
+   },
+   "background": {
+    "tokens": 295097248,
+    "cost_usd": 14.234627,
+    "calls": 2703,
+    "sessions": 97,
+    "share": 0.641
+   },
+   "losses": {
+    "tokens": 37292420,
+    "cost_usd": 3.569501,
+    "calls": 371,
+    "sessions": 16,
+    "share": 0.081
+   }
+  },
+  "split3_total": {
+   "tokens": 460349764,
+   "cost_usd": 46.1608
+  },
+  "top_types": [
+   {
+    "type": "work",
+    "label": "Исполнение",
+    "cards": 33,
+    "runs": 37,
+    "tokens": 140955068,
+    "cost_usd": 31.42065,
+    "loss_tokens": 12994972,
+    "loss_cost_usd": 3.063596,
+    "share": 0.3062
+   },
+   {
+    "type": "svod",
+    "label": "Обновление свода",
+    "cards": 47,
+    "runs": 49,
+    "tokens": 28053377,
+    "cost_usd": 12.614235,
+    "loss_tokens": 1164928,
+    "loss_cost_usd": 0.505905,
+    "share": 0.0609
+   },
+   {
+    "type": "revision",
+    "label": "Доработка ответа",
+    "cards": 5,
+    "runs": 5,
+    "tokens": 4488312,
+    "cost_usd": 1.755706,
+    "loss_tokens": 0,
+    "loss_cost_usd": 0.0,
+    "share": 0.0097
+   },
+   {
+    "type": "supervision",
+    "label": "Разбор остановки / надзор",
+    "cards": 1,
+    "runs": 1,
+    "tokens": 408261,
+    "cost_usd": 0.370591,
+    "loss_tokens": 0,
+    "loss_cost_usd": 0.0,
+    "share": 0.0009
+   },
+   {
+    "type": "final_check",
+    "label": "Итоговая сверка с ТЗ",
+    "cards": 43,
+    "runs": 45,
+    "tokens": 256716335,
+    "cost_usd": 0.0,
+    "loss_tokens": 23132520,
+    "loss_cost_usd": 0.0,
+    "share": 0.5577
+   },
+   {
+    "type": "critic",
+    "label": "Критика ответа",
+    "cards": 5,
+    "runs": 5,
+    "tokens": 29728411,
+    "cost_usd": 0.0,
+    "loss_tokens": 0,
+    "loss_cost_usd": 0.0,
+    "share": 0.0646
+   }
+  ],
+  "levels": {
+   "task": {
+    "source": "state.db",
+    "generated_at": 1797821984,
+    "total": {
+     "tokens": 460349764,
+     "cost_usd": 46.1608,
+     "calls": 4278,
+     "share": 1.0
+    },
+    "split": {
+     "work": {
+      "tokens": 127960096,
+      "cost_usd": 28.357054,
+      "calls": 1204,
+      "sessions": 29,
+      "share": 0.278
+     },
+     "background": {
+      "tokens": 295097248,
+      "cost_usd": 14.234627,
+      "calls": 2703,
+      "sessions": 97,
+      "share": 0.641
+     },
+     "losses": {
+      "tokens": 37292420,
+      "cost_usd": 3.569501,
+      "calls": 371,
+      "sessions": 16,
+      "share": 0.081
+     }
+    },
+    "by_model": [
+     {
+      "model": "claude-sonnet-5-5",
+      "tokens": 117195336,
+      "cost_usd": 46.161182,
+      "calls": 1407,
+      "share": 0.2546
+     },
+     {
+      "model": "deepseek-v4.1-flash:1214",
+      "tokens": 337162265,
+      "cost_usd": 0.0,
+      "calls": 2776,
+      "share": 0.7324
+     },
+     {
+      "model": "qwen4",
+      "tokens": 5992163,
+      "cost_usd": 0.0,
+      "calls": 95,
+      "share": 0.013
+     }
+    ],
+    "by_type": [
+     {
+      "type": "work",
+      "label": "Исполнение",
+      "cards": 33,
+      "runs": 37,
+      "tokens": 140955068,
+      "cost_usd": 31.42065,
+      "loss_tokens": 12994972,
+      "loss_cost_usd": 3.063596,
+      "share": 0.3062
+     },
+     {
+      "type": "svod",
+      "label": "Обновление свода",
+      "cards": 47,
+      "runs": 49,
+      "tokens": 28053377,
+      "cost_usd": 12.614235,
+      "loss_tokens": 1164928,
+      "loss_cost_usd": 0.505905,
+      "share": 0.0609
+     },
+     {
+      "type": "revision",
+      "label": "Доработка ответа",
+      "cards": 5,
+      "runs": 5,
+      "tokens": 4488312,
+      "cost_usd": 1.755706,
+      "loss_tokens": 0,
+      "loss_cost_usd": 0.0,
+      "share": 0.0097
+     },
+     {
+      "type": "supervision",
+      "label": "Разбор остановки / надзор",
+      "cards": 1,
+      "runs": 1,
+      "tokens": 408261,
+      "cost_usd": 0.370591,
+      "loss_tokens": 0,
+      "loss_cost_usd": 0.0,
+      "share": 0.0009
+     },
+     {
+      "type": "final_check",
+      "label": "Итоговая сверка с ТЗ",
+      "cards": 43,
+      "runs": 45,
+      "tokens": 256716335,
+      "cost_usd": 0.0,
+      "loss_tokens": 23132520,
+      "loss_cost_usd": 0.0,
+      "share": 0.5577
+     },
+     {
+      "type": "critic",
+      "label": "Критика ответа",
+      "cards": 5,
+      "runs": 5,
+      "tokens": 29728411,
+      "cost_usd": 0.0,
+      "loss_tokens": 0,
+      "loss_cost_usd": 0.0,
+      "share": 0.0646
+     }
+    ],
+    "mismatch": true,
+    "mismatch_text": "Расхождение: всего 460349764 ток. / $46.1608, части 460349764 / $46.1612",
+    "warnings": []
+   },
+   "room": {
+    "source": "state.db",
+    "generated_at": 1797821984,
+    "total": {
+     "tokens": 563313228,
+     "cost_usd": 63.786698,
+     "calls": 5344,
+     "sessions": 355,
+     "share": 1.0
+    },
+    "split": {
+     "work": {
+      "tokens": 161434400,
+      "cost_usd": 33.906824,
+      "calls": 1649,
+      "sessions": 41,
+      "share": 0.2866
+     },
+     "background": {
+      "tokens": 306119938,
+      "cost_usd": 17.061064,
+      "calls": 2864,
+      "sessions": 115,
+      "share": 0.5434
+     },
+     "losses": {
+      "tokens": 95758890,
+      "cost_usd": 12.81881,
+      "calls": 831,
+      "sessions": 199,
+      "share": 0.17
+     }
+    },
+    "by_model": [
+     {
+      "model": "claude-sonnet-5-5",
+      "tokens": 167132237,
+      "cost_usd": 63.786698,
+      "calls": 1996,
+      "share": 0.2967
+     },
+     {
+      "model": "deepseek-v4.1-flash:1214",
+      "tokens": 373016625,
+      "cost_usd": 0.0,
+      "calls": 2971,
+      "share": 0.6622
+     },
+     {
+      "model": "qwen4",
+      "tokens": 23164366,
+      "cost_usd": 0.0,
+      "calls": 377,
+      "share": 0.0411
+     },
+     {
+      "model": "anthropic/claude-haiku-5.5",
+      "tokens": 0,
+      "cost_usd": 0.0,
+      "calls": 0,
+      "share": 0.0
+     }
+    ],
+    "by_type": [
+     {
+      "type": "work",
+      "label": "Исполнение",
+      "cards": 49,
+      "runs": 232,
+      "tokens": 232895842,
+      "cost_usd": 46.219729,
+      "loss_tokens": 71461442,
+      "loss_cost_usd": 12.312905,
+      "share": 0.4134
+     },
+     {
+      "type": "svod",
+      "label": "Обновление свода",
+      "cards": 47,
+      "runs": 49,
+      "tokens": 28053377,
+      "cost_usd": 12.614235,
+      "loss_tokens": 1164928,
+      "loss_cost_usd": 0.505905,
+      "share": 0.0498
+     },
+     {
+      "type": "clarification",
+      "label": "Уточнение руководителю",
+      "cards": 18,
+      "runs": 18,
+      "tokens": 11022690,
+      "cost_usd": 2.826437,
+      "loss_tokens": 0,
+      "loss_cost_usd": 0.0,
+      "share": 0.0196
+     },
+     {
+      "type": "revision",
+      "label": "Доработка ответа",
+      "cards": 5,
+      "runs": 5,
+      "tokens": 4488312,
+      "cost_usd": 1.755706,
+      "loss_tokens": 0,
+      "loss_cost_usd": 0.0,
+      "share": 0.008
+     },
+     {
+      "type": "supervision",
+      "label": "Разбор остановки / надзор",
+      "cards": 1,
+      "runs": 1,
+      "tokens": 408261,
+      "cost_usd": 0.370591,
+      "loss_tokens": 0,
+      "loss_cost_usd": 0.0,
+      "share": 0.0007
+     },
+     {
+      "type": "final_check",
+      "label": "Итоговая сверка с ТЗ",
+      "cards": 43,
+      "runs": 45,
+      "tokens": 256716335,
+      "cost_usd": 0.0,
+      "loss_tokens": 23132520,
+      "loss_cost_usd": 0.0,
+      "share": 0.4557
+     },
+     {
+      "type": "critic",
+      "label": "Критика ответа",
+      "cards": 5,
+      "runs": 5,
+      "tokens": 29728411,
+      "cost_usd": 0.0,
+      "loss_tokens": 0,
+      "loss_cost_usd": 0.0,
+      "share": 0.0528
+     }
+    ],
+    "mismatch": false,
+    "mismatch_text": "",
+    "warnings": []
+   },
+   "board": {
+    "source": "state.db",
+    "generated_at": 1797821984,
+    "total": {
+     "tokens": 1532814219,
+     "cost_usd": 145.413776,
+     "calls": 14335,
+     "sessions": 1655,
+     "share": 1.0
+    },
+    "split": {
+     "work": {
+      "tokens": 684966322,
+      "cost_usd": 53.460341,
+      "calls": 5481,
+      "sessions": 148,
+      "share": 0.4469
+     },
+     "background": {
+      "tokens": 520334586,
+      "cost_usd": 67.548283,
+      "calls": 4779,
+      "sessions": 299,
+      "share": 0.3395
+     },
+     "losses": {
+      "tokens": 327513311,
+      "cost_usd": 24.405152,
+      "calls": 4075,
+      "sessions": 1208,
+      "share": 0.2137
+     }
+    },
+    "by_model": [
+     {
+      "model": "claude-sonnet-5-5",
+      "tokens": 341073764,
+      "cost_usd": 138.690391,
+      "calls": 3941,
+      "share": 0.2225
+     },
+     {
+      "model": "claude-haiku-5-5",
+      "tokens": 201155862,
+      "cost_usd": 6.723385,
+      "calls": 885,
+      "share": 0.1312
+     },
+     {
+      "model": "deepseek-v4.1-flash:1017",
+      "tokens": 554757080,
+      "cost_usd": 0.0,
+      "calls": 5656,
+      "share": 0.3619
+     },
+     {
+      "model": "deepseek-v4.1-flash:1214",
+      "tokens": 373016625,
+      "cost_usd": 0.0,
+      "calls": 2971,
+      "share": 0.2434
+     },
+     {
+      "model": "qwen4",
+      "tokens": 23164366,
+      "cost_usd": 0.0,
+      "calls": 377,
+      "share": 0.0151
+     },
+     {
+      "model": "glm-5.3-flash",
+      "tokens": 20245790,
+      "cost_usd": 0.0,
+      "calls": 218,
+      "share": 0.0132
+     },
+     {
+      "model": "qwen36v",
+      "tokens": 11856074,
+      "cost_usd": 0.0,
+      "calls": 200,
+      "share": 0.0077
+     },
+     {
+      "model": "glm-5.3",
+      "tokens": 7544658,
+      "cost_usd": 0.0,
+      "calls": 87,
+      "share": 0.0049
+     },
+     {
+      "model": "anthropic/claude-haiku-5.5",
+      "tokens": 0,
+      "cost_usd": 0.0,
+      "calls": 0,
+      "share": 0.0
+     },
+     {
+      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "tokens": 0,
+      "cost_usd": 0.0,
+      "calls": 0,
+      "share": 0.0
+     }
+    ],
+    "by_type": [
+     {
+      "type": "work",
+      "label": "Исполнение",
+      "cards": 167,
+      "runs": 1328,
+      "tokens": 974331582,
+      "cost_usd": 73.0918,
+      "loss_tokens": 289365260,
+      "loss_cost_usd": 19.631459,
+      "share": 0.6356
+     },
+     {
+      "type": "svod",
+      "label": "Обновление свода",
+      "cards": 104,
+      "runs": 113,
+      "tokens": 75951631,
+      "cost_usd": 35.84565,
+      "loss_tokens": 7921004,
+      "loss_cost_usd": 3.326449,
+      "share": 0.0496
+     },
+     {
+      "type": "clarification",
+      "label": "Уточнение руководителю",
+      "cards": 118,
+      "runs": 119,
+      "tokens": 71203931,
+      "cost_usd": 24.384356,
+      "loss_tokens": 887952,
+      "loss_cost_usd": 0.361486,
+      "share": 0.0465
+     },
+     {
+      "type": "revision",
+      "label": "Доработка ответа",
+      "cards": 11,
+      "runs": 12,
+      "tokens": 19039612,
+      "cost_usd": 6.573888,
+      "loss_tokens": 4153497,
+      "loss_cost_usd": 0.947688,
+      "share": 0.0124
+     },
+     {
+      "type": "final_check",
+      "label": "Итоговая сверка с ТЗ",
+      "cards": 62,
+      "runs": 64,
+      "tokens": 339913512,
+      "cost_usd": 2.88996,
+      "loss_tokens": 25058897,
+      "loss_cost_usd": 0.07207,
+      "share": 0.2218
+     },
+     {
+      "type": "supervision",
+      "label": "Разбор остановки / надзор",
+      "cards": 6,
+      "runs": 6,
+      "tokens": 3591095,
+      "cost_usd": 1.633408,
+      "loss_tokens": 0,
+      "loss_cost_usd": 0.0,
+      "share": 0.0023
+     },
+     {
+      "type": "critic",
+      "label": "Критика ответа",
+      "cards": 11,
+      "runs": 11,
+      "tokens": 48479484,
+      "cost_usd": 0.73892,
+      "loss_tokens": 0,
+      "loss_cost_usd": 0.0,
+      "share": 0.0316
+     },
+     {
+      "type": "recipe",
+      "label": "Рецепты / анализ задач",
+      "cards": 2,
+      "runs": 2,
+      "tokens": 303372,
+      "cost_usd": 0.255794,
+      "loss_tokens": 126701,
+      "loss_cost_usd": 0.066,
+      "share": 0.0002
+     }
+    ],
+    "mismatch": false,
+    "mismatch_text": "",
+    "warnings": []
+   }
+  },
+  "mismatch": true,
+  "mismatch_text": "Расхождение: всего 460349764 ток. / $46.1608, части 460349764 / $46.1612",
+  "total_line": "Всего: 460349764 токенов, $46.16"
+ },
+ "wrong_model": {
+  "count": 6,
+  "tokens": 10464298,
+  "cost_usd": 0.8666,
+  "text": "Откуда расход: 6 карточек (не на той модели: 2, повторных запусков: 4), потеряно 10 464 298 токенов, ≈ $0.87",
+  "wrong": 2,
+  "restarts": 4,
+  "restart_cards": 4,
+  "label_only": 0,
+  "restarts_tokens": 10464298,
+  "by_verdict": {
+   "wrong": 2,
+   "label_only": 0,
+   "restart_waste": 4
+  },
+  "items": [
+   {
+    "card_id": "t_c98a4d4c",
+    "title": "Q1, Q3, Q5: поправить ТЗ под код (6 статусов, отмена после «Я оплатил»)",
+    "profile": "ornith",
+    "session_id": "local-84aefd2013d0715f88bad83053ee729ed2cfb3b01caa5e3224984d4c067b1530",
+    "expected": {
+     "provider": "llamacpp",
+     "model": "qwen4",
+     "reasoning": "high"
+    },
+    "actual": {
+     "provider": "llamacpp",
+     "model": "qwen4"
+    },
+    "calls": 25,
+    "tokens": 1583532,
+    "input_tokens": 142466,
+    "output_tokens": 10818,
+    "cache_read_tokens": 1430248,
+    "cache_write_tokens": 0,
+    "cost_usd": 0.0,
+    "at": 1797520526,
+    "verdict": "restart_waste",
+    "reason": "карточку запускали повторно — токены ушли дважды"
+   },
+   {
+    "card_id": "t_f220e0de",
+    "title": "Обновление свода (авто)",
+    "profile": "default",
+    "session_id": "local-4fdfbab3e98c7a31fe5d8709cfd2702fdb4bf0925eb349d75f35ca3c660d919e",
+    "expected": {
+     "provider": "anthropic",
+     "model": "claude-sonnet-5-5",
+     "reasoning": "medium"
+    },
+    "actual": {
+     "provider": "",
+     "model": "deepseek-v4.1-flash:1214"
+    },
+    "calls": 0,
+    "tokens": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cost_usd": null,
+    "at": 1797530393,
+    "verdict": "wrong",
+    "reason": "работа шла на другой модели, чем выбрана в комнате"
+   },
+   {
+    "card_id": "t_6ff01f38",
+    "title": "Обновление свода (авто)",
+    "profile": "default",
+    "session_id": "local-ed85cc4aacf61f014a51afd310fb7b25ce71b545dda1a4bc8a232a2bff7406ab",
+    "expected": {
+     "provider": "anthropic",
+     "model": "claude-sonnet-5-5",
+     "reasoning": "medium"
+    },
+    "actual": {
+     "provider": "",
+     "model": "deepseek-v4.1-flash:1214"
+    },
+    "calls": 0,
+    "tokens": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cost_usd": null,
+    "at": 1797547451,
+    "verdict": "wrong",
+    "reason": "работа шла на другой модели, чем выбрана в комнате"
+   },
+   {
+    "card_id": "t_dc0ef431",
+    "title": "Итоговая сверка с ТЗ",
+    "profile": "team-critic",
+    "session_id": "local-cc8aee6048d6129dfe88afb11112a593ea702bba7f3ee310ef3469d9933b0d6f",
+    "expected": {
+     "provider": "ollama-cloud",
+     "model": "deepseek-v4.1-flash:1214",
+     "reasoning": "ultra"
+    },
+    "actual": {
+     "provider": "ollama-cloud",
+     "model": "deepseek-v4.1-flash:1214"
+    },
+    "calls": 26,
+    "tokens": 2362453,
+    "input_tokens": 105530,
+    "output_tokens": 13083,
+    "cache_read_tokens": 2243840,
+    "cache_write_tokens": 0,
+    "cost_usd": 0.0,
+    "at": 1797738658,
+    "verdict": "restart_waste",
+    "reason": "карточку запускали повторно — токены ушли дважды"
+   },
+   {
+    "card_id": "t_a7b9b661",
+    "title": "Итоговая сверка с ТЗ",
+    "profile": "team-critic",
+    "session_id": "local-6728e919136a53e37f3951084d19a5d629f2050e8b05562f1c617ee9625670c0",
+    "expected": {
+     "provider": "ollama-cloud",
+     "model": "deepseek-v4.1-flash:1214",
+     "reasoning": "ultra"
+    },
+    "actual": {
+     "provider": "ollama-cloud",
+     "model": "deepseek-v4.1-flash:1214"
+    },
+    "calls": 36,
+    "tokens": 4260816,
+    "input_tokens": 151670,
+    "output_tokens": 21734,
+    "cache_read_tokens": 4087412,
+    "cache_write_tokens": 0,
+    "cost_usd": 0.0,
+    "at": 1797781514,
+    "verdict": "restart_waste",
+    "reason": "карточку запускали повторно — токены ушли дважды"
+   },
+   {
+    "card_id": "t_9b62b574",
+    "title": "1.4: Protected-Change красный в PR #3 — решить и довести PR до зелёного (D-18)",
+    "profile": "coder",
+    "session_id": "local-0bce4cf135ee3be6074064ac14f5bf847e9ebcbdf9e19ee5cd4154965a711323",
+    "expected": {
+     "provider": "anthropic",
+     "model": "claude-sonnet-5-5",
+     "reasoning": ""
+    },
+    "actual": {
+     "provider": "anthropic",
+     "model": "claude-sonnet-5-5"
+    },
+    "calls": 25,
+    "tokens": 2257497,
+    "input_tokens": 52,
+    "output_tokens": 22551,
+    "cache_read_tokens": 2060941,
+    "cache_write_tokens": 173953,
+    "cost_usd": 0.8666,
+    "at": 1797780725,
+    "verdict": "restart_waste",
+    "reason": "карточку запускали повторно — токены ушли дважды"
+   }
+  ]
+ }
+}

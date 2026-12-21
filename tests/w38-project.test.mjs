@@ -107,8 +107,8 @@ test('экран проекта: статус, причина, этап, дол�
     assert.ok(kinds.includes('action'));
     assert.ok(kinds.includes('question'));
     assert.ok(wait.length >= 4);
-    // Исполнение: готово 1 из 5.
-    assert.match(textOf(node), /готово 1 из 5/);
+    // Исполнение: готово 1 из 5, в свёрнутом виде — одна строка-итог.
+    assert.match(textOf(node), /Сделано 1 из 5/);
   } finally { uninstallFakeDom(); }
 });
 
@@ -125,15 +125,25 @@ test('строка «Руководитель: разбил на N подзад�
   } finally { uninstallFakeDom(); }
 });
 
-test('блок «Что сделано» берёт данные из execution (K7)', () => {
+test('блок «Что сделано» берёт данные из execution (K7), свёрнут и раскрывает внимание первым', () => {
   installFakeDom();
   patchDom();
   try {
-    const node = buildExecutionBlock(FIXTURE.execution, FIXTURE);
+    const node = buildExecutionBlock(FIXTURE.execution, FIXTURE, { requestId: FIXTURE.id });
     assert.ok(node);
     assert.equal(node.getAttribute('data-execution'), '5');
+    assert.equal(node.getAttribute('data-open'), '0', 'по умолчанию свёрнут');
     assert.match(textOf(node), /Что сделано/);
-    assert.match(textOf(node), /готово 1 из 5/);
+    assert.match(textOf(node), /Сделано 1 из 5 · последнее: /);
+    assert.equal(byClass(node, 'w38-exec__row').length, 0, 'строки не строятся, пока свёрнуто');
+    const btn = byClass(node, 'sec__toggle')[0];
+    assert.ok(btn, 'заголовок — кнопка');
+    btn.dispatch('click');
+    assert.equal(node.getAttribute('data-open'), '1');
+    const rows = byClass(node, 'w38-exec__row');
+    assert.equal(rows.length, 5);
+    assert.equal(rows[0].getAttribute('data-exec-item'), 't_b38a0003', 'сначала то, что требует внимания');
+    assert.equal(rows[rows.length - 1].getAttribute('data-exec-item'), 't_b38a0002', 'готовое — в конце');
     assert.match(textOf(node), /Рецепт на 300 мл утверждён/);
     assert.equal(buildExecutionBlock({ total: 0, items: [] }, FIXTURE), null);
   } finally { uninstallFakeDom(); }

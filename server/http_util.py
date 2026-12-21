@@ -219,6 +219,26 @@ def etag_of(payload: bytes) -> str:
     """Слабый ETag ``W/"<16 hex>"`` по байтам тела."""
     return 'W/"%s"' % hashlib.sha1(payload).hexdigest()[:16]
 
+_CLOCK_KEYS = frozenset({"generated_at", "now"})
+
+
+def _without_clock(value, keys=_CLOCK_KEYS):
+    """Копия данных без «часовых» полей: ETag не должен зависеть от времени расчёта.
+
+    Внутри `supervision` метки `at` — это момент расчёта надзора, а не содержание."""
+    if isinstance(value, dict):
+        return {k: _without_clock(v, keys | {"at"} if k == "supervision" else keys)
+                for k, v in value.items() if k not in keys}
+    if isinstance(value, list):
+        return [_without_clock(v, keys) for v in value]
+    return value
+
+
+def etag_of_data(data) -> str:
+    """ETag по содержательным данным (без generated_at)."""
+    return etag_of(json_bytes(_without_clock(data)))
+
+
 
 def _norm_tag(tag: str) -> str:
     tag = tag.strip()
@@ -292,6 +312,47 @@ def local_tz_name() -> str:
     return "UTC%s%02d:%02d" % (sign, offset // 3600, (offset % 3600) // 60)
 
 
+def asset_version() -> str:
+    """Версия приложения для `?v=` в адресах клиентских ассетов.
+
+    Источник один — файл `VERSION` (через `server/config.py`): после выпуска
+    адреса `js/...` и `css/...` меняются, и старый кеш `<webview>` не показывает
+    прошлую сборку интерфейса.
+    """
+    try:
+        from . import config as _config
+    except ImportError:  # pragma: no cover - запуск как top-level модуль
+        try:
+            import config as _config  # type: ignore
+        except Exception:  # noqa: BLE001
+            return ""
+    value = str(getattr(_config, "VERSION", "") or "").strip()
+    return value if _ASSET_VERSION_RE.match(value) else ""
+
+
+_ASSET_VERSION_RE = re.compile(r"^[0-9A-Za-z.+_-]{1,32}$")
+_ASSET_REF_RE = re.compile(r'((?:href|src)=")((?:css|js)/[^"?#]+)(")')
+
+
+def version_html_assets(html: str, version: str = "") -> str:
+    """Проставить `?v=<version>` локальным css/js в HTML и метку версии в `<head>`.
+
+    Версия попадает в сам адрес ассета, поэтому новый выпуск — это новый URL:
+    браузер и `<webview>` не отдают старый файл из кеша. Чужая версия/мусор
+    игнорируются (HTML остаётся как был).
+    """
+    text = str(html or "")
+    v = str(version or "").strip()
+    if not v or not _ASSET_VERSION_RE.match(v):
+        return text
+    out = _ASSET_REF_RE.sub(lambda m: m.group(1) + m.group(2) + "?v=" + v + m.group(3), text)
+    if 'name="asset-version"' not in out:
+        meta = '<meta name="asset-version" content="' + v + '">'
+        out = re.sub(r"(<head[^>]*>)", lambda m: m.group(1) + "\n  " + meta, out,
+                     count=1, flags=re.IGNORECASE)
+    return out
+
+
 def serve_static(web_dir, raw_path: str):
     """Отдать файл из web/. Возвращает (status, bytes, ctype, headers) или бросает ApiError."""
     rel = unquote(raw_path or "/")
@@ -319,7 +380,15 @@ def serve_static(web_dir, raw_path: str):
     ctype = MIME.get(target.suffix.lower()) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
     headers = {"Cache-Control": "no-cache"}
     if ctype.startswith("text/html"):
+        try:
+            data = version_html_assets(data.decode("utf-8"), asset_version()).encode("utf-8")
+        except UnicodeDecodeError:
+            pass
         headers["Content-Security-Policy"] = APP_CSP
+    elif target.suffix.lower() in (".js", ".mjs", ".css"):
+        # Клиентские ассеты не кешируем: <webview> не должен держать прошлую
+        # сборку JS/CSS после выпуска (адреса в index.html тоже версионируются).
+        headers["Cache-Control"] = "no-store"
     return 200, data, ctype, headers
 
 

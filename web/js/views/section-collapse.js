@@ -86,7 +86,8 @@ export function pendingApprovals(detail) {
  * @param {object} detail ответ `GET /api/requests/{id}`
  * @param {{layout?: string, version?: number|string}} [opts] режим вида и версия свода
  * @returns {{ask: boolean, thread: boolean, worklog: boolean, tree: boolean,
- *            artifacts: boolean, timeline: boolean, changed: boolean}}
+ *            artifacts: boolean, timeline: boolean, changed: boolean,
+ *            svod: boolean, approvals: boolean, critic: boolean, done: boolean}}
  */
 export function sectionDefaults(detail, opts = {}) {
   const o = opts || {};
@@ -109,6 +110,9 @@ export function sectionDefaults(detail, opts = {}) {
     svod: true,
     approvals: pendingApprovals(detail) > 0,
     critic: false,
+    // Волна 41 (41.1): «Что сделано» в своде — ниже описания и свёрнуто по
+    // умолчанию: в шапке одна строка-итог, а не десятки строк «готово».
+    done: false,
     // «Что изменилось»: по умолчанию свёрнуто при виде < 1100 (R5 §7.2).
     changed: wide && version > 1,
   };

@@ -653,7 +653,7 @@ class ReadRoutes:
 
     def h_room_get(self, query, body, room_id):
         detail = self._room_detail(self._room(room_id))
-        return 200, detail, {"ETag": http_util.etag_of(http_util.json_bytes(detail)),
+        return 200, detail, {"ETag": http_util.etag_of_data(detail),
                              "Cache-Control": "no-cache"}
 
     def h_requests(self, query, body, room_id):
@@ -777,7 +777,7 @@ class ReadRoutes:
         self._picture_view(room, rid, rec, detail)     # W33-S2: картина свода (K2)
         self._svod_feedback_view(room, rid, detail)    # W33-S3 (K3): замечания к своду
         self._w38_view(room, rid, rec, detail)         # W38: колонка K1, причина, waiting_you
-        return 200, detail, {"ETag": http_util.etag_of(http_util.json_bytes(detail)),
+        return 200, detail, {"ETag": http_util.etag_of_data(detail),
                              "Cache-Control": "no-cache"}
 
     def _accepted_view(self, room: dict, detail: dict) -> None:

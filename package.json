@@ -1,6 +1,6 @@
 {
   "name": "team-room",
-  "version": "1.18.5",
+  "version": "1.19.1",
   "private": true,
   "type": "module",
   "description": "Комната команды: локальное приложение для команд агентов Hermes",

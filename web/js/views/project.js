@@ -19,6 +19,8 @@ import {
   projectModel, subtaskBadge, executionModel, W38_STAGE_TONE,
   execStatusLabel, execStatusTone,
 } from './w38-model.js';
+// Волна 41 (41.1): «Что сделано» — сворачиваемый блок (как остальные блоки задачи).
+import { createSection } from './section-collapse.js';
 
 const enc = (s) => encodeURIComponent(String(s == null ? '' : s));
 
@@ -60,13 +62,57 @@ export function buildLeadSummaryBlock(detail, opts = {}) {
   }, icon('type-hierarchy', { size: 12 }), 'Проект целиком') : null);
 }
 
-/** Блок «Что сделано» из карточек исполнения (K7). */
-export function buildExecutionBlock(execution, detail = null) {
-  const exec = executionModel(execution, detail);
-  if (exec.empty) return null;
-  ensureCss('css/w38.css');
-  const rows = exec.items.map((item) => h('div', {
+const EXEC_DONE = new Set(['done', 'done_system', 'accepted', 'archived']);
+
+/**
+ * Ранг строки «Что сделано»: 0 — требует внимания (стоит, ошибка, ждёт вас),
+ * 1 — в работе/на проверке, 2 — новая, 3 — готово. Готовое всегда в конце.
+ * @param {string} status
+ * @returns {number}
+ */
+export function execAttentionRank(status) {
+  const s = String(status || '').trim().toLowerCase();
+  if (['blocked', 'failed', 'needs_you', 'rate_limited'].includes(s)) return 0;
+  if (['working', 'running', 'claimed', 'review', 'reviewing', 'synthesizing'].includes(s)) return 1;
+  if (EXEC_DONE.has(s)) return 3;
+  return 2;
+}
+
+/** Строки «Что сделано» для раскрытия: сначала не готовое/требующее внимания, потом готовое. */
+export function executionRows(items) {
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  return list
+    .map((item, index) => ({ item, index, rank: execAttentionRank(item.status) }))
+    .sort((a, b) => (a.rank - b.rank) || (a.index - b.index))
+    .map((x) => x.item);
+}
+
+/**
+ * Одна строка-итог свёрнутого блока: «Сделано N из M · последнее: …».
+ * «Последнее» — последняя готовая работа (или последняя в списке, если готовых нет).
+ * @param {object} exec результат executionModel
+ * @returns {string}
+ */
+export function executionSummary(exec) {
+  const e = exec && typeof exec === 'object' ? exec : {};
+  const items = Array.isArray(e.items) ? e.items.filter(Boolean) : [];
+  const total = Number(e.total) || 0;
+  const done = Number(e.done) || 0;
+  const doneList = items.filter((x) => EXEC_DONE.has(String(x.status || '').trim().toLowerCase()));
+  const last = doneList.length ? doneList[doneList.length - 1] : (items[items.length - 1] || null);
+  if (!last) return 'Сделано ' + done + ' из ' + total;
+  const title = String(last.title || '').replace(/\s+/g, ' ').trim();
+  const result = String(last.result_short || '').replace(/\s+/g, ' ').trim();
+  const what = title && result ? title + ' — ' + result : (title || result);
+  const short = what.length > 80 ? what.slice(0, 79).trimEnd() + '…' : what;
+  return 'Сделано ' + done + ' из ' + total + (short ? ' · последнее: ' + short : '');
+}
+
+/** Одна строка списка «Что сделано». */
+function execRow(item) {
+  return h('div', {
     class: 'w38-exec__row', 'data-exec-item': item.id,
+    'data-exec-attention': execAttentionRank(item.status) < 3 ? '1' : null,
   },
   h('span', { class: 'w38-exec__name' }, item.title),
   item.assignee ? h('span', { class: 'w38-exec__who' }, personName(item.assignee) || item.assignee) : null,
@@ -76,17 +122,38 @@ export function buildExecutionBlock(execution, detail = null) {
   (item.result_short || item.commit || item.file)
     ? h('span', { class: 'w38-exec__res' },
       [item.result_short, item.commit ? 'коммит ' + item.commit : '', item.file].filter(Boolean).join(' · '))
-    : null));
-  return h('section', {
-    class: 'card w38-exec', 'data-execution': String(exec.total),
-    'aria-label': 'Что сделано',
-  },
-  h('div', { class: 'w38-exec__head' },
-    h('span', { class: 'w38-exec__title' }, 'Что сделано'),
-    h('span', { class: 'chip chip--ok tnum' }, 'готово ' + exec.done + ' из ' + exec.total),
-    exec.working ? h('span', { class: 'chip chip--info tnum' }, 'в работе ' + exec.working) : null,
-    exec.blocked ? h('span', { class: 'chip chip--warn tnum' }, 'стоит ' + exec.blocked) : null),
-  h('div', { class: 'w38-exec__list' }, rows));
+    : null);
+}
+
+/**
+ * Блок «Что сделано» из карточек исполнения (K7).
+ *
+ * Волна 41 (41.1): блок сворачиваемый, по умолчанию СВЁРНУТ — в свёрнутом виде
+ * одна строка-итог «Сделано N из M · последнее: …». При раскрытии сначала идёт
+ * то, что не готово/требует внимания, потом готовое. Раскрытость помнит
+ * `createSection` (localStorage по id задачи), как у остальных блоков.
+ */
+export function buildExecutionBlock(execution, detail = null, opts = {}) {
+  const exec = executionModel(execution, detail);
+  if (exec.empty) return null;
+  ensureCss('css/w38.css');
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const requestId = String(o.requestId || (detail && detail.id) || '');
+  const summaryText = executionSummary(exec);
+  const tone = (exec.total > 0 && exec.done >= exec.total && !exec.blocked) ? 'ok' : 'muted';
+  const sec = createSection({
+    key: 'done',
+    requestId,
+    title: 'Что сделано',
+    hint: 'Что уже готово по задаче: сначала то, что требует внимания',
+    className: 'w38-exec',
+    defaultOpen: false,
+    attrs: { 'data-execution': String(exec.total) },
+    summary: [{ text: summaryText, tone }],
+    content: () => h('div', { class: 'w38-exec__list' },
+      executionRows(exec.items).map(execRow)),
+  });
+  return sec.element;
 }
 
 function subtaskRow(row, roomId, total = 0) {
@@ -291,4 +358,5 @@ export async function mount(el, ctx = {}) {
   };
 }
 
-export default { mount, renderProjectView, projectHref, taskLink, buildLeadSummaryBlock, buildExecutionBlock };
+export default { mount, renderProjectView, projectHref, taskLink, buildLeadSummaryBlock, buildExecutionBlock,
+  executionRows, executionSummary, execAttentionRank };

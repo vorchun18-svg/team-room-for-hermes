@@ -24,6 +24,28 @@ const CSS_HREF = 'css/view-ui.css';
 const cssPromises = new Map();
 
 /**
+ * Адрес ассета с версией приложения: `css/w38.css?v=1.19.0`.
+ *
+ * Версию кладёт сервер в `<meta name="asset-version">` (из файла VERSION).
+ * Новый выпуск — новый адрес, поэтому старый стиль не застревает в кеше
+ * `<webview>`. Нет метки (тесты, старый сервер) — адрес как был.
+ * @param {string} href
+ * @returns {string}
+ */
+export function assetHref(href) {
+  const key = String(href === null || href === undefined ? '' : href).trim();
+  if (!key || key.includes('?') || /^[a-z][a-z0-9+.-]*:/i.test(key) || key.startsWith('//')) return key;
+  let ver = '';
+  try {
+    const d = globalThis.document;
+    const meta = d && typeof d.querySelector === 'function'
+      ? d.querySelector('meta[name="asset-version"]') : null;
+    ver = String((meta && meta.getAttribute && meta.getAttribute('content')) || '').trim();
+  } catch { ver = ''; }
+  return ver ? key + '?v=' + encodeURIComponent(ver) : key;
+}
+
+/**
  * Подключить таблицу стилей один раз. Ошибка загрузки не блокирует вью.
  * @param {string} href
  * @returns {Promise<void>}
@@ -32,6 +54,7 @@ export function ensureCss(href) {
   const key = String(href === null || href === undefined ? '' : href).trim();
   if (!key) return Promise.resolve();
   if (cssPromises.has(key)) return cssPromises.get(key);
+  const url = assetHref(key);
 
   const d = globalThis.document;
   if (!d || !d.head || typeof d.createElement !== 'function') {
@@ -48,7 +71,7 @@ export function ensureCss(href) {
   } catch { already = null; }
   if (already) {
     for (const link of Array.from(already)) {
-      if (link.getAttribute('href') === key) {
+      if (link.getAttribute('href') === url) {
         const done = Promise.resolve();
         cssPromises.set(key, done);
         return done;
@@ -59,7 +82,7 @@ export function ensureCss(href) {
   const p = new Promise((resolve) => {
     const link = d.createElement('link');
     link.setAttribute('rel', 'stylesheet');
-    link.setAttribute('href', key);
+    link.setAttribute('href', url);
     if (typeof link.addEventListener === 'function') {
       link.addEventListener('load', () => resolve());
       link.addEventListener('error', () => resolve());

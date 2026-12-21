@@ -886,9 +886,10 @@ export function createAnswer(R) {
     const kickBox = kickBlock();
     if (kickBox) card.append(kickBox);
 
-    // K7: «Что сделано» — из подзадач и их результатов, а не только из переписки.
-    const execBlock = buildExecutionBlock(d.execution || null, d);
-    if (execBlock) card.append(execBlock);
+    // K7 + волна 41 (41.1): «Что сделано» — из подзадач и их результатов, а не
+    // только из переписки. Собираем здесь, а ставим НИЖЕ описания (тела свода):
+    // сначала описание, потом свёрнутая строка-итог «Сделано N из M · последнее: …».
+    const execBlock = buildExecutionBlock(d.execution || null, d, { requestId: String(rid || d.id || '') });
 
     if (d.status === 'failed') {
       const f = failureInfo(d);
@@ -907,6 +908,7 @@ export function createAnswer(R) {
       card.append(h('div', { class: 'req-empty' },
         emptyState({ icon: 'error', title: 'Ответ не получился', text: f.text }),
         h('div', { class: 'req-answer__retry' }, retry)));
+      if (execBlock) card.append(execBlock);
       // Сырой лог — только по клику, для разработчика (D7).
       const dev = devDetails(f.details);
       if (dev) card.appendChild(dev);
@@ -1048,6 +1050,9 @@ export function createAnswer(R) {
       }
 
       // «Что изменилось» — под текстом: на первом экране остаётся свод (R5 §7.3).
+      // Волна 41 (41.1): «Что сделано» — НИЖЕ описания (картины/текста свода),
+      // свёрнутое строкой-итогом; раскрывается кликом, состояние запоминается.
+      if (execBlock) card.append(execBlock);
       if (vcap) card.append(vcap);
       if (changes) card.append(changes);
 
@@ -1145,6 +1150,7 @@ export function createAnswer(R) {
       }
 
       card.append(body);
+      if (execBlock) card.append(execBlock);
       return card;
     }
 
@@ -1171,6 +1177,7 @@ export function createAnswer(R) {
           h('span', { class: 'small muted' }, 'Слова по своду — в поле «Сообщение по задаче»: '), wholePoint));
       }
     }
+    if (execBlock) card.append(execBlock);
     return card;
   }
 
