@@ -52,6 +52,10 @@ _TODAY_LOCK = threading.RLock()
 #: держит ответ быстрым на больших комнатах (см. отчёт N2, замер).
 APPROVAL_SCAN_MAX = 8
 
+#: 1.18.4: «ждёт вас» в «Сегодня» не старше 20 с (окно state.db 20 с + свежесть
+#: ответа 10 с = максимум устаревания 30 с). Дольше — пересчёт в фоне.
+WAITING_FRESH_S = 20.0
+
 ROUTES = [
     ("GET", r"/api/today", "h_today"),
     ("POST", r"/api/today/seen", "h_today_seen"),
@@ -334,6 +338,50 @@ def _item_since(item: dict, rec: dict) -> int:
         return 0
 
 
+def _waiting_compute(app, cfg, room: dict, room_id: str, records: list, board: str,
+                     epoch: int | None = None) -> dict:
+    """Собрать «ждёт вас» по запросам комнаты и положить в кэш под отпечаток.
+
+    1.18.4: вынесено из ``LiveSources.waiting``, чтобы тем же кодом пересчитывал
+    фоновый поток stale-while-revalidate (пока он считает, человек получает
+    прошлый ответ мгновенно).
+    """
+    records = [rec for rec in (records or []) if isinstance(rec, dict) and rec.get("root_id")]
+    if not records:
+        return {}
+    roots = [str(rec.get("root_id")) for rec in records]
+    mark = ""
+    try:
+        mark = _read_cache.fingerprint(cfg, room, records, board)
+    except Exception:                      # noqa: BLE001 — кэш вторичен, точность важнее
+        mark = ""
+    try:
+        candidates = app.call("engine_read", "waiting_candidates", ((cfg, board, roots), {}))
+    except Exception:                      # noqa: BLE001 — отбор вторичен, точность важнее
+        candidates = set(roots)
+    if not isinstance(candidates, (set, frozenset, list, tuple)):
+        candidates = set(roots)
+    candidates = {str(rid) for rid in candidates}
+    out: dict = {}
+    for rec in records:
+        root_id = str(rec.get("root_id"))
+        if root_id not in candidates:
+            continue
+        try:
+            items = waiting_items(app, room, rec)
+        except Exception:                  # noqa: BLE001 — один запрос не валит экран
+            continue
+        # Ключ есть и у пустого списка: доска должна знать, что задача
+        # проверена (0 видимых вопросов), а не брать старый счёт из сводки.
+        out[root_id] = items
+    if mark:
+        try:
+            _read_cache.store("today_waiting", room_id, mark, out, epoch=epoch)
+        except Exception:                  # noqa: BLE001 — кэш вторичен
+            pass
+    return out
+
+
 class LiveSources(today_mod.Sources):
     """Настоящие источники экрана: комнаты, реестр, бэклог, доска, разрешения.
 
@@ -409,7 +457,7 @@ class LiveSources(today_mod.Sources):
             records = [rec for rec in self.requests(room) if isinstance(rec, dict) and rec.get("root_id")]
             if not records:
                 return {}
-            roots = [str(rec.get("root_id")) for rec in records]
+            room_id = self._room_id(room)
             board = room.get("board") or getattr(self.app, "board", None)
             # 1.18.2: «ждёт вас» по запросам комнаты — самый дорогой пересчёт на
             # чтении (деталь+лента+ответы+разрешения по каждому запросу). Кэш по
@@ -419,37 +467,34 @@ class LiveSources(today_mod.Sources):
             try:
                 mark = _read_cache.fingerprint(self.cfg, room, records, board)
                 hit = _read_cache.lookup("today_waiting", room_id, mark,
-                                         ttl=_read_cache.TTL_LONG)
+                                         ttl=min(_read_cache.TTL_LONG, WAITING_FRESH_S))
                 if isinstance(hit, dict):
                     return _copy.deepcopy(hit)
             except Exception:                  # noqa: BLE001 — кэш вторичен, точность важнее
                 mark = ""
-            try:
-                candidates = self.app.call("engine_read", "waiting_candidates",
-                                           ((self.cfg, board, roots), {}))
-            except Exception:                  # noqa: BLE001 — отбор вторичен, точность важнее
-                candidates = set(roots)
-            if not isinstance(candidates, (set, frozenset, list, tuple)):
-                candidates = set(roots)
-            candidates = {str(rid) for rid in candidates}
-            out: dict = {}
-            for rec in records:
-                root_id = str(rec.get("root_id"))
-                if root_id not in candidates:
-                    continue
-                try:
-                    items = waiting_items(self.app, room, rec)
-                except Exception:              # noqa: BLE001 — один запрос не валит экран
-                    continue
-                # Ключ есть и у пустого списка: доска должна знать, что задача
-                # проверена (0 видимых вопросов), а не брать старый счёт из сводки.
-                out[root_id] = items
             if mark:
+                # 1.18.4: отпечаток сменился — отдаём прошлый ответ мгновенно и
+                # пересчитываем в одном фоновом потоке (не дольше swr_max).
                 try:
-                    _read_cache.store("today_waiting", room_id, mark, out)
-                except Exception:              # noqa: BLE001 — кэш вторичен
-                    pass
-            return out
+                    stale = _read_cache.lookup_stale("today_waiting", room_id,
+                                                     max_age=WAITING_FRESH_S)
+                except Exception:              # noqa: BLE001
+                    stale = None
+                if isinstance(stale, dict):
+                    started = _read_cache.epoch()
+
+                    def refresh(_app=self.app, _cfg=self.cfg, _room=room,
+                                _room_id=room_id, _board=board, _ep=started):
+                        try:
+                            fresh = _app._records(_room_id, quiet=True) or []
+                        except Exception:      # noqa: BLE001
+                            fresh = []
+                        _waiting_compute(_app, _cfg, _room, _room_id, fresh, _board,
+                                         epoch=_ep)
+
+                    _read_cache.schedule("today_waiting:%s" % room_id, refresh)
+                    return _copy.deepcopy(stale)
+            return _waiting_compute(self.app, self.cfg, room, room_id, records, board)
 
         return self._once(("waiting", room_id), build)
 
@@ -569,8 +614,28 @@ class TodayRoutes:
                 parts.append("")
         return "|".join(parts)
 
+    def _invalidate_read_cache(self, room_id=None, keep_store: bool = False) -> None:
+        """Сбросить кэш чтения и «Сегодня» после действия (ответ сразу свежий)."""
+        try:
+            if keep_store:
+                _read_cache.bump_epoch()
+            else:
+                _read_cache.invalidate(room_id)
+        except Exception:                      # noqa: BLE001 — кэш вторичен
+            pass
+        cache = getattr(self, "__today_cache", None)
+        if isinstance(cache, dict):
+            cache.clear()
+
     def h_today(self, query, body):
-        """`GET /api/today` — что ждёт человека по всем комнатам (контракт §3.1)."""
+        """`GET /api/today` — что ждёт человека по всем комнатам (контракт §3.1).
+
+        1.18.4: stale-while-revalidate. Если отпечаток сменился (шум живой
+        системы, чужие сессии), отдаём прошлый ответ мгновенно и пересчитываем
+        в одном фоновом потоке; дольше ``SWR_MAX_S`` (30 с) старый ответ не
+        живёт. Действия пользователя сбрасывают кэш немедленно (``dispatch`` →
+        ``_invalidate_read_cache``), поэтому после них ответ всегда свежий.
+        """
         mod = self.mod("today")
         now = int(time.time())
         last = mod.last_visit(self.cfg)
@@ -580,16 +645,36 @@ class TodayRoutes:
                  if isinstance(room, dict) and room.get("id") and not room.get("archived")]
         mark = self._today_mark(rooms)
         key = "%s|%s" % (last, mark)
+        ttl = float(getattr(mod, "CACHE_TTL_S", 10.0))
+        swr_max = float(getattr(_read_cache, "SWR_MAX_S", 30.0))
         hit = cache.get(key)
-        # Потолок 10 с — как у контракта: разрешения из профилей агентов не входят
-        # в отпечаток доски, поэтому даже при том же ключе ответ пересобирается
-        # не реже раза в CACHE_TTL_S (сам пересбор дешёвый: «ждёт вас» и детали
-        # уже в кэше по отпечатку).
-        if hit and started - hit[0] < mod.CACHE_TTL_S:
+        if hit and started - hit[0] < ttl:
             return 200, hit[1], {"Cache-Control": "no-store"}
+        # Прошлый ответ под другим отпечатком/устаревший по TTL: показать сразу,
+        # пересчитать в фоне (один поток, без накладки; ключ "today" не дублируется).
+        stale = None
+        for entry in cache.values():
+            if isinstance(entry, tuple) and len(entry) >= 2 and (
+                    stale is None or entry[0] > stale[0]):
+                stale = entry
+        if stale is not None and 0 <= started - stale[0] <= swr_max:
+            started_epoch = _read_cache.epoch()
+
+            def rebuild(_mod=mod, _last=last, _key=key, _epoch=started_epoch, _cache=cache):
+                with _TODAY_LOCK:
+                    with self.engine():
+                        payload = _mod.build(LiveSources(self), last_visit_at=_last,
+                                             now=int(time.time()))
+                    if _read_cache.epoch() != _epoch:
+                        return                 # действие сбросило кэш — старый ответ не вернём
+                    _cache.clear()
+                    _cache[_key] = (time.monotonic(), payload)
+
+            _read_cache.schedule("today", rebuild)
+            return 200, stale[1], {"Cache-Control": "no-store"}
         with _TODAY_LOCK:                      # один расчёт на всех одновременных
             hit = cache.get(key)
-            if hit and started - hit[0] < mod.CACHE_TTL_S:
+            if hit and started - hit[0] < ttl:
                 return 200, hit[1], {"Cache-Control": "no-store"}
             with self.engine():
                 payload = mod.build(LiveSources(self), last_visit_at=last, now=now)
@@ -608,7 +693,7 @@ class TodayRoutes:
         if not result.get("ok"):
             raise err(503, result.get("warning") or "Не удалось отметить заход",
                       code="state_unavailable")
-        self._today_cache().clear()         # «изменилось» считается от новой отметки
+        self._invalidate_read_cache(keep_store=True)   # «изменилось» — от новой отметки
         return 200, result, {"Cache-Control": "no-store"}
 
 

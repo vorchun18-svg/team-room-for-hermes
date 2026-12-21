@@ -620,6 +620,15 @@ class _AppCase(unittest.TestCase):
             cls.sb.__exit__(None, None, None)
 
     def setUp(self):
+        # 1.18.4: кэш чтения живёт в процессе и переживает тесты; каждый тест
+        # начинает с чистого кэша (иначе stale-while-revalidate отдаст ответ
+        # предыдущего теста).
+        try:
+            from server import read_cache as _read_cache
+            _read_cache.invalidate()
+            _read_cache.wait_idle(2.0)
+        except Exception:      # noqa: BLE001
+            pass
         self._today_cache_clear()
 
     def _today_cache_clear(self):

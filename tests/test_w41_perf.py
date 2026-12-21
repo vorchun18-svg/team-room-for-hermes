@@ -480,12 +480,17 @@ class TodayCacheTest(unittest.TestCase):
         self.assertEqual(calls["n"], 1, "второй расчёт берётся из кэша по отпечатку")
         self.assertEqual([x["id"] for x in first["t_root"]], ["q1"])
         self.assertEqual(first, second)
-        # новый файл состояния комнаты — отпечаток другой, пересчёт
+        # новый файл состояния комнаты — отпечаток другой: сразу отдаётся прошлый
+        # ответ (stale-while-revalidate), пересчёт идёт в фоне
         (self.cfg.state_dir / ROOM_ID / "answers.json").write_text("{}", encoding="utf-8")
         with mock.patch.object(routes_today, "waiting_items", side_effect=counting_items):
             third = routes_today.LiveSources(app).waiting(self.room)
+            self.assertEqual(third, first, "прошлый ответ отдаётся мгновенно")
+            self.assertTrue(read_cache.wait_idle(5.0), "фоновый пересчёт не завершился")
+            fourth = routes_today.LiveSources(app).waiting(self.room)
         self.assertEqual(calls["n"], 2)
         self.assertEqual([x["id"] for x in third["t_root"]], ["q1"])
+        self.assertEqual([x["id"] for x in fourth["t_root"]], ["q1"])
 
     def test_today_payload_cache_uses_fingerprint_not_only_ttl(self):
         app = self._app()
@@ -509,11 +514,15 @@ class TodayCacheTest(unittest.TestCase):
         code2, payload2, _hdr2 = routes_today.TodayRoutes.h_today(fake, {}, {})
         self.assertEqual(builds["n"], 1)
         self.assertEqual(payload2["builds"], 1)
-        # файл комнаты изменился — ключ отпечатка другой, пересборка
-        (self.cfg.state_dir / ROOM_ID / "journal.jsonl").write_text("{}\n", encoding="utf-8")
+        # файл состояния комнаты изменился — ключ отпечатка другой: прошлый ответ
+        # отдаётся мгновенно, пересчёт идёт в фоне (stale-while-revalidate)
+        (self.cfg.state_dir / ROOM_ID / "answers.json").write_text("{}", encoding="utf-8")
         code3, payload3, _hdr3 = routes_today.TodayRoutes.h_today(fake, {}, {})
+        self.assertEqual(payload3["builds"], 1, "устаревший ответ отдан сразу, без новой сборки")
+        self.assertTrue(read_cache.wait_idle(5.0), "фоновый пересчёт не завершился")
+        code4, payload4, _hdr4 = routes_today.TodayRoutes.h_today(fake, {}, {})
         self.assertEqual(builds["n"], 2)
-        self.assertEqual(payload3["builds"], 2)
+        self.assertEqual(payload4["builds"], 2)
 
 
 class UsageViewNameErrorTest(unittest.TestCase):

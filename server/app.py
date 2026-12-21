@@ -235,6 +235,12 @@ class App(GuardRoutes, ReadRoutes, WriteRoutes, RoomOrderRoutes, SttRoutes):
         """Лимит тела по маршруту: по умолчанию 8 МиБ JSON, у диктовки — 64 МиБ аудио."""
         return paste_body_policy(path or "") or stt_body_policy(path or "")
 
+    #: POST-маршруты, которые ничего не меняют в данных (предпросмотр/выбор файла/
+    #: журнал клиента/распознавание): после них кэш чтения сбрасывать незачем.
+    READ_ONLY_POSTS = ("/api/client/log", "/api/stt/", "/api/files/", "/api/attach/",
+                       "/api/notify/", "/api/open", "/api/artifacts/",
+                       "/api/rooms/check-dir", "/api/today/seen")
+
     # --- маршрутизация ---
     def dispatch(self, method: str, path: str, query: dict, body: dict):
         for route_method, pattern, handler in ROUTES:
@@ -244,6 +250,16 @@ class App(GuardRoutes, ReadRoutes, WriteRoutes, RoomOrderRoutes, SttRoutes):
             if match:
                 params = {key: unquote(value) for key, value in match.groupdict().items() if value is not None}
                 result = getattr(self, handler)(query, body, **params)
+                if method != "GET" and not str(path).startswith(App.READ_ONLY_POSTS):
+                    # 1.18.4: действие пользователя (ответ, решение, шаг, перенос)
+                    # обнуляет кэш чтения сразу: stale-while-revalidate не имеет
+                    # права отдать ответ до действия.
+                    invalidate = getattr(self, "_invalidate_read_cache", None)
+                    if callable(invalidate):
+                        try:
+                            invalidate()
+                        except Exception:      # noqa: BLE001 - кэш вторичен
+                            pass
                 if isinstance(result, tuple) and len(result) == 3:
                     return result
                 # Обработчик отдал только данные (миксин новой подсистемы) - это 200, не сбой.
