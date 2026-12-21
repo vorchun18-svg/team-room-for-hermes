@@ -184,6 +184,13 @@ class Base(unittest.TestCase):
     def setUpClass(cls):
         cls.sb = Sandbox().__enter__()
         cls.cfg = cls.sb.cfg
+        # Поддельный каталог: тесты не должны зависеть от моделей машины/каталога Hermes.
+        cls.cfg.model_catalog_override = {"providers": [
+            {"id": "llamacpp", "label": "Llamacpp", "configured": True,
+             "models": [{"id": "qwen36v"}]},
+            {"id": "anthropic", "label": "Anthropic", "configured": True,
+             "models": [{"id": "claude-sonnet-5-5"}]},
+        ]}
         cls.real_before = cls.sb.snapshot_real()
         cls.sa = SimAgents(cls.sb)
         cls.shim = Shim(cls.sa)
@@ -254,7 +261,8 @@ class Base(unittest.TestCase):
         models_mod._SESSION_CACHE.clear()
         # комната — «как у пользователя»: строгий контроль, выборов моделей нет
         self.app.call("rooms", "update_room",
-                      ((self.cfg, ROOM, {"agent_models": {}, "model_guard": "enforce"}), {}))
+                      ((self.cfg, ROOM, {"agent_models": {}, "routine_model": {},
+                                         "model_guard": "enforce"}), {}))
         # всё, что могло остаться от прошлых тестов, гасим: иначе сторож видит чужие запуски
         con = self.sa.connect()
         try:
@@ -588,6 +596,142 @@ class GuardTests(Base):
         self.assertEqual(row.get("provider_override"), EXPENSIVE[0])
         self.assertEqual(str(row.get("reasoning_effort") or ""), "high")
         self.assertEqual(self.kinds(card_id).count("fixed"), 1, self.kinds())
+
+    def test_blocked_done_archived_not_touched(self):
+        """W44: карточки в blocked/done/archived сторож не переставляет."""
+        self.select_worker_model()
+        ids = {status: self.card("Собери факты", WORKER, status,
+                                 model=EXPENSIVE[1], provider=EXPENSIVE[0])
+               for status in ("blocked", "done", "archived")}
+        res = self.tick()
+        self.assertEqual(res["fixed"], [], res)
+        for status, card_id in ids.items():
+            row = self.row(card_id)
+            self.assertEqual(row.get("model_override"), EXPENSIVE[1],
+                             "статус %s тронут сторожем" % status)
+            self.assertEqual(row.get("provider_override"), EXPENSIVE[0])
+        # второй цикл сторожа тоже не трогает эти статусы
+        pre = guard.preflight(self.cfg, self.room())
+        self.assertEqual(pre["pinned"], [], pre)
+        for status, card_id in ids.items():
+            self.assertEqual(self.row(card_id).get("model_override"), EXPENSIVE[1],
+                             "preflight тронул статус %s" % status)
+
+    def test_routine_card_same_desired_model_in_both_loops(self):
+        """W44: tick и preflight считают одну желаемую модель рутинной карточки."""
+        self.select_worker_model(EXPENSIVE[0], EXPENSIVE[1])
+        self.app.call("rooms", "update_room", ((self.cfg, ROOM, {"routine_model": {
+            "provider": CHEAP[0], "model": CHEAP[1], "reasoning": ""}}), {}))
+        root = self.new_root("Рутинная карточка")
+        card_id = self.card("Итоговая сверка с ТЗ", WORKER, "ready", parent=root,
+                            model=EXPENSIVE[1], provider=EXPENSIVE[0])
+        calls = {"n": 0}
+
+        def push(cfg, board, cards, want):
+            calls["n"] += 1
+            con = self.sa.connect()
+            try:
+                for card in cards:
+                    con.execute("UPDATE tasks SET model_override=?, provider_override=?, "
+                                "reasoning_effort=? WHERE id=?",
+                                (want.get("model") or None,
+                                 (want.get("provider") or None) if want.get("model") else None,
+                                 want.get("reasoning") or None, card["id"]))
+                con.commit()
+            finally:
+                con.close()
+            return [c["id"] for c in cards], []
+
+        real_push = models_mod.push_model
+        models_mod.push_model = push
+        try:
+            first = self.tick()
+            self.assertIn(card_id, first["fixed"], first)
+            row = self.row(card_id)
+            self.assertEqual((row.get("model_override"), row.get("provider_override")),
+                             (CHEAP[1], CHEAP[0]))
+            pre = guard.preflight(self.cfg, self.room())
+            self.assertEqual(pre["pinned"], [], "preflight спорит с tick из-за рутинной модели")
+            self.assertEqual(calls["n"], 1, calls)
+            # обратный порядок: preflight ставит рутинную модель, tick не переставляет
+            second_id = self.card("Итоговая сверка с ТЗ", WORKER, "ready", parent=root,
+                                  model=EXPENSIVE[1], provider=EXPENSIVE[0])
+            pre2 = guard.preflight(self.cfg, self.room())
+            self.assertIn(second_id, pre2["pinned"], pre2)
+            row2 = self.row(second_id)
+            self.assertEqual((row2.get("model_override"), row2.get("provider_override")),
+                             (CHEAP[1], CHEAP[0]))
+            calls_before = calls["n"]
+            again = self.tick()
+            self.assertNotIn(second_id, again["fixed"], again)
+            self.assertEqual(calls["n"], calls_before, "tick снова переставил рутинную модель")
+        finally:
+            models_mod.push_model = real_push
+
+    def test_stop_cock_after_more_than_three_switches(self):
+        """W44: >3 перестановок за 10 минут — стоп-кран и пункт «модель не применяется»."""
+        self.select_worker_model()
+        root = self.new_root("Петля модели")
+        card_id = self.card("Собери факты", WORKER, "ready", parent=root,
+                            model=EXPENSIVE[1], provider=EXPENSIVE[0])
+
+        def push(cfg, board, cards, want):
+            con = self.sa.connect()
+            try:
+                for card in cards:
+                    con.execute("UPDATE tasks SET model_override=?, provider_override=?, "
+                                "reasoning_effort=? WHERE id=?",
+                                (want.get("model") or None,
+                                 (want.get("provider") or None) if want.get("model") else None,
+                                 want.get("reasoning") or None, card["id"]))
+                con.commit()
+            finally:
+                con.close()
+            return [c["id"] for c in cards], []
+
+        real_push = models_mod.push_model
+        models_mod.push_model = push
+        try:
+            for _ in range(4):
+                con = self.sa.connect()       # «другой писатель» вернул чужую модель
+                try:
+                    con.execute("UPDATE tasks SET model_override=?, provider_override=? "
+                                "WHERE id=?", (EXPENSIVE[1], EXPENSIVE[0], card_id))
+                    con.commit()
+                finally:
+                    con.close()
+                res = self.tick()
+                self.assertIn(card_id, res["fixed"], res)
+            self.assertEqual(self.row(card_id).get("model_override"), CHEAP[1])
+            stalled = guard.not_applied(self.cfg, ROOM)
+            self.assertTrue(any(s.get("card_id") == card_id for s in stalled), stalled)
+            comments = self.sb.rows("SELECT body FROM task_comments WHERE task_id = ?", (root,))
+            texts = [str(c["body"]) for c in comments]
+            self.assertTrue(any("Модель не применяется" in t for t in texts), texts)
+            self.assertTrue(any("[Руководитель · вопрос]" in t for t in texts), texts)
+            fixed_before = len([e for e in self.events()
+                                if e.get("kind") == "fixed" and e.get("card_id") == card_id])
+            con = self.sa.connect()
+            try:
+                con.execute("UPDATE tasks SET model_override=?, provider_override=? WHERE id=?",
+                            (EXPENSIVE[1], EXPENSIVE[0], card_id))
+                con.commit()
+            finally:
+                con.close()
+            fifth = self.tick()
+            self.assertNotIn(card_id, fifth["fixed"], fifth)
+            self.assertEqual(self.row(card_id).get("model_override"), EXPENSIVE[1],
+                             "после стоп-крана карточку опять переставили")
+            fixed_after = len([e for e in self.events()
+                               if e.get("kind") == "fixed" and e.get("card_id") == card_id])
+            self.assertEqual(fixed_after, fixed_before, "стоп-кран не остановил перестановки")
+            comments2 = self.sb.rows("SELECT body FROM task_comments WHERE task_id = ?", (root,))
+            asked = [str(c["body"]) for c in comments2 if "Модель не применяется" in str(c["body"])]
+            self.assertEqual(len(asked), 1, "пункт руководителю поднят не один раз")
+            diag = guard.diag_item(self.cfg, self.room())
+            self.assertEqual(int((diag.get("not_applied") or {}).get("count") or 0), 1, diag)
+        finally:
+            models_mod.push_model = real_push
 
 
 # ---------------------------------------------------------------- нормализация

@@ -125,7 +125,8 @@ def catalog_payload() -> dict:
 
 def _set_tasks(db_path: str, tasks: list[str], model: str | None, provider: str | None,
                effort: str | None, clear_model: bool, clear_effort: bool) -> dict:
-    from hermes_cli.kanban_db import set_model_override, set_reasoning_effort
+    from hermes_cli.kanban_db import (normalize_reasoning_effort, set_model_override,
+                                      set_reasoning_effort)
     from hermes_cli.kanban_db_connect import connect_closing
 
     result: dict = {"ok": True, "tasks": {}, "errors": {}}
@@ -138,18 +139,48 @@ def _set_tasks(db_path: str, tasks: list[str], model: str | None, provider: str 
         for task_id in tasks:
             item: dict = {}
             try:
+                # W44: значение уже такое же — не зовём штатную запись, иначе Hermes
+                # пишет событие model_override_set/reasoning_effort_set на каждый вызов
+                # и доска копит тысячи одинаковых строк. Архивную карточку по-прежнему
+                # отдаём штатной функции: она честно откажет.
+                row = None
+                try:
+                    cur = conn.execute(
+                        "SELECT status, model_override, provider_override, reasoning_effort "
+                        "FROM tasks WHERE id = ?", (task_id,))
+                    row = cur.fetchone()
+                except Exception:                        # старая схема — пишем как раньше
+                    row = None
+                can_skip = bool(row) and str(row[0] or "") != "archived"
+                cur_model = (row[1] or None) if row else None
+                cur_provider = (row[2] or None) if row else None
+                cur_effort = normalize_reasoning_effort(row[3]) if row else None
                 if clear_model:
-                    item["changed_model"] = bool(set_model_override(conn, task_id, None))
+                    if can_skip and cur_model is None and cur_provider is None:
+                        item["changed_model"] = False
+                    else:
+                        item["changed_model"] = bool(set_model_override(conn, task_id, None))
                     item["model"], item["provider"] = None, None
                 elif model:
-                    item["changed_model"] = bool(set_model_override(conn, task_id, model,
-                                                                    provider=provider or None))
+                    want_model, want_provider = model, (provider or None)
+                    if can_skip and cur_model == want_model and cur_provider == want_provider:
+                        item["changed_model"] = False
+                    else:
+                        item["changed_model"] = bool(set_model_override(conn, task_id, model,
+                                                                        provider=provider or None))
                     item["model"], item["provider"] = model, provider or None
                 if clear_effort:
-                    item["changed_effort"] = bool(set_reasoning_effort(conn, task_id, None))
+                    if can_skip and cur_effort is None:
+                        item["changed_effort"] = False
+                    else:
+                        item["changed_effort"] = bool(set_reasoning_effort(conn, task_id, None))
                     item["effort"] = None
                 elif effort is not None:
-                    item["changed_effort"] = bool(set_reasoning_effort(conn, task_id, effort))
+                    want_effort = normalize_reasoning_effort(effort)
+                    if can_skip and cur_effort == want_effort:
+                        item["changed_effort"] = False
+                    else:
+                        item["changed_effort"] = bool(set_reasoning_effort(conn, task_id, effort))
                     item["effort"] = effort
             except ValueError as exc:            # кривой уровень мышления/модель
                 result["errors"][task_id] = str(exc)[:300]
